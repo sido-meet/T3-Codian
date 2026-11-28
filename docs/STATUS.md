@@ -171,7 +171,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 
 ## 2026-11-28 — M7 & M8 完成：真实 Obsidian 桌面端验收、独立 Review 闭环与上线部署准备
 
-- **状态**：已完成 **M7（真实 Obsidian 1.15.1 桌面端自动化验收 + 定向缺陷修复 + 独立 Code Review 全闭环）** 与 **M8（发布说明、部署/回滚脚本及上线前只读核验）**。所有开发工作保持在独立特性分支 `feat/sidebar-v2-redesign`（worktree）；`main` 分支与用户正式知识库 `E:\Documents\Obsidian-Vault` 均**保持零修改**，等待用户审阅并明确批准后再执行生产 Vault 部署。
+- **状态**：已完成 **M7（真实 Obsidian 1.15.1 桌面端自动化验收 + 定向缺陷修复 + 独立 Code Review 全闭环）** 与 **M8（发布说明、部署/回滚脚本及用户正式 Vault 生产部署）**。代码与文档保持在独立特性分支 `feat/sidebar-v2-redesign`（worktree），`main` 分支保持未修改；经用户明确批准，已通过 `scripts/deploy-obsidian.ps1` 将本次产物正式部署至 `E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`。
 - **阶段关键修复与工程产出**：
   - **协议实时增量流式落地**（[src/t3/protocol-v2.ts](../src/t3/protocol-v2.ts)）：对齐本机 T3 Server v2 实测帧契约，解析并归约 `turn-item.updated`（`type: 'assistant_message'`）与快照中 `turnItems` 的增量文本流；补充缺失 `streaming` 时的状态推断、`textOmitted` 过滤、终态锁防覆写与 `run.updated` 终态清理，以及 `provider-turn.updated` / `provider-thread.updated` 遇到 `null` 时保留既有实时用量。
   - **首轮预订阅竞态、连接生命周期与安全加固**（[src/t3/rpc-backend.ts](../src/t3/rpc-backend.ts)、[src/t3/backend-manager.ts](../src/t3/backend-manager.ts)、[src/t3/cli-backend.ts](../src/t3/cli-backend.ts)、[src/t3/rpc.ts](../src/t3/rpc.ts)、[src/t3/auth.ts](../src/t3/auth.ts)）：新增 `onThreadReady`（`thread.create` 与 `message.dispatch` 间同步订阅）、`VaultSecurityError` 根目录冲突 fail-closed 拒降级、CLI `verifyWorkspaceProjectBinding()`、全局集中管理 `pollerCancels` 与 Turn 2 有界宽限唤醒、`explicitDisconnect` 会话吊销隔离及全场景凭据脱敏。
@@ -185,4 +185,8 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 独立 Code Review（`bc88412f-2d19-44ab-baf1-d7234b54c4fb`）：`0` Critical、`4` High（`H1`–`H4`）、`7` Medium（`M1`–`M7`）、`5` Low（`L1`–`L5`），全部 High/Medium 及关键 Low 均已闭环。
   - 隔离 Obsidian Desktop `1.15.1`（`--user-data-dir` + CDP `9239`）第 1–8 步全量通过：`1s` 完成 RPC 自动建连、161 模型搜索与刷新保焦点、`18` 次流式增量 + 表格/代码复制/KaTeX 渲染 + `23,943 / 950,000` (`3%`) 实时用量、权限同步及弹层无溢出、`680px` 宽双栏与浅色 `moonstone` 主题、`dataviewjs-canary` + `MarkdownRenderer.render` 前置净化验证通过（`0` 执行/`0` 危险节点）、上滑读历史滚动锁与 mid-stream Stop、双 Leaf 生命周期与 **`0` 条未吊销残留 `t3-codian` 会话**。
   - 模拟 Vault 部署与 Windows PowerShell 5.1 单备份回滚闭环全绿；对 `E:\Documents\Obsidian-Vault` 只读 `-DryRun` 确认旧 `data.json`（`cliPath, projectPath, provider, model, includeNote, projectId`）可无损继承。
-- **待办**：等待用户审阅本报告后批准执行 `scripts/deploy-obsidian.ps1` 部署至 `E:\Documents\Obsidian-Vault`。
+- **生产 Vault 部署实录（2026-11-28 20:58）**：
+  - 部署目标：`E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`
+  - 备份目录：`C:\Users\<user>\AppData\Local\T3-Codian\backups\t3-codian-20261128-205848-448`（已完整备份旧版 `main.js` 192,306 B、`styles.css` 18,576 B、`manifest.json` 303 B、`data.json` 249 B 及 `backup-manifest.json`）
+  - 产物核验：`main.js`（`150,112` B，`SHA256=5E2C348FB160737CCCCAC6E35096E04C0648BBDDC12C3B908FF0177A43445F1A`）、`manifest.json`（`303` B，`SHA256=84148C0A62FC2A1347C938856BAA84AAB122E7EB0F74E86E7483EECB7BDEFCE0`）、`styles.css`（`23,524` B，`SHA256=4B563F6AEC411699B8B33AB7D210F36B844BDC44F6F851E39CBDC4232E517CE3`），`data.json`（`249` B）原样保留未改动。
+- **待办**：用户在 Obsidian 中关闭/重新开启（或重载）**T3-Codian** 插件即可激活新版侧栏；后续按需决定何时推送分支或发起 PR 合并到 `main`。
