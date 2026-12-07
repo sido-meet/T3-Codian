@@ -640,6 +640,9 @@ export class RpcBackend implements T3Backend {
     const epoch = this.connectEpoch;
     try {
       await this.establishTransport(true, epoch);
+      if (!this.intentionalClose && epoch === this.connectEpoch) {
+        this.options.store?.setConnection('connected-rpc', this.capabilities);
+      }
     } catch {
       if (!this.intentionalClose && epoch === this.connectEpoch) {
         this.scheduleReconnect(attempt + 1);
@@ -663,6 +666,7 @@ export class RpcBackend implements T3Backend {
     void rpc.disconnected.then(() => {
       if (this.rpc !== rpc || this.intentionalClose) return;
       this.cleanupSocketAndSubs();
+      this.options.store?.setConnection('reconnecting', this.capabilities, '连接中断，正在重连...');
       this.scheduleReconnect(0);
     });
 
