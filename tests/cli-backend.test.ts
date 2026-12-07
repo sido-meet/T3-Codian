@@ -184,4 +184,71 @@ describe('CliBackend', () => {
     await expect(mismatchBackend.verifyWorkspaceProjectBinding('vault-proj-id')).rejects.toThrow('其他项目');
     await mismatchBackend.disconnect();
   });
+
+  it('continues bounded grace polling when a newly created thread reads stale idle before reflecting runId (#20)', async () => {
+    vi.useFakeTimers();
+    try {
+      let showCount = 0;
+      const backend = new CliBackend({
+        pollIntervalMs: 400,
+        getSettings: () => ({ cliPath: 't3', provider: 'codex', model: 'gpt-6.2-sol', modelPresets: '' }),
+        createRunner: () => async (args: string[]) => {
+          if (args[1] === 'start') return { threadId: 'th-fresh', runId: 'run-fresh' };
+          if (args[1] === 'show') {
+            showCount++;
+            if (showCount === 1) {
+              return { thread: { threadId: 'th-fresh', title: 'Fresh', status: 'idle' }, messages: [] };
+            }
+            return {
+              thread: { threadId: 'th-fresh', title: 'Fresh', status: 'completed', latestRunId: 'run-fresh' },
+              messages: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'fresh reply' }],
+            };
+          }
+          return [];
+        },
+      });
+
+      const sent = await backend.sendMessage({ projectId: 'proj-1', commandId: 'c1', messageId: 'm1', text: 'hi' });
+      expect(sent).toEqual({ threadId: 'th-fresh', runId: 'run-fresh' });
+
+      const details: Array<{ status: string; texts: string[] }> = [];
+      const sub = await backend.openThread('th-fresh', ev => {
+        if (ev.type === 'thread.detail') {
+          details.push({ status: ev.detail.thread.status, texts: ev.detail.messages.map(m => m.text) });
+        }
+      });
+      expect(details).toHaveLength(1);
+      expect(details[0]?.status).toBe('idle');
+
+      await vi.advanceTimersByTimeAsync(450);
+      expect(details).toHaveLength(2);
+      expect(details[1]).toEqual({ status: 'completed', texts: ['hi', 'fresh reply'] });
+      sub.unsubscribe();
+
+      // Bounded cap when thread permanently stays idle without observing runId
+      let staleReads = 0;
+      const staleBackend = new CliBackend({
+        pollIntervalMs: 400,
+        getSettings: () => ({ cliPath: 't3', provider: 'codex', model: 'gpt-6.2-sol', modelPresets: '' }),
+        createRunner: () => async (args: string[]) => {
+          if (args[1] === 'start') return { threadId: 'th-stale', runId: 'run-missing' };
+          if (args[1] === 'show') {
+            staleReads++;
+            return { thread: { threadId: 'th-stale', title: 'Stale', status: 'idle' }, messages: [] };
+          }
+          return [];
+        },
+      });
+      await staleBackend.sendMessage({ projectId: 'proj-1', commandId: 'c2', messageId: 'm2', text: 'hi' });
+      const staleSub = await staleBackend.openThread('th-stale', () => undefined);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(staleReads).toBeLessThanOrEqual(4);
+      expect(staleReads).toBeGreaterThan(1);
+      staleSub.unsubscribe();
+      await backend.disconnect();
+      await staleBackend.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
