@@ -86,6 +86,7 @@ interface SidebarTab {
   runStartedAt?: number;
   lastElapsedMs?: number;
   threadSub?: { unsubscribe: () => void };
+  selectionExplicit: boolean;
   pendingFeedback: Map<string, string>;
   selectionRevision: number;
 }
@@ -236,6 +237,7 @@ export default class ObsidianT3CodeView extends ItemView {
       checking: false,
       busy: false,
       submitting: false,
+      selectionExplicit: false,
       pendingFeedback: new Map(),
       selectionRevision: 0,
     };
@@ -325,7 +327,10 @@ export default class ObsidianT3CodeView extends ItemView {
     for (const tab of this.tabs) {
       if (!tab.threadId) continue;
       const summary = state.threads.find(t => t.threadId === tab.threadId);
-      if (summary) tab.thread = summary;
+      if (summary) {
+        tab.thread = summary;
+        this.syncTabSelectionFromThread(tab, summary);
+      }
       const detail = state.activeThreadDetails.get(tab.threadId);
       if (detail) this.syncTabFromDetail(tab, detail);
     }
@@ -352,6 +357,18 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshControls();
   }
 
+  private syncTabSelectionFromThread(tab: SidebarTab, thread: CliThread): void {
+    if (
+      thread.providerInstanceId
+      && thread.model
+      && (tab.selection?.provider !== thread.providerInstanceId || tab.selection?.model !== thread.model)
+    ) {
+      tab.selection = { provider: thread.providerInstanceId, model: thread.model };
+      tab.extraOptions = {};
+      tab.selectionExplicit = false;
+    }
+  }
+
   private syncTabFromDetail(tab: SidebarTab, detail: ThreadDetail): void {
     const wasBusy = tab.busy;
     tab.thread = detail.thread;
@@ -360,9 +377,7 @@ export default class ObsidianT3CodeView extends ItemView {
     tab.runtimeRequests = detail.runtimeRequests;
     tab.contextUsage = detail.contextUsage;
     tab.activeRunId = detail.activeRunId;
-    if (detail.thread.providerInstanceId && detail.thread.model && !tab.selection) {
-      tab.selection = { provider: detail.thread.providerInstanceId, model: detail.thread.model };
-    }
+    this.syncTabSelectionFromThread(tab, detail.thread);
     const activeByServer = ACTIVE_THREAD_STATUSES.has(detail.thread.status) || Boolean(detail.activeRunId);
     tab.busy = tab.submitting || (!tab.uncertainCommandId && activeByServer);
     if (tab.busy && !tab.runStartedAt) tab.runStartedAt = Date.now();
@@ -745,6 +760,7 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.activeRunId = undefined;
       tab.uncertainCommandId = undefined;
       tab.extraOptions = {};
+      tab.selectionExplicit = false;
       tab.pendingFeedback.clear();
       tab.unread = false;
       tab.runStartedAt = undefined;
@@ -760,7 +776,10 @@ export default class ObsidianT3CodeView extends ItemView {
     if (this.storeState.capabilities.supportsLiveCatalog && this.storeState.providers.length > 0) return;
     const entries = configuredModels(this.plugin.settings);
     for (const tab of this.tabs) {
-      if (!tab.threadId) tab.selection = entries[0];
+      if (!tab.threadId) {
+        tab.selection = entries[0];
+        tab.selectionExplicit = false;
+      }
     }
     if (this.openPopover === 'model') this.renderModelPopover();
     this.refreshControls();
@@ -1037,6 +1056,17 @@ export default class ObsidianT3CodeView extends ItemView {
     const prevThreadId = tab.threadId;
     tab.thread = thread;
     tab.threadId = thread?.threadId;
+    if (thread) {
+      tab.selection = thread.providerInstanceId && thread.model
+        ? { provider: thread.providerInstanceId, model: thread.model }
+        : undefined;
+      tab.extraOptions = {};
+      tab.selectionExplicit = false;
+    } else {
+      tab.selection = configuredModels(this.plugin.settings)[0];
+      tab.extraOptions = {};
+      tab.selectionExplicit = false;
+    }
     this.releaseTabThreadDetail(prevThreadId);
     tab.draft = keepDraft ? currentDraft : '';
     tab.notes = keepDraft ? currentNotes : [];
@@ -1105,6 +1135,7 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     tab.selection = nextSel;
     tab.extraOptions = nextExtra;
+    tab.selectionExplicit = true;
     this.renderModelPopover(focusKey);
     this.refreshControls();
   }
@@ -1588,8 +1619,11 @@ export default class ObsidianT3CodeView extends ItemView {
       }
 
       const wasNewThread = !tab.threadId;
-      const modelSelection = tab.selection
-        ? this.toBackendModelSelection(tab.selection, tab.extraOptions)
+      const effectiveSel = wasNewThread
+        ? tab.selection
+        : (tab.selectionExplicit ? this.getEffectiveTabSelection(tab) : undefined);
+      const modelSelection = effectiveSel
+        ? this.toBackendModelSelection(effectiveSel, tab.extraOptions)
         : undefined;
       const runtimeMode = tab.threadId
         ? tab.thread?.runtimeMode
