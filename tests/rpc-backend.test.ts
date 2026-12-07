@@ -673,4 +673,192 @@ describe('RpcBackend', () => {
     expect(overlapCli).not.toHaveBeenCalledWith(expect.anything(), expect.arrayContaining(['revoke']), expect.anything(), expect.anything());
     await overlapBackend.disconnect();
   });
+
+  it('fetches bounded snapshot once when initial subscribeThread emits concurrent snapshot-required frames (#22)', async () => {
+    let boundedCalls = 0;
+    const harness = createHarness({
+      boundedOverride: () => {
+        boundedCalls++;
+        return {
+          snapshotSequence: 210,
+          projection: {
+            thread: { id: 'th-initial', title: 'Initial Resync', status: 'idle', runtimeMode: 'approval-required' },
+            messages: [{ id: 'm-init', role: 'assistant', text: 'Loaded via bounded HTTP', streaming: false }],
+            turnItems: [],
+            runtimeRequests: [],
+            runs: [],
+          },
+        };
+      },
+      socketResponder: (socket, frame) => {
+        queueMicrotask(() => {
+          if (frame.tag === 'server.getConfig') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+          }
+        });
+      },
+    });
+
+    await harness.backend.connect('E:\\Repo', 'proj-1');
+    const events: Array<{ type: string; text?: string[]; synchronized?: boolean }> = [];
+    const sub = await harness.backend.openThread('th-initial', ev => {
+      events.push({
+        type: ev.type,
+        ...(ev.type === 'thread.detail'
+          ? { text: ev.detail.messages.map(m => m.text), synchronized: ev.detail.synchronized }
+          : {}),
+      });
+    });
+
+    const sock = harness.sockets[0]!;
+    const req = sock.sent.find(f => f.tag === 'orchestration.subscribeThread')!;
+    sock.receive({
+      _tag: 'Chunk',
+      requestId: req.id,
+      values: [{ kind: 'snapshot-required' }, { kind: 'snapshot-required' }],
+    });
+
+    await vi.waitFor(() => {
+      expect(events.some(e => e.type === 'thread.detail' && e.synchronized === true)).toBe(true);
+    });
+    expect(boundedCalls).toBe(1);
+    const lastDetail = events.filter(e => e.type === 'thread.detail').at(-1);
+    expect(lastDetail?.text).toEqual(['Loaded via bounded HTTP']);
+    sub.unsubscribe();
+    await harness.backend.disconnect();
+  });
+
+  it('preserves monotonic lastSequence and newer WS events when delayed HTTP bounded snapshot resolves (#23)', async () => {
+    let releaseBounded!: () => void;
+    const boundedPromise = new Promise<void>(resolve => {
+      releaseBounded = resolve;
+    });
+    const subPayloads: Array<Record<string, unknown>> = [];
+    const sockets: MockRpcSocket[] = [];
+    const store = new T3Store();
+    const runCli = vi.fn(async (_exe: string, args: string[]) => {
+      if (args.includes('issue')) return JSON.stringify({ token: 'tok-live', sessionId: 'sess-1' });
+      return '';
+    });
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/session')) {
+        return new Response(JSON.stringify({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] }), { status: 200 });
+      }
+      if (url.includes('/api/auth/websocket-ticket')) {
+        return new Response(JSON.stringify({ ticket: 'wst-1' }), { status: 200 });
+      }
+      if (url.includes('/api/orchestration/shell')) {
+        return new Response(JSON.stringify({
+          snapshotSequence: 100,
+          projects: [{ id: 'proj-1', title: 'Repo', workspaceRoot: 'E:\\Repo' }],
+          threads: [{ id: 'th-1', title: 'T', projectId: 'proj-1', status: 'idle' }],
+        }), { status: 200 });
+      }
+      if (url.includes('/bounded')) {
+        await boundedPromise;
+        return new Response(JSON.stringify({
+          snapshotSequence: 150,
+          projection: {
+            thread: { id: 'th-1', title: 'T', status: 'running' },
+            messages: [
+              { id: 'm-120', role: 'user', text: 'Caught up 120', streaming: false },
+            ],
+            turnItems: [],
+            runtimeRequests: [],
+            runs: [],
+          },
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const backend = new RpcBackend({
+      getSettings: () => ({ cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '', serverUrl: 'http://127.0.0.1:3773' }),
+      auth: new T3AuthManager({ platform: 'linux', runCli, fetcher }),
+      store,
+      fetcher,
+      discoverFn: async () => ({
+        origin: 'http://127.0.0.1:3773',
+        environmentId: 'env-1',
+        serverVersion: '0.1.13',
+        orchestrationProtocolVersion: 2,
+        capabilities: {},
+      }),
+      discoverCliFn: () => '/usr/bin/t3',
+      resolveT3HomeFn: () => '/home/user/.t3',
+      realpathFn: async p => p,
+      createWebSocket: () => {
+        const s = new MockRpcSocket();
+        const origSend = s.send.bind(s);
+        s.send = raw => {
+          origSend(raw);
+          const frame = JSON.parse(raw) as Record<string, unknown>;
+          if (frame._tag !== 'Request') return;
+          if (frame.tag === 'orchestration.subscribeThread') {
+            subPayloads.push(frame.payload as Record<string, unknown>);
+          }
+          if (frame.tag === 'server.getConfig') {
+            queueMicrotask(() => s.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } }));
+          }
+        };
+        sockets.push(s);
+        s.open();
+        return s;
+      },
+      randomFn: () => 0.5,
+    });
+
+    await backend.connect('E:\\Repo', 'proj-1');
+    const seenSequences: number[] = [];
+    let latestMessageIds: string[] = [];
+    const sub = await backend.openThread('th-1', ev => {
+      if (ev.type === 'thread.detail') {
+        seenSequences.push(ev.detail.lastSequence);
+        latestMessageIds = ev.detail.messages.map(m => m.id);
+      }
+    });
+
+    const sock0 = sockets[0]!;
+    const subReq = sock0.sent.find(f => f.tag === 'orchestration.subscribeThread')!;
+    sock0.receive({
+      _tag: 'Chunk',
+      requestId: subReq.id,
+      values: [
+        { kind: 'snapshot', snapshotSequence: 100, projection: { thread: { id: 'th-1', status: 'running' }, messages: [] } },
+        { kind: 'snapshot-required' },
+      ],
+    });
+    await vi.waitFor(() => expect(fetcher.mock.calls.some(c => String(c[0]).includes('/bounded'))).toBe(true));
+
+    // Newer WS event seq 151 arrives while HTTP bounded snapshot (seq 150) is still in flight
+    sock0.receive({
+      _tag: 'Chunk',
+      requestId: subReq.id,
+      values: [
+        { kind: 'event', sequence: 151, event: { id: 'ev-151', type: 'message.created', payload: { id: 'm-151', role: 'assistant', text: 'Newer 151', streaming: false } } },
+      ],
+    });
+    expect(seenSequences).toEqual([100, 151]);
+
+    // Delayed HTTP snapshot 150 resolves without m-151 -> must merge m-120 + m-151 and stay at sequence 151
+    releaseBounded();
+    await vi.waitFor(() => expect(latestMessageIds).toContain('m-120'));
+    expect(seenSequences).toEqual([100, 151, 151]);
+    expect(latestMessageIds).toEqual(['m-120', 'm-151']);
+
+    // Reconnect after resync uses latest sequence 151
+    vi.useFakeTimers();
+    try {
+      sock0.close();
+      await vi.advanceTimersByTimeAsync(1500);
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      expect(subPayloads.at(-1)?.afterSequence).toBe(151);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    sub.unsubscribe();
+    await backend.disconnect();
+  });
 });
