@@ -1855,4 +1855,87 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     await view.onClose();
   });
+
+  it('displays recoverable banner and retries single thread subscription without breaking WS connection (#24)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const thread = makeThread({ threadId: 'th-sub-err', title: 'Sub Rejected', status: 'idle' });
+    let shouldRejectSub = true;
+    const connectSpy = vi.fn(async () => rpcCaps);
+    const openThreadSpy = vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+      if (shouldRejectSub) {
+        queueMicrotask(() => cb({ type: 'error', message: '会话订阅被服务端拒绝。' }));
+        return { unsubscribe: () => undefined };
+      }
+      const det: ThreadDetail = {
+        thread,
+        messages: [{ id: 'm-ok', role: 'assistant', text: '订阅恢复成功', streaming: false }],
+        turnItems: [],
+        runtimeRequests: [],
+        contextUsage: { status: 'unknown' },
+        runIds: [],
+        lastSequence: 10,
+        synchronized: true,
+      };
+      store.setThreadDetail(id, det);
+      cb({ type: 'thread.detail', detail: det });
+      return { unsubscribe: () => undefined };
+    });
+
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: connectSpy,
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [thread]),
+      openThread: openThreadSpy,
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.getAttribute('data-tone')).toBe('error');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('会话订阅被服务端拒绝');
+    const retryBtn = root.querySelector('.t3c-banner-actions')!.querySelector('button')!;
+    expect(retryBtn.hidden).toBe(false);
+
+    // Switching to another tab stays healthy without leaking thread error across tabs
+    root.querySelector('[aria-label="新开标签页"]')!.click();
+    await flush();
+    expect(root.querySelector('.t3c-banner')?.hidden).toBe(true);
+
+    // Switch back and click Retry -> re-subscribes thread without full reconnect and loads messages
+    root.querySelector('.t3c-tab-badge-select')!.click();
+    await flush();
+    shouldRejectSub = false;
+    retryBtn.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(openThreadSpy).toHaveBeenCalledTimes(2);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(root.querySelectorAll('.t3c-msg')).toHaveLength(1);
+
+    await view.onClose();
+  });
 });
