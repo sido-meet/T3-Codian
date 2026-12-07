@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '../src/settings';
 import type ObsidianT3CodePlugin from '../src/main';
 import type { CliThread } from '../src/t3/cli';
-import { App, FileSystemAdapter, MarkdownView, type WorkspaceLeaf } from 'obsidian';
+import { App, FileSystemAdapter, FuzzySuggestModal, MarkdownView, type WorkspaceLeaf } from 'obsidian';
 
 const cliMocks = vi.hoisted(() => {
   return {
@@ -1784,6 +1784,74 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
     await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
     expect(draft.value).toBe('');
+
+    await view.onClose();
+  });
+
+  it('retains explicit @ attachment of active note when includeNote only injects a selection (#26)', async () => {
+    const capturedTexts: string[] = [];
+    cliMocks.listThreads.mockResolvedValue([]);
+    cliMocks.startThread.mockImplementation(async (_args, stdin) => {
+      capturedTexts.push(stdin ?? '');
+      return { threadId: 'th-ctx', runId: 'run-ctx' };
+    });
+    cliMocks.sendTurn.mockImplementation(async (_args, stdin) => {
+      capturedTexts.push(stdin ?? '');
+      return { threadId: 'th-ctx', runId: 'run-ctx-2' };
+    });
+
+    const { view, root, app } = setupView({ includeNote: true });
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const noteFile = activeView.file! as unknown as { path: string; name: string; basename: string };
+    let currentSelection = '第一段：选中上下文';
+    activeView.editor.getValue = () => '第一段：选中上下文\n\n第二段：完整正文补充';
+    activeView.editor.getSelection = () => currentSelection;
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [noteFile];
+    const cachedReadSpy = vi.fn(async () => '第一段：选中上下文\n\n第二段：完整正文补充');
+    (app.vault as unknown as { cachedRead: typeof cachedReadSpy }).cachedRead = cachedReadSpy;
+
+    vi.spyOn(FuzzySuggestModal.prototype, 'open').mockImplementation(function (this: FuzzySuggestModal<unknown>) {
+      const items = this.getItems();
+      if (items[0]) this.onChooseItem(items[0]);
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+
+    // Trigger @ note attachment picker for the same active note
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '@';
+    draft.selectionStart = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    expect(root.querySelector('.t3c-context-tray')?.hidden).toBe(false);
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+
+    // Case 1: with selection -> prompt has BOTH selection <note-context> AND full <attached-note>
+    cliMocks.readThread.mockResolvedValue({
+      thread: makeThread({ threadId: 'th-ctx', status: 'completed', runtimeMode: 'approval-required' }),
+      messages: [{ role: 'user', text: '结合上下文回答' }, { role: 'assistant', text: 'done' }],
+    });
+    draft.value = '结合上下文回答';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => capturedTexts.length === 1);
+    expect(capturedTexts[0]).toContain('<note-context>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n</note-context>');
+    expect(capturedTexts[0]).toContain('<attached-note>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n\n第二段：完整正文补充\n</attached-note>');
+
+    // Case 2: without selection -> avoids duplicate <attached-note> when content is identical
+    await waitUntil(() => !(view as unknown as { activeTab: { busy: boolean } }).activeTab.busy);
+
+    currentSelection = '';
+    draft.value = '@';
+    draft.selectionStart = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    draft.value = '整篇提问';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => capturedTexts.length === 2);
+    expect(capturedTexts[1]).toContain('<note-context>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n\n第二段：完整正文补充\n</note-context>');
+    expect(capturedTexts[1]).not.toContain('<attached-note>');
 
     await view.onClose();
   });
