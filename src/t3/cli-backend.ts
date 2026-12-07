@@ -14,6 +14,7 @@ import {
 
 const ACTIVE_CLI_STATUSES = new Set(['preparing', 'queued', 'starting', 'running', 'waiting', 'working']);
 const DEFAULT_CLI_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
+const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 
 export interface CliBackendOptions {
   getSettings: () => Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'>;
@@ -159,6 +160,8 @@ export class CliBackend implements T3Backend {
     if (pendingRunId) this.pendingExpectedRuns.delete(threadId);
     let expectedRunId: string | undefined = pendingRunId;
     let gracePollsLeft = pendingRunId ? 3 : 0;
+    let lastKnownActive = false;
+    let consecutiveErrors = 0;
 
     const poll = async (): Promise<void> => {
       if (closed || ac.signal.aborted) return;
@@ -170,6 +173,8 @@ export class CliBackend implements T3Backend {
       try {
         const snapshot = await chat.read();
         if (closed || ac.signal.aborted || !snapshot) return;
+        consecutiveErrors = 0;
+        lastKnownActive = ACTIVE_CLI_STATUSES.has(snapshot.status);
         const grew = lastMsgCount >= 0 && snapshot.messages.length > lastMsgCount;
         lastMsgCount = snapshot.messages.length;
         const matchedExpectedRun = Boolean(
@@ -204,6 +209,13 @@ export class CliBackend implements T3Backend {
         }
       } catch (error) {
         if (closed || ac.signal.aborted) return;
+        if ((lastKnownActive || gracePollsLeft > 0) && consecutiveErrors < MAX_CONSECUTIVE_POLL_ERRORS) {
+          consecutiveErrors++;
+          timer = setTimeout(() => void poll(), intervalMs);
+          return;
+        }
+        lastKnownActive = false;
+        gracePollsLeft = 0;
         onEvent({ type: 'error', message: error instanceof Error ? error.message : '无法读取会话。' });
       } finally {
         polling = false;
@@ -218,6 +230,7 @@ export class CliBackend implements T3Backend {
 
     const kick = (nextRunId?: string) => {
       if (closed || ac.signal.aborted) return;
+      consecutiveErrors = 0;
       if (nextRunId) {
         expectedRunId = nextRunId;
         gracePollsLeft = 3;
