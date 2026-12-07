@@ -335,6 +335,7 @@ export function resolveStatusBanner(input: {
   ready: boolean;
   checking: boolean;
   error?: string;
+  threadError?: string;
   fallbackReason?: string;
   connectionPhase?: ConnectionPhase;
   supportsApprovals?: boolean;
@@ -343,6 +344,13 @@ export function resolveStatusBanner(input: {
   thread?: CliThread;
   safeLink?: string;
 }): StatusBanner | null {
+  if (input.connectionPhase === 'reconnecting') {
+    return {
+      tone: 'warning',
+      message: input.error || '连接中断，正在重连...',
+      showRetry: true,
+    };
+  }
   if (!input.ready && (!input.checking || input.error)) {
     return {
       tone: 'error',
@@ -362,6 +370,13 @@ export function resolveStatusBanner(input: {
       tone: 'error',
       message: input.error,
       showRetry: false,
+    };
+  }
+  if (input.threadError) {
+    return {
+      tone: 'error',
+      message: input.threadError,
+      showRetry: true,
     };
   }
   if (input.blocksVaultSend) {

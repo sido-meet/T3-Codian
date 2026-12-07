@@ -14,6 +14,7 @@ import {
 
 const ACTIVE_CLI_STATUSES = new Set(['preparing', 'queued', 'starting', 'running', 'waiting', 'working']);
 const DEFAULT_CLI_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
+const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 
 export interface CliBackendOptions {
   getSettings: () => Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'>;
@@ -37,6 +38,7 @@ export class CliBackend implements T3Backend {
   private controller?: AbortController;
   private workspacePath = '';
   private readonly activePollers = new Map<string, Set<(expectedRunId?: string) => void>>();
+  private readonly pendingExpectedRuns = new Map<string, string>();
   private readonly pollerCancels = new Set<() => void>();
 
   constructor(private readonly options: CliBackendOptions) {}
@@ -64,6 +66,7 @@ export class CliBackend implements T3Backend {
     this.controller?.abort();
     this.controller = undefined;
     this.activePollers.clear();
+    this.pendingExpectedRuns.clear();
   }
 
   async getProviders(): Promise<ProviderDescriptor[]> {
@@ -153,8 +156,12 @@ export class CliBackend implements T3Backend {
     let polling = false;
     let kickQueued = false;
     let lastMsgCount = -1;
-    let expectedRunId: string | undefined;
-    let gracePollsLeft = 0;
+    const pendingRunId = this.pendingExpectedRuns.get(threadId);
+    if (pendingRunId) this.pendingExpectedRuns.delete(threadId);
+    let expectedRunId: string | undefined = pendingRunId;
+    let gracePollsLeft = pendingRunId ? 3 : 0;
+    let lastKnownActive = false;
+    let consecutiveErrors = 0;
 
     const poll = async (): Promise<void> => {
       if (closed || ac.signal.aborted) return;
@@ -166,6 +173,8 @@ export class CliBackend implements T3Backend {
       try {
         const snapshot = await chat.read();
         if (closed || ac.signal.aborted || !snapshot) return;
+        consecutiveErrors = 0;
+        lastKnownActive = ACTIVE_CLI_STATUSES.has(snapshot.status);
         const grew = lastMsgCount >= 0 && snapshot.messages.length > lastMsgCount;
         lastMsgCount = snapshot.messages.length;
         const matchedExpectedRun = Boolean(
@@ -200,6 +209,13 @@ export class CliBackend implements T3Backend {
         }
       } catch (error) {
         if (closed || ac.signal.aborted) return;
+        if ((lastKnownActive || gracePollsLeft > 0) && consecutiveErrors < MAX_CONSECUTIVE_POLL_ERRORS) {
+          consecutiveErrors++;
+          timer = setTimeout(() => void poll(), intervalMs);
+          return;
+        }
+        lastKnownActive = false;
+        gracePollsLeft = 0;
         onEvent({ type: 'error', message: error instanceof Error ? error.message : '无法读取会话。' });
       } finally {
         polling = false;
@@ -214,6 +230,7 @@ export class CliBackend implements T3Backend {
 
     const kick = (nextRunId?: string) => {
       if (closed || ac.signal.aborted) return;
+      consecutiveErrors = 0;
       if (nextRunId) {
         expectedRunId = nextRunId;
         gracePollsLeft = 3;
@@ -258,8 +275,10 @@ export class CliBackend implements T3Backend {
     const runId = await chat.send(project, input.text);
     if (!chat.threadId) throw new Error('T3 CLI 未返回会话 ID。');
     const pollers = this.activePollers.get(chat.threadId);
-    if (pollers) {
+    if (pollers && pollers.size > 0) {
       for (const kick of [...pollers]) kick(runId);
+    } else if (runId) {
+      this.pendingExpectedRuns.set(chat.threadId, runId);
     }
     return { threadId: chat.threadId, ...(runId ? { runId } : {}) };
   }

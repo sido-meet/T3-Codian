@@ -432,5 +432,16 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       message: 'CLI 降级模式：RPC 离线',
       showRetry: true,
     });
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      blocksVaultSend: false,
+      connectionPhase: 'reconnecting',
+      error: '连接中断，正在重连...',
+    })).toEqual({
+      tone: 'warning',
+      message: '连接中断，正在重连...',
+      showRetry: true,
+    });
   });
 });

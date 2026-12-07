@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '../src/settings';
 import type ObsidianT3CodePlugin from '../src/main';
 import type { CliThread } from '../src/t3/cli';
-import { App, FileSystemAdapter, MarkdownView, type WorkspaceLeaf } from 'obsidian';
+import { App, FileSystemAdapter, FuzzySuggestModal, MarkdownView, type WorkspaceLeaf } from 'obsidian';
 
 const cliMocks = vi.hoisted(() => {
   return {
@@ -36,8 +36,10 @@ vi.mock('../src/t3/cli', async () => {
   };
 });
 
+import type { T3AuthManager } from '../src/t3/auth';
 import type { BackendCapabilities, BackendEvent, ProviderDescriptor, ThreadDetail } from '../src/t3/backend';
 import { T3BackendManager } from '../src/t3/backend-manager';
+import { CliBackend } from '../src/t3/cli-backend';
 import { UncertainWriteError, type RpcBackend } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
 import ObsidianT3CodeView, { type BackendManagerFactory } from '../src/ui/ObsidianT3CodeView';
@@ -1487,5 +1489,734 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await second.view.onOpen();
     await waitReady(second.view);
     await Promise.all([view.onClose(), second.view.onClose()]);
+  });
+
+  it('does not leak default model A when sending on restored or server-updated historical threads (#18)', async () => {
+    const store = new T3Store();
+    const sentInputs: Array<Record<string, unknown>> = [];
+    const setModelMock = vi.fn(async () => undefined);
+    let threadListener: ((ev: BackendEvent) => void) | undefined;
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const providers: ProviderDescriptor[] = [
+      {
+        instanceId: 'codex',
+        driver: 'codex',
+        displayName: 'Codex',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: true,
+        quota: { status: 'unsupported', windows: [] },
+        models: [{ providerId: 'codex', slug: 'gpt-default-a', name: 'Model A', extraOptions: [] }],
+      },
+      {
+        instanceId: 'claudeAgent',
+        driver: 'claudeAgent',
+        displayName: 'Claude',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: true,
+        quota: { status: 'unsupported', windows: [] },
+        models: [{ providerId: 'claudeAgent', slug: 'claude-sonnet-b', name: 'Model B', extraOptions: [] }],
+      },
+      {
+        instanceId: 'antigravity',
+        driver: 'antigravity',
+        displayName: 'Antigravity',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: true,
+        quota: { status: 'unsupported', windows: [] },
+        models: [
+          { providerId: 'antigravity', slug: 'gemini-c', name: 'Model C', extraOptions: [] },
+          { providerId: 'antigravity', slug: 'gemini-d', name: 'Model D', extraOptions: [] },
+        ],
+      },
+    ];
+    const histThread = makeThread({
+      threadId: 'th-hist-b',
+      title: 'Historical B',
+      providerInstanceId: 'claudeAgent',
+      model: 'claude-sonnet-b',
+      runtimeMode: 'approval-required',
+      status: 'idle',
+    });
+
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => providers),
+      listThreads: vi.fn(async () => [histThread]),
+      openThread: vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+        threadListener = cb;
+        const det: ThreadDetail = {
+          thread: histThread,
+          messages: [{ id: 'm0', role: 'user', text: 'earlier', streaming: false }],
+          turnItems: [],
+          runtimeRequests: [],
+          contextUsage: { status: 'unknown' },
+          runIds: [],
+          lastSequence: 1,
+          synchronized: true,
+        };
+        store.setThreadDetail(id, det);
+        cb({ type: 'thread.detail', detail: det });
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async (input: Record<string, unknown>) => {
+        sentInputs.push(input);
+        return { threadId: String(input.threadId ?? 'th-hist-b'), sequence: 2 };
+      }),
+      setModelSelection: setModelMock,
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      {
+        projectPath: vaultDir,
+        backendPreference: 'auto',
+        provider: 'codex',
+        model: 'gpt-default-a',
+        modelPresets: 'codex | gpt-default-a | reasoningEffort=high',
+      },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    // Open new tab (initialized to default model A) and restore historical thread B from history
+    root.querySelector('[aria-label="新开标签页"]')!.click();
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('codex · gpt-default-a');
+
+    root.querySelector('[aria-label="会话历史"]')!.click();
+    await flush();
+    const histRow = root.querySelector('.t3c-history-list')!.querySelector('.t3c-session-row')!;
+    histRow.click();
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('claudeAgent · claude-sonnet-b');
+
+    // Follow-up without touching model menu must NOT carry default model A
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'Follow up on B';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => sentInputs.length === 1);
+    expect(sentInputs[0]?.modelSelection).toBeUndefined();
+
+    // Server updates thread model to C -> UI shows C and follow-up does NOT carry A or B
+    const threadC = makeThread({
+      ...histThread,
+      providerInstanceId: 'antigravity',
+      model: 'gemini-c',
+    });
+    store.setThreads([threadC]);
+    threadListener?.({
+      type: 'thread.detail',
+      detail: {
+        ...store.getSnapshot().activeThreadDetails.get('th-hist-b')!,
+        thread: threadC,
+        lastSequence: 3,
+      },
+    });
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-c');
+
+    draft.value = 'Follow up on C';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => sentInputs.length === 2);
+    expect(sentInputs[1]?.modelSelection).toBeUndefined();
+
+    // Explicitly switch model in sidebar to D -> setModelSelection & UI & subsequent send match D
+    root.querySelector('.t3c-model-chip')!.click();
+    const agBtn = root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('aria-label') === 'antigravity')!;
+    agBtn.click();
+    const modelDBtn = root.querySelectorAll('.t3c-mp-model-row').find(r => r.textContent.includes('gemini-d'))!;
+    modelDBtn.click();
+    await flush();
+    expect(setModelMock).toHaveBeenCalledWith('th-hist-b', expect.any(String), {
+      instanceId: 'antigravity',
+      model: 'gemini-d',
+    });
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+
+    draft.value = 'Follow up on D';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => sentInputs.length === 3);
+    expect(sentInputs[2]?.modelSelection).toEqual({ instanceId: 'antigravity', model: 'gemini-d' });
+    // M1: store commit before server thread.detail confirmation must NOT revert explicit switch D back to C
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+    store.setProviders([...providers]);
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+
+    await view.onClose();
+  });
+
+  it('preserves newly edited draft across both deduplicated and replayed uncertain dispatch retries (#17)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const thread = makeThread({ threadId: 'th-draft', title: 'Draft Safe', runtimeMode: 'approval-required', status: 'idle' });
+    const dispatched: Array<{ commandId: string; messageId: string; text: string }> = [];
+    let dropNextSend = true;
+    let inspectResult: 'committed' | 'thread-only' = 'committed';
+
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [thread]),
+      openThread: vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+        const det: ThreadDetail = {
+          thread,
+          messages: [],
+          turnItems: [],
+          runtimeRequests: [],
+          contextUsage: { status: 'unknown' },
+          runIds: [],
+          lastSequence: 1,
+          synchronized: true,
+        };
+        store.setThreadDetail(id, det);
+        cb({ type: 'thread.detail', detail: det });
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async (input: { commandId: string; messageId: string; text: string; threadId?: string }) => {
+        dispatched.push({ commandId: input.commandId, messageId: input.messageId, text: input.text });
+        if (dropNextSend) {
+          dropNextSend = false;
+          throw new UncertainWriteError('dropped mid-flight');
+        }
+        return { threadId: input.threadId ?? 'th-draft', sequence: 2 };
+      }),
+      inspectPendingWrite: vi.fn(async () => inspectResult),
+      hasMessageOnServer: vi.fn(async () => inspectResult === 'committed'),
+      getPendingThreadIdForCommand: vi.fn(() => 'th-draft'),
+    } as unknown as RpcBackend;
+
+    let idSeq = 0;
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        store,
+        rpcBackend: fakeRpc,
+        randomId: () => `id-${++idSeq}`,
+      }),
+    );
+
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+
+    // Path 1: server already committed -> deduplicated, newer draft B must survive
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '消息 A';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+    expect(dispatched).toHaveLength(1);
+    const firstCmd = dispatched[0]!;
+
+    draft.value = '待发送草稿 B';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(dispatched).toHaveLength(1); // deduplicated, not resent
+    expect(draft.value).toBe('待发送草稿 B');
+
+    // Path 2: not committed on server -> replayed with exact commandId/messageId, newer draft C must survive
+    dropNextSend = true;
+    inspectResult = 'thread-only';
+    draft.value = '消息 B';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+    expect(dispatched).toHaveLength(2);
+    const secondCmd = dispatched[1]!;
+    expect(secondCmd.commandId).not.toBe(firstCmd.commandId);
+
+    draft.value = '待发送草稿 C';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(dispatched).toHaveLength(3);
+    expect(dispatched[2]).toEqual(secondCmd);
+    expect(draft.value).toBe('待发送草稿 C');
+
+    // Path 3: when draft is NOT edited after uncertain error, retry success clears original draft
+    dropNextSend = true;
+    inspectResult = 'committed';
+    draft.value = '未改动原稿';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(draft.value).toBe('');
+
+    await view.onClose();
+  });
+
+  it('retains explicit @ attachment of active note when includeNote only injects a selection (#26)', async () => {
+    const capturedTexts: string[] = [];
+    cliMocks.listThreads.mockResolvedValue([]);
+    cliMocks.startThread.mockImplementation(async (_args, stdin) => {
+      capturedTexts.push(stdin ?? '');
+      return { threadId: 'th-ctx', runId: 'run-ctx' };
+    });
+    cliMocks.sendTurn.mockImplementation(async (_args, stdin) => {
+      capturedTexts.push(stdin ?? '');
+      return { threadId: 'th-ctx', runId: 'run-ctx-2' };
+    });
+
+    const { view, root, app } = setupView({ includeNote: true });
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const noteFile = activeView.file! as unknown as { path: string; name: string; basename: string };
+    let currentSelection = '第一段：选中上下文';
+    activeView.editor.getValue = () => '第一段：选中上下文\n\n第二段：完整正文补充';
+    activeView.editor.getSelection = () => currentSelection;
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [noteFile];
+    const cachedReadSpy = vi.fn(async () => '第一段：选中上下文\n\n第二段：完整正文补充');
+    (app.vault as unknown as { cachedRead: typeof cachedReadSpy }).cachedRead = cachedReadSpy;
+
+    vi.spyOn(FuzzySuggestModal.prototype, 'open').mockImplementation(function (this: FuzzySuggestModal<unknown>) {
+      const items = this.getItems();
+      if (items[0]) this.onChooseItem(items[0], new FakeEvent('click') as unknown as MouseEvent);
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+
+    // Trigger @ note attachment picker for the same active note
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '@';
+    draft.selectionStart = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    expect(root.querySelector('.t3c-context-tray')?.hidden).toBe(false);
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+
+    // Case 1: with selection -> prompt has BOTH selection <note-context> AND full <attached-note>
+    cliMocks.readThread.mockResolvedValue({
+      thread: makeThread({ threadId: 'th-ctx', status: 'completed', runtimeMode: 'approval-required' }),
+      messages: [{ role: 'user', text: '结合上下文回答' }, { role: 'assistant', text: 'done' }],
+    });
+    draft.value = '结合上下文回答';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => capturedTexts.length === 1);
+    expect(capturedTexts[0]).toContain('<note-context>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n</note-context>');
+    expect(capturedTexts[0]).toContain('<attached-note>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n\n第二段：完整正文补充\n</attached-note>');
+
+    // Case 2: without selection -> avoids duplicate <attached-note> when content is identical
+    await waitUntil(() => !(view as unknown as { activeTab: { busy: boolean } }).activeTab.busy);
+
+    currentSelection = '';
+    draft.value = '@';
+    draft.selectionStart = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    draft.value = '整篇提问';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => capturedTexts.length === 2);
+    expect(capturedTexts[1]).toContain('<note-context>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n\n第二段：完整正文补充\n</note-context>');
+    expect(capturedTexts[1]).not.toContain('<attached-note>');
+
+    await view.onClose();
+  });
+
+  it('displays recoverable banner and retries single thread subscription without breaking WS connection (#24)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const thread = makeThread({ threadId: 'th-sub-err', title: 'Sub Rejected', status: 'idle' });
+    let shouldRejectSub = true;
+    const connectSpy = vi.fn(async () => rpcCaps);
+    const openThreadSpy = vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+      if (shouldRejectSub) {
+        queueMicrotask(() => cb({ type: 'error', message: '会话订阅被服务端拒绝。' }));
+        return { unsubscribe: () => undefined };
+      }
+      const det: ThreadDetail = {
+        thread,
+        messages: [{ id: 'm-ok', role: 'assistant', text: '订阅恢复成功', streaming: false }],
+        turnItems: [],
+        runtimeRequests: [],
+        contextUsage: { status: 'unknown' },
+        runIds: [],
+        lastSequence: 10,
+        synchronized: true,
+      };
+      store.setThreadDetail(id, det);
+      cb({ type: 'thread.detail', detail: det });
+      return { unsubscribe: () => undefined };
+    });
+
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: connectSpy,
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [thread]),
+      openThread: openThreadSpy,
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.getAttribute('data-tone')).toBe('error');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('会话订阅被服务端拒绝');
+    const retryBtn = root.querySelector('.t3c-banner-actions')!.querySelector('button')!;
+    expect(retryBtn.hidden).toBe(false);
+
+    // Switching to another tab stays healthy without leaking thread error across tabs
+    root.querySelector('[aria-label="新开标签页"]')!.click();
+    await flush();
+    expect(root.querySelector('.t3c-banner')?.hidden).toBe(true);
+
+    // Switch back and click Retry -> re-subscribes thread without full reconnect and loads messages
+    root.querySelector('.t3c-tab-badge-select')!.click();
+    await flush();
+    shouldRejectSub = false;
+    retryBtn.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(openThreadSpy).toHaveBeenCalledTimes(2);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(root.querySelectorAll('.t3c-msg')).toHaveLength(1);
+
+    await view.onClose();
+  });
+
+  it('surfaces reconnecting banner immediately on WS drop and clears it when reconnected (#9)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'Ready draft';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sendBtn = root.querySelector('.t3c-send-btn')!;
+    expect(sendBtn.disabled).toBe(false);
+
+    // Simulate WS unexpected close -> store moves to reconnecting
+    store.setConnection('reconnecting', rpcCaps, '连接中断，正在重连...');
+    await flush();
+
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(banner.getAttribute('data-tone')).toBe('warning');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('连接中断，正在重连');
+    expect(sendBtn.disabled).toBe(true);
+
+    // Simulate successful WS reconnect -> store returns to connected-rpc
+    store.setConnection('connected-rpc', rpcCaps);
+    await flush();
+
+    expect(banner.hidden).toBe(true);
+    expect(sendBtn.disabled).toBe(false);
+
+    await view.onClose();
+  });
+
+  it('reattaches background tab CLI polling after check() reconnect retry from another empty tab (#25)', async () => {
+    const runningThreadA = makeThread({ threadId: 'th-bg-a', title: 'Background A', status: 'running' });
+    let phase: 'running' | 'completed' = 'running';
+    let showCalls = 0;
+
+    cliMocks.listThreads.mockResolvedValue([runningThreadA]);
+    cliMocks.readThread.mockImplementation(async () => {
+      showCalls++;
+      if (phase === 'running') {
+        return {
+          thread: { ...runningThreadA, status: 'running' },
+          messages: [{ role: 'user', text: '后台任务提问' }],
+        };
+      }
+      return {
+        thread: { ...runningThreadA, status: 'completed' },
+        messages: [
+          { role: 'user', text: '后台任务提问' },
+          { role: 'assistant', text: '后台任务已完成' },
+        ],
+      };
+    });
+
+    const { view, root } = setupView(
+      { backendPreference: 'cli' },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        cliBackend: new CliBackend({ getSettings: () => p.settings, pollIntervalMs: 35 }),
+      }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    // Tab A opens running thread A -> starts polling
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(runningThreadA);
+    await waitUntil(() => showCalls >= 1);
+
+    // Open Tab B (empty) leaving Tab A in background, then trigger check() retry from Tab B
+    root.querySelector('[aria-label="新开标签页"]')!.click();
+    await flush();
+    const signalCountBeforeRetry = cliMocks.capturedSignals.length;
+    await (view as unknown as { check: () => Promise<void> }).check();
+
+    // Old polling signal from Tab A was aborted during reconnect; transition to completed afterwards
+    expect(cliMocks.capturedSignals.slice(0, signalCountBeforeRetry).every(s => s?.aborted)).toBe(true);
+    phase = 'completed';
+
+    // Tab A must resume polling in background, pick up completed snapshot, and not spawn duplicate pollers on repeat checks
+    const tabs = (view as unknown as { tabs: Array<{ id: string; messages: Array<{ text: string }>; busy: boolean; unread: boolean }> }).tabs;
+    await waitUntil(() => tabs[0]!.messages.some(m => m.text === '后台任务已完成'));
+    expect(tabs[0]!.busy).toBe(false);
+    expect(tabs[0]!.unread).toBe(true);
+
+    // Repeat check() must clean previous poller without duplicating reads; switching back to Tab A shows completed reply
+    const readsBeforeSecondCheck = showCalls;
+    await (view as unknown as { check: () => Promise<void> }).check();
+    await new Promise(r => setTimeout(r, 80));
+    expect(showCalls - readsBeforeSecondCheck).toBeLessThanOrEqual(2);
+
+    root.querySelectorAll('.t3c-tab-badge')[0]!.querySelector('.t3c-tab-badge-select')!.click();
+    await flush();
+    expect(root.textContent).toContain('后台任务已完成');
+
+    // Closing Tab A or view cleans up all pollers
+    await view.onClose();
+    expect(cliMocks.capturedSignals.every(s => s?.aborted)).toBe(true);
+  });
+
+  it('reports real active mode from view.pairWithCode in auto vs cli-only modes (#19)', async () => {
+    const store = new T3Store();
+    const auth = {
+      pairWithCode: vi.fn(async () => ({ token: 'tok-mem', environmentId: 'env-1', origin: 'http://127.0.0.1:3773', issuedByCli: false })),
+    } as unknown as T3AuthManager;
+    let rpcReachable = false;
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => {
+        if (!rpcReachable) throw new Error('RPC 连接超时');
+        return rpcCaps;
+      }),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, settings } = setupView(
+      { backendPreference: 'cli' },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        store,
+        auth,
+        rpcBackend: fakeRpc,
+        discoverFn: async () => ({
+          origin: 'http://127.0.0.1:3773',
+          environmentId: 'env-1',
+          serverVersion: '0.1.13',
+          orchestrationProtocolVersion: 2,
+          capabilities: {},
+        }),
+      }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    await expect(view.pairWithCode('c1')).rejects.toThrow('仅使用 CLI 模式');
+    expect(auth.pairWithCode).not.toHaveBeenCalled();
+
+    settings.backendPreference = 'auto';
+    const fallbackRes = await view.pairWithCode('c2');
+    expect(fallbackRes).toEqual({ mode: 'cli', fallbackReason: 'RPC 连接超时' });
+
+    rpcReachable = true;
+    // L1: pairing while activeTab is busy must still run check(true) and report rpc mode
+    (view as unknown as { activeTab: { busy: boolean } }).activeTab.busy = true;
+    const rpcRes = await view.pairWithCode('c3');
+    expect(rpcRes).toEqual({ mode: 'rpc' });
+
+    // L2: failed check() when disconnected clears stale tab.busy so banner retry button stays enabled
+    rpcReachable = false;
+    (view as unknown as { ready: boolean; activeTab: { busy: boolean } }).ready = false;
+    (view as unknown as { activeTab: { busy: boolean } }).activeTab.busy = true;
+    settings.backendPreference = 'cli';
+    settings.projectId = '';
+    await (view as unknown as { check: () => Promise<void> }).check();
+    expect((view as unknown as { activeTab: { busy: boolean } }).activeTab.busy).toBe(false);
+
+    await view.onClose();
+  });
+
+  it('clears uncertainCommandId when retryFromBanner fails deterministically and store removes dispatch (L3)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const thread = makeThread({ threadId: 'th-l3', title: 'L3', runtimeMode: 'approval-required', status: 'idle' });
+    let failMode: 'uncertain' | 'deterministic' = 'uncertain';
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [thread]),
+      openThread: vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+        const det: ThreadDetail = {
+          thread,
+          messages: [],
+          turnItems: [],
+          runtimeRequests: [],
+          contextUsage: { status: 'unknown' },
+          runIds: [],
+          lastSequence: 1,
+          synchronized: true,
+        };
+        store.setThreadDetail(id, det);
+        cb({ type: 'thread.detail', detail: det });
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async () => {
+        if (failMode === 'uncertain') {
+          failMode = 'deterministic';
+          throw new UncertainWriteError('dropped');
+        }
+        throw new Error('Invalid workspace root');
+      }),
+      inspectPendingWrite: vi.fn(async () => 'thread-only' as const),
+      getPendingThreadIdForCommand: vi.fn(() => 'th-l3'),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'Trigger L3';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+
+    // Retry fails deterministically -> banner shows error without uncertain retry loop
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner-text')?.textContent?.includes('Invalid workspace root') ?? false);
+    expect((view as unknown as { activeTab: { uncertainCommandId?: string } }).activeTab.uncertainCommandId).toBeUndefined();
+
+    await view.onClose();
   });
 });

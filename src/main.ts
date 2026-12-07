@@ -55,14 +55,14 @@ export default class ObsidianT3CodePlugin extends Plugin {
     super.onunload();
   }
 
-  async pairWithCode(code: string): Promise<void> {
+  async pairWithCode(code: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
     const view = this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
       .map(leaf => (leaf as WorkspaceLeaf & { view?: unknown }).view)
       .find((candidate): candidate is ObsidianT3CodeView => candidate instanceof ObsidianT3CodeView);
     if (!view) {
       throw new Error('请先在右侧栏打开 T3-Codian 面板后再执行配对连接。');
     }
-    await view.pairWithCode(code);
+    return view.pairWithCode(code);
   }
 
   private openChatView(): void {

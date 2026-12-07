@@ -47,6 +47,10 @@ export class T3Rpc {
   private pongDeadline?: ReturnType<typeof setTimeout>;
   readonly disconnected: Promise<void>;
 
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
   constructor(private readonly socket: RpcSocket) {
     this.disconnected = new Promise(resolve => {
       const heartbeat = setInterval(() => {
