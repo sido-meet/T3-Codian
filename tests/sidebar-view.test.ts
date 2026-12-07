@@ -38,6 +38,7 @@ vi.mock('../src/t3/cli', async () => {
 
 import type { BackendCapabilities, BackendEvent, ProviderDescriptor, ThreadDetail } from '../src/t3/backend';
 import { T3BackendManager } from '../src/t3/backend-manager';
+import { CliBackend } from '../src/t3/cli-backend';
 import { UncertainWriteError, type RpcBackend } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
 import ObsidianT3CodeView, { type BackendManagerFactory } from '../src/ui/ObsidianT3CodeView';
@@ -1978,7 +1979,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(sendBtn.disabled).toBe(false);
 
     // Simulate WS unexpected close -> store moves to reconnecting
-    store.setConnection('reconnecting' as never, rpcCaps, '连接中断，正在重连...');
+    store.setConnection('reconnecting', rpcCaps, '连接中断，正在重连...');
     await flush();
 
     const banner = root.querySelector('.t3c-banner')!;
@@ -1995,5 +1996,73 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(sendBtn.disabled).toBe(false);
 
     await view.onClose();
+  });
+
+  it('reattaches background tab CLI polling after check() reconnect retry from another empty tab (#25)', async () => {
+    const runningThreadA = makeThread({ threadId: 'th-bg-a', title: 'Background A', status: 'running' });
+    let phase: 'running' | 'completed' = 'running';
+    let showCalls = 0;
+
+    cliMocks.listThreads.mockResolvedValue([runningThreadA]);
+    cliMocks.readThread.mockImplementation(async () => {
+      showCalls++;
+      if (phase === 'running') {
+        return {
+          thread: { ...runningThreadA, status: 'running' },
+          messages: [{ role: 'user', text: '后台任务提问' }],
+        };
+      }
+      return {
+        thread: { ...runningThreadA, status: 'completed' },
+        messages: [
+          { role: 'user', text: '后台任务提问' },
+          { role: 'assistant', text: '后台任务已完成' },
+        ],
+      };
+    });
+
+    const { view, root } = setupView(
+      { backendPreference: 'cli' },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        cliBackend: new CliBackend({ getSettings: () => p.settings, pollIntervalMs: 35 }),
+      }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    // Tab A opens running thread A -> starts polling
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(runningThreadA);
+    await waitUntil(() => showCalls >= 1);
+
+    // Open Tab B (empty) leaving Tab A in background, then trigger check() retry from Tab B
+    root.querySelector('[aria-label="新开标签页"]')!.click();
+    await flush();
+    const signalCountBeforeRetry = cliMocks.capturedSignals.length;
+    await (view as unknown as { check: () => Promise<void> }).check();
+
+    // Old polling signal from Tab A was aborted during reconnect; transition to completed afterwards
+    expect(cliMocks.capturedSignals.slice(0, signalCountBeforeRetry).every(s => s?.aborted)).toBe(true);
+    phase = 'completed';
+
+    // Tab A must resume polling in background, pick up completed snapshot, and not spawn duplicate pollers on repeat checks
+    const tabs = (view as unknown as { tabs: Array<{ id: string; messages: Array<{ text: string }>; busy: boolean; unread: boolean }> }).tabs;
+    await waitUntil(() => tabs[0]!.messages.some(m => m.text === '后台任务已完成'));
+    expect(tabs[0]!.busy).toBe(false);
+    expect(tabs[0]!.unread).toBe(true);
+
+    // Repeat check() must clean previous poller without duplicating reads; switching back to Tab A shows completed reply
+    const readsBeforeSecondCheck = showCalls;
+    await (view as unknown as { check: () => Promise<void> }).check();
+    await new Promise(r => setTimeout(r, 80));
+    expect(showCalls - readsBeforeSecondCheck).toBeLessThanOrEqual(2);
+
+    root.querySelectorAll('.t3c-tab-badge')[0]!.querySelector('.t3c-tab-badge-select')!.click();
+    await flush();
+    expect(root.textContent).toContain('后台任务已完成');
+
+    // Closing Tab A or view cleans up all pollers
+    await view.onClose();
+    expect(cliMocks.capturedSignals.every(s => s?.aborted)).toBe(true);
   });
 });

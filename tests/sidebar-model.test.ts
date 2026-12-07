@@ -436,7 +436,7 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       ready: false,
       checking: false,
       blocksVaultSend: false,
-      connectionPhase: 'reconnecting' as never,
+      connectionPhase: 'reconnecting',
       error: '连接中断，正在重连...',
     })).toEqual({
       tone: 'warning',

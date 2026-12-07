@@ -1463,7 +1463,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const tab = this.activeTab;
     if (tab.checking || tab.busy) return;
     const rev = this.backendRevision;
-    const selectionRevision = tab.selectionRevision;
+    const tabRevisions = new Map(this.tabs.map(t => [t, t.selectionRevision]));
     const manager = this.ensureManager();
     tab.checking = true;
     this.workspaceValidated = false;
@@ -1487,8 +1487,15 @@ export default class ObsidianT3CodeView extends ItemView {
       this.cachedThreads = manager.store.getSnapshot().threads;
       this.threadsLoaded = true;
       this.renderSessionLists();
-      if (!this.isStaleTab(tab, rev, selectionRevision) && tab.threadId) {
-        await this.attachThreadStream(tab, tab.threadId, rev, selectionRevision);
+      for (const [target, expectedSelRev] of tabRevisions) {
+        if (!target.threadId || this.isStaleTab(target, rev, expectedSelRev)) continue;
+        try {
+          await this.attachThreadStream(target, target.threadId, rev, expectedSelRev);
+        } catch (error) {
+          if (!this.isStaleTab(target, rev, expectedSelRev)) {
+            target.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+          }
+        }
       }
     } catch (error) {
       if (!this.visible || rev !== this.backendRevision) return;
