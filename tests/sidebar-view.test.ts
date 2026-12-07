@@ -1814,7 +1814,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     vi.spyOn(FuzzySuggestModal.prototype, 'open').mockImplementation(function (this: FuzzySuggestModal<unknown>) {
       const items = this.getItems();
-      if (items[0]) this.onChooseItem(items[0]);
+      if (items[0]) this.onChooseItem(items[0], new FakeEvent('click') as unknown as MouseEvent);
     });
 
     await view.onOpen();

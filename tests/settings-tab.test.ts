@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ObsidianT3CodePlugin from '../src/main';
 import { normalizeSettings, type Settings } from '../src/settings';
 import { SettingsTab } from '../src/settings-tab';
+import type { Notice as MockNoticeType, Setting as MockSettingType } from './__mocks__/obsidian';
+
+const MockSetting = Setting as unknown as typeof MockSettingType;
+const MockNotice = Notice as unknown as typeof MockNoticeType;
 
 const manifest: PluginManifest = {
   id: 't3-codian',
@@ -15,8 +19,8 @@ const manifest: PluginManifest = {
 };
 
 function setupTab(initial: Partial<Settings> = {}) {
-  Setting.records = [];
-  Notice.messages = [];
+  MockSetting.records = [];
+  MockNotice.messages = [];
   const app = new App();
   const plugin = new ObsidianT3CodePlugin(app, manifest);
   plugin.settings = normalizeSettings(initial);
@@ -27,8 +31,8 @@ function setupTab(initial: Partial<Settings> = {}) {
 
 describe('SettingsTab pairing feedback (#19)', () => {
   beforeEach(() => {
-    Setting.records = [];
-    Notice.messages = [];
+    MockSetting.records = [];
+    MockNotice.messages = [];
   });
 
   it('refuses misleading RPC-connected notice in CLI-only mode and clears pairing input without persisting secrets', async () => {
@@ -36,7 +40,7 @@ describe('SettingsTab pairing feedback (#19)', () => {
     const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockResolvedValue(undefined as never);
 
     tab.display();
-    const pairingSetting = Setting.records.find(r => r.name.includes('配对码'));
+    const pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'));
     expect(pairingSetting).toBeDefined();
     expect(pairingSetting!.desc).toContain('仅使用 CLI 模式');
 
@@ -47,8 +51,8 @@ describe('SettingsTab pairing feedback (#19)', () => {
 
     expect(pairSpy).not.toHaveBeenCalled();
     expect(input.value).toBe('');
-    expect(Notice.messages.some(m => m.includes('已切换至 RPC'))).toBe(false);
-    expect(Notice.messages.some(m => m.includes('仅使用 CLI 模式'))).toBe(true);
+    expect(MockNotice.messages.some(m => m.includes('已切换至 RPC'))).toBe(false);
+    expect(MockNotice.messages.some(m => m.includes('仅使用 CLI 模式'))).toBe(true);
     expect(saveDataSpy).not.toHaveBeenCalled();
   });
 
@@ -59,25 +63,25 @@ describe('SettingsTab pairing feedback (#19)', () => {
     // Case 1: auto mode, pairing succeeds and RPC connects
     pairSpy.mockResolvedValueOnce({ mode: 'rpc' } as never);
     tab.display();
-    let pairingSetting = Setting.records.find(r => r.name.includes('配对码'))!;
+    let pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'))!;
     pairingSetting.textInputs[0]!.triggerChange('code-rpc-ok');
     await pairingSetting.buttons[0]!.triggerClick();
 
     expect(pairSpy).toHaveBeenCalledWith('code-rpc-ok');
     expect(pairingSetting.textInputs[0]!.value).toBe('');
-    expect(Notice.messages.at(-1)).toBe('配对成功，已切换至 RPC 实时模式。');
+    expect(MockNotice.messages.at(-1)).toBe('配对成功，已切换至 RPC 实时模式。');
     expect(saveDataSpy).not.toHaveBeenCalled();
 
     // Case 2: auto mode, token exchange succeeds but RPC unavailable -> CLI fallback notice
     pairSpy.mockResolvedValueOnce({ mode: 'cli', fallbackReason: 'WebSocket 不可达' } as never);
-    pairingSetting = Setting.records.find(r => r.name.includes('配对码'))!;
+    pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'))!;
     pairingSetting.textInputs[0]!.triggerChange('code-cli-fallback');
     await pairingSetting.buttons[0]!.triggerClick();
 
     expect(pairingSetting.textInputs[0]!.value).toBe('');
-    expect(Notice.messages.at(-1)).not.toContain('已切换至 RPC');
-    expect(Notice.messages.at(-1)).toContain('CLI 降级模式');
-    expect(Notice.messages.at(-1)).toContain('WebSocket 不可达');
+    expect(MockNotice.messages.at(-1)).not.toContain('已切换至 RPC');
+    expect(MockNotice.messages.at(-1)).toContain('CLI 降级模式');
+    expect(MockNotice.messages.at(-1)).toContain('WebSocket 不可达');
     expect(saveDataSpy).not.toHaveBeenCalled();
   });
 });

@@ -1661,7 +1661,7 @@ export default class ObsidianT3CodeView extends ItemView {
       await this.resolveWorkspacePaths();
       if (this.isStaleTab(tab, rev, selectionRevision)) return;
       const activeNote = this.note();
-      const isSameFile = (a?: { path: string }, b?: { path: string }) => Boolean(a && b && (a === b || a.path === b.path));
+      const isSameFile = (a?: { path: string } | null, b?: { path: string } | null) => Boolean(a && b && (a === b || a.path === b.path));
       const attachmentText = await Promise.all(
         notes
           .filter(file => hasSelection || !isSameFile(file, view?.file))
