@@ -1609,8 +1609,9 @@ export default class ObsidianT3CodeView extends ItemView {
 
     const view = this.plugin.settings.includeNote ? this.note() : undefined;
     const selection = view?.editor.getSelection() ?? '';
+    const hasSelection = Boolean(selection.trim());
     const prompt = composePrompt(draft.trim(), view?.file ? {
-      path: view.file.path, selection, body: selection.trim() ? '' : view.editor.getValue(),
+      path: view.file.path, selection, body: hasSelection ? '' : view.editor.getValue(),
     } : undefined);
 
     const manager = this.ensureManager();
@@ -1619,11 +1620,18 @@ export default class ObsidianT3CodeView extends ItemView {
       await this.resolveWorkspacePaths();
       if (this.isStaleTab(tab, rev, selectionRevision)) return;
       const activeNote = this.note();
-      const attachmentText = await Promise.all(notes.filter(file => file !== view?.file).map(async file => {
-        const read = file === activeNote?.file ? Promise.resolve(activeNote.editor.getValue()) : this.app.vault.cachedRead(file);
-        const text = await read.catch(() => { throw new Error('无法读取引用笔记 ' + file.path); });
-        return { path: file.path, text };
-      }));
+      const isSameFile = (a?: { path: string }, b?: { path: string }) => Boolean(a && b && (a === b || a.path === b.path));
+      const attachmentText = await Promise.all(
+        notes
+          .filter(file => hasSelection || !isSameFile(file, view?.file))
+          .map(async file => {
+            const read = isSameFile(file, activeNote?.file)
+              ? Promise.resolve(activeNote!.editor.getValue())
+              : this.app.vault.cachedRead(file);
+            const text = await read.catch(() => { throw new Error('无法读取引用笔记 ' + file.path); });
+            return { path: file.path, text };
+          }),
+      );
       if (this.isStaleTab(tab, rev, selectionRevision)) return;
 
       if (tab.threadId && !tab.threadSub && this.storeState.capabilities.supportsStreaming) {
