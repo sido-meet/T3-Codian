@@ -204,7 +204,10 @@ export class T3BackendManager {
     return this.connect(this.vaultPath, this.configuredProjectPath, this.configuredProjectId);
   }
 
-  async pairWithCode(pairingCode: string): Promise<BackendCapabilities> {
+  async pairWithCode(pairingCode: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+    if (this.options.getSettings().backendPreference === 'cli') {
+      throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
+    }
     const server = await this.discoverFn({
       serverUrl: this.options.getSettings().serverUrl?.trim() || undefined,
       cliPath: this.options.getSettings().cliPath,
@@ -214,7 +217,12 @@ export class T3BackendManager {
       environmentId: server.environmentId,
       pairingCode,
     });
-    return this.retryRpc();
+    await this.retryRpc();
+    const snap = this.store.getSnapshot();
+    return {
+      mode: this.activeMode,
+      ...(this.activeMode === 'cli' && snap.connectionError ? { fallbackReason: snap.connectionError } : {}),
+    };
   }
 
   async refreshProviders(): Promise<ProviderDescriptor[]> {

@@ -164,16 +164,59 @@ export class PluginSettingTab {
   constructor(public app: App, public plugin: Plugin) {}
 }
 
+export interface MockSettingRecord {
+  name: string;
+  desc: string;
+  textInputs: Array<{
+    inputEl: { type: string };
+    placeholder: string;
+    value: string;
+    triggerChange: (v: string) => void;
+  }>;
+  dropdowns: Array<{
+    value: string;
+    options: Array<{ key: string; label: string }>;
+    triggerChange: (v: string) => void;
+  }>;
+  buttons: Array<{
+    text: string;
+    disabled: boolean;
+    triggerClick: () => Promise<void> | void;
+  }>;
+}
+
 export class Setting {
-  constructor(public containerEl: HTMLElement) {}
-  setName(_name: string): this { return this; }
-  setDesc(_desc: string): this { return this; }
+  static records: MockSettingRecord[] = [];
+  private readonly rec: MockSettingRecord = {
+    name: '',
+    desc: '',
+    textInputs: [],
+    dropdowns: [],
+    buttons: [],
+  };
+
+  constructor(public containerEl: HTMLElement) {
+    Setting.records.push(this.rec);
+  }
+  setName(name: string): this { this.rec.name = name; return this; }
+  setDesc(desc: string): this { this.rec.desc = desc; return this; }
   addText(cb: (comp: { inputEl: HTMLInputElement; setValue(v: string): unknown; setPlaceholder(p: string): unknown; onChange(fn: (v: string) => void): unknown }) => void): this {
+    let onChangeFn: ((v: string) => void) | undefined;
+    const entry = {
+      inputEl: { type: 'text' },
+      placeholder: '',
+      value: '',
+      triggerChange: (v: string) => {
+        entry.value = v;
+        onChangeFn?.(v);
+      },
+    };
+    this.rec.textInputs.push(entry);
     const comp = {
-      inputEl: { type: 'text' } as HTMLInputElement,
-      setValue() { return comp; },
-      setPlaceholder() { return comp; },
-      onChange() { return comp; },
+      inputEl: entry.inputEl as unknown as HTMLInputElement,
+      setValue(v: string) { entry.value = v; return comp; },
+      setPlaceholder(p: string) { entry.placeholder = p; return comp; },
+      onChange(fn: (v: string) => void) { onChangeFn = fn; return comp; },
     };
     cb(comp);
     return this;
@@ -184,16 +227,37 @@ export class Setting {
     return this;
   }
   addDropdown(cb: (comp: { addOption(k: string, l: string): unknown; setValue(v: string): unknown; onChange(fn: (v: string) => void): unknown }) => void): this {
+    let onChangeFn: ((v: string) => void) | undefined;
+    const entry = {
+      value: '',
+      options: [] as Array<{ key: string; label: string }>,
+      triggerChange: (v: string) => {
+        entry.value = v;
+        onChangeFn?.(v);
+      },
+    };
+    this.rec.dropdowns.push(entry);
     const comp = {
-      addOption() { return comp; },
-      setValue() { return comp; },
-      onChange() { return comp; },
+      addOption(key: string, label: string) { entry.options.push({ key, label }); return comp; },
+      setValue(v: string) { entry.value = v; return comp; },
+      onChange(fn: (v: string) => void) { onChangeFn = fn; return comp; },
     };
     cb(comp);
     return this;
   }
   addButton(cb: (comp: { setButtonText(t: string): unknown; setDisabled(d: boolean): unknown; onClick(fn: () => void): unknown }) => void): this {
-    const comp = { setButtonText() { return comp; }, setDisabled() { return comp; }, onClick() { return comp; } };
+    let onClickFn: (() => Promise<void> | void) | undefined;
+    const entry = {
+      text: '',
+      disabled: false,
+      triggerClick: () => onClickFn?.(),
+    };
+    this.rec.buttons.push(entry);
+    const comp = {
+      setButtonText(t: string) { entry.text = t; return comp; },
+      setDisabled(d: boolean) { entry.disabled = d; return comp; },
+      onClick(fn: () => Promise<void> | void) { onClickFn = fn; return comp; },
+    };
     cb(comp);
     return this;
   }
@@ -223,7 +287,10 @@ export class FuzzySuggestModal<T> {
 }
 
 export class Notice {
-  constructor(public message: string) {}
+  static messages: string[] = [];
+  constructor(public message: string) {
+    Notice.messages.push(message);
+  }
 }
 
 export function setIcon(el: HTMLElement, name: string): void {

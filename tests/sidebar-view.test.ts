@@ -36,6 +36,7 @@ vi.mock('../src/t3/cli', async () => {
   };
 });
 
+import type { T3AuthManager } from '../src/t3/auth';
 import type { BackendCapabilities, BackendEvent, ProviderDescriptor, ThreadDetail } from '../src/t3/backend';
 import { T3BackendManager } from '../src/t3/backend-manager';
 import { CliBackend } from '../src/t3/cli-backend';
@@ -2064,5 +2065,70 @@ describe('ObsidianT3CodeView V2 UI', () => {
     // Closing Tab A or view cleans up all pollers
     await view.onClose();
     expect(cliMocks.capturedSignals.every(s => s?.aborted)).toBe(true);
+  });
+
+  it('reports real active mode from view.pairWithCode in auto vs cli-only modes (#19)', async () => {
+    const store = new T3Store();
+    const auth = {
+      pairWithCode: vi.fn(async () => ({ token: 'tok-mem', environmentId: 'env-1', origin: 'http://127.0.0.1:3773', issuedByCli: false })),
+    } as unknown as T3AuthManager;
+    let rpcReachable = false;
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => {
+        if (!rpcReachable) throw new Error('RPC 连接超时');
+        return rpcCaps;
+      }),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, settings } = setupView(
+      { backendPreference: 'cli' },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        store,
+        auth,
+        rpcBackend: fakeRpc,
+        discoverFn: async () => ({
+          origin: 'http://127.0.0.1:3773',
+          environmentId: 'env-1',
+          serverVersion: '0.1.13',
+          orchestrationProtocolVersion: 2,
+          capabilities: {},
+        }),
+      }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    await expect(view.pairWithCode('c1')).rejects.toThrow('仅使用 CLI 模式');
+    expect(auth.pairWithCode).not.toHaveBeenCalled();
+
+    settings.backendPreference = 'auto';
+    const fallbackRes = await view.pairWithCode('c2');
+    expect(fallbackRes).toEqual({ mode: 'cli', fallbackReason: 'RPC 连接超时' });
+
+    rpcReachable = true;
+    const rpcRes = await view.pairWithCode('c3');
+    expect(rpcRes).toEqual({ mode: 'rpc' });
+
+    await view.onClose();
   });
 });
