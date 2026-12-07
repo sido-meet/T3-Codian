@@ -1667,6 +1667,11 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelector('.t3c-send-btn')!.click();
     await waitUntil(() => sentInputs.length === 3);
     expect(sentInputs[2]?.modelSelection).toEqual({ instanceId: 'antigravity', model: 'gemini-d' });
+    // M1: store commit before server thread.detail confirmation must NOT revert explicit switch D back to C
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+    store.setProviders([...providers]);
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
 
     await view.onClose();
   });
@@ -2126,8 +2131,91 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(fallbackRes).toEqual({ mode: 'cli', fallbackReason: 'RPC 连接超时' });
 
     rpcReachable = true;
+    // L1: pairing while activeTab is busy must still run check(true) and report rpc mode
+    (view as unknown as { activeTab: { busy: boolean } }).activeTab.busy = true;
     const rpcRes = await view.pairWithCode('c3');
     expect(rpcRes).toEqual({ mode: 'rpc' });
+
+    // L2: failed check() when disconnected clears stale tab.busy so banner retry button stays enabled
+    rpcReachable = false;
+    (view as unknown as { ready: boolean; activeTab: { busy: boolean } }).ready = false;
+    (view as unknown as { activeTab: { busy: boolean } }).activeTab.busy = true;
+    settings.backendPreference = 'cli';
+    settings.projectId = '';
+    await (view as unknown as { check: () => Promise<void> }).check();
+    expect((view as unknown as { activeTab: { busy: boolean } }).activeTab.busy).toBe(false);
+
+    await view.onClose();
+  });
+
+  it('clears uncertainCommandId when retryFromBanner fails deterministically and store removes dispatch (L3)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const thread = makeThread({ threadId: 'th-l3', title: 'L3', runtimeMode: 'approval-required', status: 'idle' });
+    let failMode: 'uncertain' | 'deterministic' = 'uncertain';
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [thread]),
+      openThread: vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+        const det: ThreadDetail = {
+          thread,
+          messages: [],
+          turnItems: [],
+          runtimeRequests: [],
+          contextUsage: { status: 'unknown' },
+          runIds: [],
+          lastSequence: 1,
+          synchronized: true,
+        };
+        store.setThreadDetail(id, det);
+        cb({ type: 'thread.detail', detail: det });
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async () => {
+        if (failMode === 'uncertain') {
+          failMode = 'deterministic';
+          throw new UncertainWriteError('dropped');
+        }
+        throw new Error('Invalid workspace root');
+      }),
+      inspectPendingWrite: vi.fn(async () => 'thread-only' as const),
+      getPendingThreadIdForCommand: vi.fn(() => 'th-l3'),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'Trigger L3';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+
+    // Retry fails deterministically -> banner shows error without uncertain retry loop
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner-text')?.textContent?.includes('Invalid workspace root') ?? false);
+    expect((view as unknown as { activeTab: { uncertainCommandId?: string } }).activeTab.uncertainCommandId).toBeUndefined();
 
     await view.onClose();
   });
