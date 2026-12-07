@@ -443,11 +443,14 @@ export class RpcBackend implements T3Backend {
   }
 
   private startThreadStream(sub: ThreadSubscriptionState): void {
-    if (!this.rpc) return;
+    const currentRpc = this.rpc;
+    if (!currentRpc) return;
     sub.streamHandle?.unsubscribe();
     sub.resyncGen++;
     sub.resyncing = false;
     sub.bufferedDuringResync = [];
+    const epoch = this.connectEpoch;
+    let unsubscribed = false;
     const afterSeq = sub.acc.detail?.lastSequence;
     const payload: Record<string, unknown> = {
       threadId: sub.threadId,
@@ -457,11 +460,32 @@ export class RpcBackend implements T3Backend {
       requestCompletionMarker: true,
       ...(afterSeq !== undefined && afterSeq > 0 ? { afterSequence: afterSeq } : {}),
     };
-    const handle = this.rpc.subscribe('orchestration.subscribeThread', payload, chunk => {
+    const handle = currentRpc.subscribe('orchestration.subscribeThread', payload, chunk => {
       this.handleThreadChunk(sub, chunk);
     });
-    void handle.result.catch(() => undefined);
-    sub.streamHandle = { unsubscribe: handle.unsubscribe };
+    const wrappedUnsub = () => {
+      unsubscribed = true;
+      handle.unsubscribe();
+    };
+    sub.streamHandle = { unsubscribe: wrappedUnsub };
+    void handle.result.catch(error => {
+      if (
+        unsubscribed
+        || this.intentionalClose
+        || epoch !== this.connectEpoch
+        || this.rpc !== currentRpc
+        || currentRpc.isClosed
+        || this.threadSubs.get(sub.threadId) !== sub
+        || sub.streamHandle?.unsubscribe !== wrappedUnsub
+      ) {
+        return;
+      }
+      sub.streamHandle = undefined;
+      const message = redactSensitiveText(error instanceof Error ? error.message : '会话订阅被服务端拒绝。');
+      for (const listener of [...sub.listeners]) {
+        listener({ type: 'error', message });
+      }
+    });
   }
 
   private emitThreadDetail(sub: ThreadSubscriptionState, detail: ThreadDetail): void {
@@ -772,6 +796,9 @@ export class RpcBackend implements T3Backend {
       sub.listeners.add(onEvent);
       if (sub.acc.detail) {
         onEvent({ type: 'thread.detail', detail: sub.acc.detail });
+      }
+      if (!sub.streamHandle && this.rpc) {
+        this.startThreadStream(sub);
       }
     }
 

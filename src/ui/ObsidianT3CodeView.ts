@@ -81,6 +81,7 @@ interface SidebarTab {
   uncertainCommandId?: string;
   uncertainDraft?: string;
   uncertainNotes?: TFile[];
+  threadError?: string;
   unread: boolean;
   checking: boolean;
   busy: boolean;
@@ -763,6 +764,7 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.uncertainCommandId = undefined;
       tab.uncertainDraft = undefined;
       tab.uncertainNotes = undefined;
+      tab.threadError = undefined;
       tab.extraOptions = {};
       tab.selectionExplicit = false;
       tab.pendingFeedback.clear();
@@ -1016,6 +1018,7 @@ export default class ObsidianT3CodeView extends ItemView {
         return;
       }
       if (event.type === 'thread.detail') {
+        tab.threadError = undefined;
         this.syncTabFromDetail(tab, event.detail);
         this.updateRunTimer();
         this.refreshControls();
@@ -1024,7 +1027,7 @@ export default class ObsidianT3CodeView extends ItemView {
         initialError = event.message;
         tab.busy = false;
         tab.runStartedAt = undefined;
-        this.actionError = redactSensitiveText(event.message);
+        tab.threadError = redactSensitiveText(event.message);
         this.updateRunTimer();
         this.refreshControls();
         resolveSync?.();
@@ -1082,6 +1085,7 @@ export default class ObsidianT3CodeView extends ItemView {
     tab.uncertainCommandId = undefined;
     tab.uncertainDraft = undefined;
     tab.uncertainNotes = undefined;
+    tab.threadError = undefined;
     this.closePopovers(false);
     this.syncActiveTabUI();
     this.draftEl.focus();
@@ -1099,8 +1103,8 @@ export default class ObsidianT3CodeView extends ItemView {
       }
     } catch (error) {
       if (this.isStaleTab(tab, rev, selectionRevision)) return;
-      this.ready = false;
-      this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。'));
+      tab.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+      this.refreshControls();
     } finally {
       if (rev === this.backendRevision) {
         tab.checking = false;
@@ -1544,6 +1548,26 @@ export default class ObsidianT3CodeView extends ItemView {
       }
       return;
     }
+    if (tab.threadError && tab.threadId && this.ready) {
+      tab.checking = true;
+      tab.threadError = undefined;
+      this.refreshControls();
+      try {
+        await this.attachThreadStream(tab, tab.threadId, rev, selectionRevision);
+        if (!this.isStaleTab(tab, rev, selectionRevision)) {
+          this.renderSessionLists();
+        }
+      } catch (error) {
+        if (this.isStaleTab(tab, rev, selectionRevision)) return;
+        tab.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+      } finally {
+        if (rev === this.backendRevision) {
+          tab.checking = false;
+          if (this.visible && this.tabs.includes(tab)) this.refreshControls();
+        }
+      }
+      return;
+    }
     await this.check();
   }
 
@@ -1897,6 +1921,7 @@ export default class ObsidianT3CodeView extends ItemView {
       ready: this.ready,
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',
       error: displayError,
+      threadError: tab.threadError,
       fallbackReason,
       connectionPhase: this.storeState.connectionPhase,
       supportsApprovals: this.storeState.capabilities.supportsApprovals,

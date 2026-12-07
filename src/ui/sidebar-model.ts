@@ -335,6 +335,7 @@ export function resolveStatusBanner(input: {
   ready: boolean;
   checking: boolean;
   error?: string;
+  threadError?: string;
   fallbackReason?: string;
   connectionPhase?: ConnectionPhase;
   supportsApprovals?: boolean;
@@ -362,6 +363,13 @@ export function resolveStatusBanner(input: {
       tone: 'error',
       message: input.error,
       showRetry: false,
+    };
+  }
+  if (input.threadError) {
+    return {
+      tone: 'error',
+      message: input.threadError,
+      showRetry: true,
     };
   }
   if (input.blocksVaultSend) {

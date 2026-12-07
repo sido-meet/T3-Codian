@@ -861,4 +861,80 @@ describe('RpcBackend', () => {
     sub.unsubscribe();
     await backend.disconnect();
   });
+
+  it('emits recoverable thread error when subscribeThread fails while WS remains open, but stays silent on unsubscribe and disconnect (#24)', async () => {
+    let rejectSubscribe = true;
+    const harness = createHarness({
+      socketResponder: (socket, frame) => {
+        queueMicrotask(() => {
+          if (frame.tag === 'server.getConfig') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+            return;
+          }
+          if (frame.tag === 'orchestration.subscribeThread') {
+            if (rejectSubscribe) {
+              socket.receive({
+                _tag: 'Exit',
+                requestId: frame.id,
+                exit: { _tag: 'Failure', cause: { _tag: 'Fail', error: { message: 'Thread access denied' } } },
+              });
+              return;
+            }
+            socket.receive({
+              _tag: 'Chunk',
+              requestId: frame.id,
+              values: [
+                { kind: 'snapshot', snapshotSequence: 300, projection: { thread: { id: 'th-rej', status: 'idle' }, messages: [{ id: 'm1', role: 'assistant', text: 'Recovered ok', streaming: false }] } },
+                { kind: 'synchronized' },
+              ],
+            });
+          }
+        });
+      },
+    });
+
+    await harness.backend.connect('E:\\Repo', 'proj-1');
+    const events: Array<{ type: string; message?: string; text?: string[] }> = [];
+    const sub1 = await harness.backend.openThread('th-rej', ev => {
+      events.push({
+        type: ev.type,
+        ...(ev.type === 'error' ? { message: ev.message } : {}),
+        ...(ev.type === 'thread.detail' ? { text: ev.detail.messages.map(m => m.text) } : {}),
+      });
+    });
+
+    await vi.waitFor(() => expect(events.some(e => e.type === 'error')).toBe(true));
+    expect(events[0]).toEqual({ type: 'error', message: 'Thread access denied' });
+    // WS stays alive and usable for other calls
+    await expect(harness.backend.getProviders(false)).resolves.toEqual([]);
+
+    // Retry opening the thread succeeds when server stops rejecting
+    rejectSubscribe = false;
+    sub1.unsubscribe();
+    const retryEvents: Array<{ type: string; message?: string; text?: string[] }> = [];
+    const sub2 = await harness.backend.openThread('th-rej', ev => {
+      retryEvents.push({
+        type: ev.type,
+        ...(ev.type === 'error' ? { message: ev.message } : {}),
+        ...(ev.type === 'thread.detail' ? { text: ev.detail.messages.map(m => m.text) } : {}),
+      });
+    });
+    await vi.waitFor(() => expect(retryEvents.some(e => e.type === 'thread.detail')).toBe(true));
+    expect(retryEvents.at(-1)?.text).toEqual(['Recovered ok']);
+
+    // Active unsubscribe & unexpected socket close must NOT emit spurious error events
+    sub2.unsubscribe();
+    const sub3Events: Array<{ type: string }> = [];
+    await harness.backend.openThread('th-clean', ev => sub3Events.push({ type: ev.type }));
+    await flushMicrotasks();
+    harness.sockets[0]!.close();
+    await flushMicrotasks();
+    expect(sub3Events.some(e => e.type === 'error')).toBe(false);
+
+    await harness.backend.disconnect();
+  });
 });
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 10));
+}
