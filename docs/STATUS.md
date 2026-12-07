@@ -190,3 +190,27 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 备份目录：`C:\Users\Administrator\AppData\Local\T3-Codian\backups\t3-codian-20261128-205848-448`（已完整备份旧版 `main.js` 192,306 B、`styles.css` 18,576 B、`manifest.json` 303 B、`data.json` 249 B 及 `backup-manifest.json`）
   - 产物核验：`main.js`（`150,112` B，`SHA256=5E2C348FB160737CCCCAC6E35096E04C0648BBDDC12C3B908FF0177A43445F1A`）、`manifest.json`（`303` B，`SHA256=84148C0A62FC2A1347C938856BAA84AAB122E7EB0F74E86E7483EECB7BDEFCE0`）、`styles.css`（`23,524` B，`SHA256=4B563F6AEC411699B8B33AB7D210F36B844BDC44F6F851E39CBDC4232E517CE3`），`data.json`（`249` B）原样保留未改动。
 - **待办**：用户在 Obsidian 中关闭/重新开启（或重载）**T3-Codian** 插件即可激活新版侧栏；后续按需决定何时推送分支或发起 PR 合并到 `main`。
+
+
+---
+
+## 2026-12-07 — 全量 Open Issue 分级治理与 13 项问题本地闭环（分支 `fix/triage-backlog-issues`）
+
+- **状态**：已完成当前仓库全部 22 个 Open Issue 的盘点与优先级分级，在隔离分支 `fix/triage-backlog-issues` 完成全部 13 个待解决 Issue 的 TDD 修复、`#10` 回归验证、独立只读 Code Review 及全量门禁校验；**`main` 分支未修改，正式 Obsidian Vault 未触碰，远端操作等待用户确认授权**。
+- **Issue 处置清单**：
+  - **无需再改代码、待直接关闭（9 项）**：`#1`–`#8`（已由 PR #13 / #14 / #15 / #16 落地实现）、`#10`（流式 Markdown 渲染已在 M0/M7 迁移原生 `MarkdownRenderer.render()` + 节流 + 降级保护，本次于 [tests/markdown.test.ts](../tests/markdown.test.ts) 补齐未闭合代码块/粗体/行内代码回归测试验证）。
+  - **已于本地修复、待合入 PR 后关闭（13 项，按 P0 -> P1 -> P2）**：
+    - **P0**：`#22`（初始 `snapshot-required` 触发有界 HTTP 快照拉取与单飞去重）、`#23`（HTTP `/bounded` 恢复与并行 WS 增量单调序列合并防覆盖）、`#18`（历史恢复/服务端切换模型时不携带默认模型 A，且防止 Store 更新误回退显式模型切换）、`#17`（未确认消息重试成功后仅清空与原稿一致的草稿与对应附件，保留用户新编辑草稿）、`#26`（活动笔记仅注入选区时保留显式 `@` 挂载的同一笔记完整正文）。
+    - **P1**：`#24`（`orchestration.subscribeThread` 被拒绝时提供单会话级可恢复错误横幅与重试，主动退订与 WS 断连不误报）、`#9`（WS 意外断开立即将 `connectionPhase` 与横幅置为 `reconnecting`「连接中断，正在重连...」，重连后恢复静默）、`#20`（CLI 新会话首轮读到 `idle` 时消费 `pendingExpectedRuns` 执行有界宽限轮询）、`#21`（CLI 运行中或宽限期临时读取错误按 `MAX_CONSECUTIVE_POLL_ERRORS = 3` 有界重试并支持退订清理）、`#25`（CLI `check()` 重试后遍历并重挂后台标签页会话轮询）、`#19`（仅 CLI 模式禁止配对切换 RPC 并明确说明原因，自动模式如实区分 RPC 成功与 CLI 降级，配对凭据零落盘）。
+    - **P2**：`#11`（按当前真实实现重写 [README.md](../README.md) 安装、回环端口配置、Vault 安全与排查手册）、`#12`（基于 Node 22 内置 `node:http` + `node:crypto` 与真实 `fetch`/`WebSocket` 新增无头回环 Mock Server E2E 套件 [tests/mock-server-e2e.test.ts](../tests/mock-server-e2e.test.ts)，覆盖握手、10 帧增量拼接与 Ack、中途 `thread.stop`、强制断线 `afterSequence`/`resumeFrom` 重连与句柄零残留）。
+- **独立 Code Review 闭环（`877c43c3-ff62-49a1-bab3-489afa7b1f78`）**：
+  - 结论：`0` Critical、`0` High、`1` Medium（`M1`：显式切换模型后在服务端确认前若触发 Store 更新会被回退）、`4` Low（`L1`–`L3` 状态竞态边界与 `L4` 治理提醒）。
+  - `M1`、`L1`、`L2`、`L3` 均已在提交 `234a48c` 修复并补充对应回归断言。
+- **最终代码门禁实测结果（最后一次代码修改后重跑全绿）**：
+  - `npm run typecheck`：退出码 `0`（0 错误）
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`（0 警告/0 错误）
+  - `npm run test:coverage`：**`25` 个测试文件 / `144` 条测试全过**（总覆盖率 **`91.86%` Stmts / `83.45%` Branch / `93.96%` Funcs / `91.86%` Lines**）
+  - `npm run build` + `verify-bundle.mjs`：`main.js` **`157,422` 字节**（`< 204,800` 字节上限，剩余余量 `47,378` 字节）
+- **待用户确认的远端操作**：
+  1. 在 GitHub 关闭 9 个已完成旧 Issue（`#1–#8`、`#10`）并附实证说明；
+  2. 推送 `fix/triage-backlog-issues` 分支并创建 Pull Request（关联 `Fixes #9, #11, #12, #17, #18, #19, #20, #21, #22, #23, #24, #25, #26`），由用户审阅后合并。
