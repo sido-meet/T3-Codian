@@ -90,6 +90,7 @@ interface SidebarTab {
   lastElapsedMs?: number;
   threadSub?: { unsubscribe: () => void };
   selectionExplicit: boolean;
+  lastServerModelKey?: string;
   pendingFeedback: Map<string, string>;
   selectionRevision: number;
 }
@@ -315,7 +316,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const manager = this.ensureManager();
     const paired = await manager.pairWithCode(code);
     this.actionError = undefined;
-    await this.check();
+    await this.check(true);
     const snap = manager.store.getSnapshot();
     const fallbackReason = this.actionError ?? paired.fallbackReason ?? (manager.activeMode === 'cli' ? snap.connectionError : undefined);
     const mode = this.ready && manager.activeMode === 'rpc' ? 'rpc' : 'cli';
@@ -335,17 +336,25 @@ export default class ObsidianT3CodeView extends ItemView {
       if (this.workspaceValidated) this.ready = true;
     } else if (state.connectionPhase === 'disconnected' || state.connectionPhase === 'reconnecting') {
       this.ready = false;
+      if (state.connectionPhase === 'disconnected') {
+        for (const tab of this.tabs) {
+          if (!tab.submitting) {
+            tab.busy = false;
+            tab.runStartedAt = undefined;
+          }
+        }
+      }
     }
 
     for (const tab of this.tabs) {
       if (!tab.threadId) continue;
       const summary = state.threads.find(t => t.threadId === tab.threadId);
-      if (summary) {
-        tab.thread = summary;
-        this.syncTabSelectionFromThread(tab, summary);
-      }
       const detail = state.activeThreadDetails.get(tab.threadId);
-      if (detail) this.syncTabFromDetail(tab, detail);
+      if (detail) {
+        this.syncTabFromDetail(tab, detail);
+      } else if (summary) {
+        this.syncTabThreadMetadata(tab, summary);
+      }
     }
 
     if (!this.visible) return;
@@ -370,27 +379,42 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshControls();
   }
 
-  private syncTabSelectionFromThread(tab: SidebarTab, thread: CliThread): void {
-    if (
-      thread.providerInstanceId
-      && thread.model
-      && (tab.selection?.provider !== thread.providerInstanceId || tab.selection?.model !== thread.model)
-    ) {
-      tab.selection = { provider: thread.providerInstanceId, model: thread.model };
-      tab.extraOptions = {};
-      tab.selectionExplicit = false;
+  private serverModelKey(thread?: CliThread): string | undefined {
+    return thread?.providerInstanceId && thread?.model
+      ? `${thread.providerInstanceId}::${thread.model}`
+      : undefined;
+  }
+
+  private syncTabThreadMetadata(tab: SidebarTab, serverThread: CliThread): void {
+    const nextServerKey = this.serverModelKey(serverThread);
+    const serverChangedModel = Boolean(nextServerKey && nextServerKey !== tab.lastServerModelKey);
+    if (serverChangedModel) {
+      tab.lastServerModelKey = nextServerKey;
+      if (tab.selection?.provider !== serverThread.providerInstanceId || tab.selection?.model !== serverThread.model) {
+        tab.selection = { provider: serverThread.providerInstanceId!, model: serverThread.model! };
+        tab.extraOptions = {};
+        tab.selectionExplicit = false;
+      }
+    }
+    if (!serverChangedModel && tab.selectionExplicit && tab.selection) {
+      tab.thread = {
+        ...serverThread,
+        providerInstanceId: tab.selection.provider,
+        model: tab.selection.model,
+      };
+    } else {
+      tab.thread = serverThread;
     }
   }
 
   private syncTabFromDetail(tab: SidebarTab, detail: ThreadDetail): void {
     const wasBusy = tab.busy;
-    tab.thread = detail.thread;
+    this.syncTabThreadMetadata(tab, detail.thread);
     tab.messages = detail.messages;
     tab.turnItems = detail.turnItems;
     tab.runtimeRequests = detail.runtimeRequests;
     tab.contextUsage = detail.contextUsage;
     tab.activeRunId = detail.activeRunId;
-    this.syncTabSelectionFromThread(tab, detail.thread);
     const activeByServer = ACTIVE_THREAD_STATUSES.has(detail.thread.status) || Boolean(detail.activeRunId);
     tab.busy = tab.submitting || (!tab.uncertainCommandId && activeByServer);
     if (tab.busy && !tab.runStartedAt) tab.runStartedAt = Date.now();
@@ -777,6 +801,7 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.threadError = undefined;
       tab.extraOptions = {};
       tab.selectionExplicit = false;
+      tab.lastServerModelKey = undefined;
       tab.pendingFeedback.clear();
       tab.unread = false;
       tab.runStartedAt = undefined;
@@ -1079,10 +1104,12 @@ export default class ObsidianT3CodeView extends ItemView {
         : undefined;
       tab.extraOptions = {};
       tab.selectionExplicit = false;
+      tab.lastServerModelKey = this.serverModelKey(thread);
     } else {
       tab.selection = configuredModels(this.plugin.settings)[0];
       tab.extraOptions = {};
       tab.selectionExplicit = false;
+      tab.lastServerModelKey = undefined;
     }
     this.releaseTabThreadDetail(prevThreadId);
     tab.draft = keepDraft ? currentDraft : '';
@@ -1469,9 +1496,9 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
-  private async check(): Promise<void> {
+  private async check(force = false): Promise<void> {
     const tab = this.activeTab;
-    if (tab.checking || tab.busy) return;
+    if (!force && (tab.checking || tab.submitting || (this.ready && tab.busy))) return;
     const rev = this.backendRevision;
     const tabRevisions = new Map(this.tabs.map(t => [t, t.selectionRevision]));
     const manager = this.ensureManager();
@@ -1497,6 +1524,12 @@ export default class ObsidianT3CodeView extends ItemView {
       this.cachedThreads = manager.store.getSnapshot().threads;
       this.threadsLoaded = true;
       this.renderSessionLists();
+      for (const candidate of this.tabs) {
+        if (!candidate.threadId && !candidate.submitting) {
+          candidate.busy = false;
+          candidate.runStartedAt = undefined;
+        }
+      }
       for (const [target, expectedSelRev] of tabRevisions) {
         if (!target.threadId || this.isStaleTab(target, rev, expectedSelRev)) continue;
         try {
@@ -1511,6 +1544,12 @@ export default class ObsidianT3CodeView extends ItemView {
       if (!this.visible || rev !== this.backendRevision) return;
       this.workspaceValidated = false;
       this.ready = false;
+      for (const candidate of this.tabs) {
+        if (!candidate.submitting) {
+          candidate.busy = false;
+          candidate.runStartedAt = undefined;
+        }
+      }
       this.actionError = redactSensitiveText(error instanceof Error ? error.message : '无法检查 T3 连接。');
     } finally {
       if (rev === this.backendRevision) {
@@ -1557,6 +1596,13 @@ export default class ObsidianT3CodeView extends ItemView {
         this.actionError = undefined;
         await this.attachThreadStream(tab, res.threadId, rev, selectionRevision);
         void manager.refreshThreads().catch(() => undefined);
+      } catch (error) {
+        if (!this.isStaleTab(tab, rev, selectionRevision) && !manager.store.getSnapshot().pendingDispatches.has(cmdId)) {
+          tab.uncertainCommandId = undefined;
+          tab.uncertainDraft = undefined;
+          tab.uncertainNotes = undefined;
+        }
+        throw error;
       } finally {
         if (rev === this.backendRevision) {
           tab.checking = false;
@@ -1953,7 +1999,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.bannerEl.setAttribute('data-tone', banner.tone);
       this.bannerTextEl.setText(banner.message);
       this.bannerRetryBtn.hidden = !banner.showRetry;
-      this.bannerRetryBtn.disabled = tab.checking || tab.busy;
+      this.bannerRetryBtn.disabled = tab.checking || (tab.busy && this.ready && !tab.threadError);
       this.bannerLinkEl.hidden = !banner.link;
       if (banner.link) this.bannerLinkEl.href = banner.link;
       else this.bannerLinkEl.removeAttribute('href');
