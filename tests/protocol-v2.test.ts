@@ -543,4 +543,11 @@ describe('protocol-v2 normalizers', () => {
     }, 'th-h1');
     expect(nullPt.detail?.contextUsage).toMatchObject({ status: 'available', usedTokens: 400, maxTokens: 1000 });
   });
+
+  it('signals resyncRequired on snapshot-required even before initial snapshot arrives', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    const res = reduceThreadStreamItem(acc, { kind: 'snapshot-required' }, 'th-init');
+    expect(res.resyncRequired).toBe(true);
+    expect(res.detail).toBeUndefined();
+  });
 });

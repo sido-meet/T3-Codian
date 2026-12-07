@@ -65,6 +65,8 @@ interface ThreadSubscriptionState {
   listeners: Set<(event: BackendEvent) => void>;
   streamHandle?: { unsubscribe: () => void };
   resyncing: boolean;
+  resyncGen: number;
+  bufferedDuringResync: unknown[];
 }
 
 function toBackendCapabilities(caps: Record<string, unknown>): BackendCapabilities {
@@ -441,8 +443,14 @@ export class RpcBackend implements T3Backend {
   }
 
   private startThreadStream(sub: ThreadSubscriptionState): void {
-    if (!this.rpc) return;
+    const currentRpc = this.rpc;
+    if (!currentRpc) return;
     sub.streamHandle?.unsubscribe();
+    sub.resyncGen++;
+    sub.resyncing = false;
+    sub.bufferedDuringResync = [];
+    const epoch = this.connectEpoch;
+    let unsubscribed = false;
     const afterSeq = sub.acc.detail?.lastSequence;
     const payload: Record<string, unknown> = {
       threadId: sub.threadId,
@@ -452,11 +460,32 @@ export class RpcBackend implements T3Backend {
       requestCompletionMarker: true,
       ...(afterSeq !== undefined && afterSeq > 0 ? { afterSequence: afterSeq } : {}),
     };
-    const handle = this.rpc.subscribe('orchestration.subscribeThread', payload, chunk => {
+    const handle = currentRpc.subscribe('orchestration.subscribeThread', payload, chunk => {
       this.handleThreadChunk(sub, chunk);
     });
-    void handle.result.catch(() => undefined);
-    sub.streamHandle = { unsubscribe: handle.unsubscribe };
+    const wrappedUnsub = () => {
+      unsubscribed = true;
+      handle.unsubscribe();
+    };
+    sub.streamHandle = { unsubscribe: wrappedUnsub };
+    void handle.result.catch(error => {
+      if (
+        unsubscribed
+        || this.intentionalClose
+        || epoch !== this.connectEpoch
+        || this.rpc !== currentRpc
+        || currentRpc.isClosed
+        || this.threadSubs.get(sub.threadId) !== sub
+        || sub.streamHandle?.unsubscribe !== wrappedUnsub
+      ) {
+        return;
+      }
+      sub.streamHandle = undefined;
+      const message = redactSensitiveText(error instanceof Error ? error.message : '会话订阅被服务端拒绝。');
+      for (const listener of [...sub.listeners]) {
+        listener({ type: 'error', message });
+      }
+    });
   }
 
   private emitThreadDetail(sub: ThreadSubscriptionState, detail: ThreadDetail): void {
@@ -476,7 +505,9 @@ export class RpcBackend implements T3Backend {
   private async resyncThreadOverHttp(sub: ThreadSubscriptionState): Promise<void> {
     if (sub.resyncing) return;
     const epoch = this.connectEpoch;
+    const resyncGen = ++sub.resyncGen;
     sub.resyncing = true;
+    sub.bufferedDuringResync = [];
     try {
       for (const listener of [...sub.listeners]) {
         listener({ type: 'thread.resync-required', threadId: sub.threadId });
@@ -485,24 +516,84 @@ export class RpcBackend implements T3Backend {
         `/api/orchestration/threads/${encodeURIComponent(sub.threadId)}/bounded?compactTurnItems=1&deferWork=1`,
         { isOrchestration: true },
       );
-      if (epoch !== this.connectEpoch || this.threadSubs.get(sub.threadId) !== sub || this.intentionalClose) return;
+      if (
+        epoch !== this.connectEpoch
+        || this.threadSubs.get(sub.threadId) !== sub
+        || this.intentionalClose
+        || resyncGen !== sub.resyncGen
+      ) {
+        return;
+      }
       const parsed = parseThreadSnapshot(raw, sub.threadId);
-      sub.acc.rawProjection = parsed.rawProjection;
-      sub.acc.seenEventIds.clear();
-      sub.acc.detail = { ...parsed.detail, synchronized: true };
-      this.emitThreadDetail(sub, sub.acc.detail);
+      const mergedAcc: ThreadStreamAccumulator = {
+        rawProjection: parsed.rawProjection,
+        seenEventIds: new Set(),
+        detail: { ...parsed.detail, synchronized: true },
+      };
+      const buffered = sub.bufferedDuringResync;
+      sub.bufferedDuringResync = [];
+      for (const chunk of buffered) {
+        const nextRes = reduceThreadStreamItem(mergedAcc, chunk, sub.threadId);
+        if (nextRes.detail && !nextRes.detail.synchronized) {
+          mergedAcc.detail = { ...nextRes.detail, synchronized: true };
+        }
+      }
+      const prevDetail = sub.acc.detail;
+      if (prevDetail && mergedAcc.detail && mergedAcc.detail.lastSequence < prevDetail.lastSequence) {
+        return;
+      }
+      sub.acc.rawProjection = mergedAcc.rawProjection;
+      sub.acc.seenEventIds = mergedAcc.seenEventIds;
+      sub.acc.detail = mergedAcc.detail;
+      if (sub.acc.detail) {
+        this.emitThreadDetail(sub, sub.acc.detail);
+      }
     } catch (error) {
-      if (epoch !== this.connectEpoch || this.threadSubs.get(sub.threadId) !== sub) return;
+      if (epoch !== this.connectEpoch || this.threadSubs.get(sub.threadId) !== sub || resyncGen !== sub.resyncGen) return;
       const message = redactSensitiveText(error instanceof Error ? error.message : '重新同步会话失败。');
       for (const listener of [...sub.listeners]) {
         listener({ type: 'error', message });
       }
     } finally {
-      sub.resyncing = false;
+      if (resyncGen === sub.resyncGen) {
+        sub.resyncing = false;
+        sub.bufferedDuringResync = [];
+      }
     }
   }
 
   private handleThreadChunk(sub: ThreadSubscriptionState, rawChunk: unknown): void {
+    const item = record(rawChunk);
+    const chunkKind = typeof item.kind === 'string' ? item.kind : undefined;
+    if (sub.resyncing) {
+      if (chunkKind === 'snapshot-required') {
+        return;
+      }
+      if (chunkKind === 'snapshot') {
+        const incoming = parseThreadSnapshot(item, sub.threadId);
+        if (!sub.acc.detail || incoming.detail.lastSequence >= sub.acc.detail.lastSequence) {
+          sub.resyncGen++;
+          sub.resyncing = false;
+          sub.bufferedDuringResync = [];
+          sub.acc.rawProjection = incoming.rawProjection;
+          sub.acc.detail = { ...incoming.detail, synchronized: false };
+          sub.acc.seenEventIds.clear();
+          this.emitThreadDetail(sub, sub.acc.detail);
+        }
+        return;
+      }
+      if (chunkKind === 'event' || chunkKind === 'unknown-event') {
+        sub.bufferedDuringResync.push(rawChunk);
+      }
+      if (sub.acc.detail) {
+        const res = reduceThreadStreamItem(sub.acc, rawChunk, sub.threadId);
+        if (res.detail) {
+          this.emitThreadDetail(sub, res.detail);
+        }
+      }
+      return;
+    }
+
     const res = reduceThreadStreamItem(sub.acc, rawChunk, sub.threadId);
     if (res.resyncRequired) {
       void this.resyncThreadOverHttp(sub);
@@ -549,6 +640,9 @@ export class RpcBackend implements T3Backend {
     const epoch = this.connectEpoch;
     try {
       await this.establishTransport(true, epoch);
+      if (!this.intentionalClose && epoch === this.connectEpoch) {
+        this.options.store?.setConnection('connected-rpc', this.capabilities);
+      }
     } catch {
       if (!this.intentionalClose && epoch === this.connectEpoch) {
         this.scheduleReconnect(attempt + 1);
@@ -572,6 +666,7 @@ export class RpcBackend implements T3Backend {
     void rpc.disconnected.then(() => {
       if (this.rpc !== rpc || this.intentionalClose) return;
       this.cleanupSocketAndSubs();
+      this.options.store?.setConnection('reconnecting', this.capabilities, '连接中断，正在重连...');
       this.scheduleReconnect(0);
     });
 
@@ -696,6 +791,8 @@ export class RpcBackend implements T3Backend {
         acc: { rawProjection: {}, seenEventIds: new Set() },
         listeners: new Set([onEvent]),
         resyncing: false,
+        resyncGen: 0,
+        bufferedDuringResync: [],
       };
       this.threadSubs.set(threadId, sub);
       this.startThreadStream(sub);
@@ -703,6 +800,9 @@ export class RpcBackend implements T3Backend {
       sub.listeners.add(onEvent);
       if (sub.acc.detail) {
         onEvent({ type: 'thread.detail', detail: sub.acc.detail });
+      }
+      if (!sub.streamHandle && this.rpc) {
+        this.startThreadStream(sub);
       }
     }
 

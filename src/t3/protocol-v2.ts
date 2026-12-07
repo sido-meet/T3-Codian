@@ -532,10 +532,17 @@ export function reduceThreadStreamItem(
 
   if (kind === 'snapshot') {
     const parsed = parseThreadSnapshot(item, fallbackThreadId);
+    if (acc.detail && parsed.detail.lastSequence < acc.detail.lastSequence) {
+      return { acc, resyncRequired: false };
+    }
     acc.rawProjection = parsed.rawProjection;
     acc.detail = { ...parsed.detail, synchronized: false };
     acc.seenEventIds.clear();
     return { acc, detail: acc.detail, resyncRequired: false };
+  }
+
+  if (kind === 'snapshot-required') {
+    return { acc, resyncRequired: true };
   }
 
   if (!acc.detail) {
@@ -545,10 +552,6 @@ export function reduceThreadStreamItem(
   if (kind === 'synchronized') {
     acc.detail = { ...acc.detail, synchronized: true };
     return { acc, detail: acc.detail, resyncRequired: false };
-  }
-
-  if (kind === 'snapshot-required') {
-    return { acc, resyncRequired: true };
   }
 
   const seq = num(item.sequence);

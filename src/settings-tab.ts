@@ -77,7 +77,7 @@ export class SettingsTab extends PluginSettingTab {
     let pairingInput: { setValue(v: string): unknown } | undefined;
     new Setting(this.containerEl)
       .setName('手动一次性配对码（仅内存有效）')
-      .setDesc('当无法通过 T3 CLI 自动签发短期会话时，可粘贴配对码临时兑换内存访问凭据；不会写入配置或 Vault。')
+      .setDesc('当无法通过 T3 CLI 自动签发短期会话时，可粘贴配对码临时兑换内存访问凭据；不会写入配置或 Vault。仅使用 CLI 模式下不会连接 RPC，如需实时模式请先切换为「RPC 优先 + CLI 降级」并保存设置。')
       .addText(text => {
         pairingInput = text;
         text.inputEl.type = 'password';
@@ -91,10 +91,19 @@ export class SettingsTab extends PluginSettingTab {
           new Notice('请先输入一次性配对码。');
           return;
         }
+        if (backendPreference === 'cli' || this.plugin.settings.backendPreference === 'cli') {
+          new Notice('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
+          return;
+        }
         button.setDisabled(true);
         try {
-          await this.plugin.pairWithCode(code);
-          new Notice('配对成功，已切换至 RPC 实时模式。');
+          const result = await this.plugin.pairWithCode(code);
+          if (result.mode === 'rpc') {
+            new Notice('配对成功，已切换至 RPC 实时模式。');
+          } else {
+            const detail = result.fallbackReason ? `（${result.fallbackReason}）` : '';
+            new Notice(`配对凭据已存入内存，但当前仍处于 CLI 降级模式${detail}。`);
+          }
         } catch (error) {
           const msg = redactSensitiveText(error instanceof Error ? error.message : '配对失败。');
           new Notice(msg);
