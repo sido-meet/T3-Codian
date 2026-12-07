@@ -251,4 +251,90 @@ describe('CliBackend', () => {
       vi.useRealTimers();
     }
   });
+
+  it('retries transient read errors with bounded cap for active CLI threads and stops cleanly on unsubscribe (#21)', async () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Single transient error while running recovers and delivers completed snapshot
+      let call = 0;
+      const events: unknown[] = [];
+      const backend = new CliBackend({
+        pollIntervalMs: 400,
+        getSettings: () => ({ cliPath: 't3', provider: 'codex', model: 'gpt-6.2-sol', modelPresets: '' }),
+        createRunner: () => async (args: string[]) => {
+          if (args[1] !== 'show') return [];
+          call++;
+          if (call === 1) {
+            return { thread: { threadId: 'th-r', title: 'Retry', status: 'running' }, messages: [{ role: 'user', text: 'q' }] };
+          }
+          if (call === 2) {
+            throw new Error('temporary read timeout');
+          }
+          return {
+            thread: { threadId: 'th-r', title: 'Retry', status: 'completed' },
+            messages: [{ role: 'user', text: 'q' }, { role: 'assistant', text: 'recovered answer' }],
+          };
+        },
+      });
+      const sub1 = await backend.openThread('th-r', ev => events.push(ev));
+      expect(events).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(events.some(e => (e as { type: string }).type === 'error')).toBe(false);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(events).toHaveLength(2);
+      expect((events[1] as { type: string; detail: { thread: { status: string }; messages: Array<{ text: string }> } }).detail.thread.status).toBe('completed');
+      expect((events[1] as { detail: { messages: Array<{ text: string }> } }).detail.messages[1]?.text).toBe('recovered answer');
+      sub1.unsubscribe();
+      await backend.disconnect();
+
+      // 2. Persistent failures emit error after bounded retries and stop polling
+      let persistentCalls = 0;
+      const errEvents: unknown[] = [];
+      const persistentBackend = new CliBackend({
+        pollIntervalMs: 300,
+        getSettings: () => ({ cliPath: 't3', provider: 'codex', model: 'gpt-6.2-sol', modelPresets: '' }),
+        createRunner: () => async (args: string[]) => {
+          if (args[1] !== 'show') return [];
+          persistentCalls++;
+          if (persistentCalls === 1) {
+            return { thread: { threadId: 'th-fail', title: 'Fail', status: 'running' }, messages: [] };
+          }
+          throw new Error('persistent failure');
+        },
+      });
+      const sub2 = await persistentBackend.openThread('th-fail', ev => errEvents.push(ev));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(persistentCalls).toBe(5); // 1 initial + 3 retries + 1 terminal failure
+      expect(errEvents.at(-1)).toEqual({ type: 'error', message: 'persistent failure' });
+      const countAtStop = persistentCalls;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(persistentCalls).toBe(countAtStop);
+      sub2.unsubscribe();
+      await persistentBackend.disconnect();
+
+      // 3. Unsubscribing while retry timer is pending stops all further CLI reads
+      let cancelCalls = 0;
+      const cancelBackend = new CliBackend({
+        pollIntervalMs: 300,
+        getSettings: () => ({ cliPath: 't3', provider: 'codex', model: 'gpt-6.2-sol', modelPresets: '' }),
+        createRunner: () => async (args: string[]) => {
+          if (args[1] !== 'show') return [];
+          cancelCalls++;
+          if (cancelCalls === 1) {
+            return { thread: { threadId: 'th-c', title: 'Cancel', status: 'running' }, messages: [] };
+          }
+          throw new Error('transient');
+        },
+      });
+      const sub3 = await cancelBackend.openThread('th-c', () => undefined);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(cancelCalls).toBe(2);
+      sub3.unsubscribe();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(cancelCalls).toBe(2);
+      await cancelBackend.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
