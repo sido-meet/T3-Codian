@@ -79,6 +79,8 @@ interface SidebarTab {
   contextUsage?: ContextUsageSnapshot;
   activeRunId?: string;
   uncertainCommandId?: string;
+  uncertainDraft?: string;
+  uncertainNotes?: TFile[];
   unread: boolean;
   checking: boolean;
   busy: boolean;
@@ -759,6 +761,8 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.contextUsage = undefined;
       tab.activeRunId = undefined;
       tab.uncertainCommandId = undefined;
+      tab.uncertainDraft = undefined;
+      tab.uncertainNotes = undefined;
       tab.extraOptions = {};
       tab.selectionExplicit = false;
       tab.pendingFeedback.clear();
@@ -1076,6 +1080,8 @@ export default class ObsidianT3CodeView extends ItemView {
     tab.contextUsage = undefined;
     tab.activeRunId = undefined;
     tab.uncertainCommandId = undefined;
+    tab.uncertainDraft = undefined;
+    tab.uncertainNotes = undefined;
     this.closePopovers(false);
     this.syncActiveTabUI();
     this.draftEl.focus();
@@ -1513,13 +1519,20 @@ export default class ObsidianT3CodeView extends ItemView {
         }
         const res = await manager.retryPendingDispatch(cmdId);
         if (this.isStaleTab(tab, rev, selectionRevision)) return;
+        const originalDraft = tab.uncertainDraft;
+        const originalNotes = tab.uncertainNotes ?? [];
         tab.uncertainCommandId = undefined;
+        tab.uncertainDraft = undefined;
+        tab.uncertainNotes = undefined;
         tab.threadId = res.threadId;
-        if (tab.draft.trim()) {
+        const liveDraft = tab === this.activeTab ? this.draftEl.value : tab.draft;
+        tab.draft = liveDraft;
+        if (originalDraft !== undefined && tab.draft === originalDraft) {
           tab.draft = '';
           if (tab === this.activeTab) this.draftEl.value = '';
         }
-        tab.notes = [];
+        tab.notes = tab.notes.filter(note => !originalNotes.includes(note));
+        if (tab === this.activeTab) this.renderAttachments();
         this.actionError = undefined;
         await this.attachThreadStream(tab, res.threadId, rev, selectionRevision);
         void manager.refreshThreads().catch(() => undefined);
@@ -1648,6 +1661,8 @@ export default class ObsidianT3CodeView extends ItemView {
       if (this.isStaleTab(tab, rev, selectionRevision)) return;
 
       tab.uncertainCommandId = undefined;
+      tab.uncertainDraft = undefined;
+      tab.uncertainNotes = undefined;
       const threadChanged = tab.threadId !== result.threadId;
       tab.threadId = result.threadId;
       if (tab.draft === draft) {
@@ -1670,6 +1685,8 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.runStartedAt = undefined;
       if (error instanceof UncertainWriteError) {
         tab.uncertainCommandId = commandId;
+        tab.uncertainDraft = draft;
+        tab.uncertainNotes = [...notes];
         this.actionError = undefined;
       } else {
         if (manager.activeMode === 'cli') this.ready = false;

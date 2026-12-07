@@ -1668,4 +1668,123 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     await view.onClose();
   });
+
+  it('preserves newly edited draft across both deduplicated and replayed uncertain dispatch retries (#17)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const thread = makeThread({ threadId: 'th-draft', title: 'Draft Safe', runtimeMode: 'approval-required', status: 'idle' });
+    const dispatched: Array<{ commandId: string; messageId: string; text: string }> = [];
+    let dropNextSend = true;
+    let inspectResult: 'committed' | 'thread-only' = 'committed';
+
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [thread]),
+      openThread: vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+        const det: ThreadDetail = {
+          thread,
+          messages: [],
+          turnItems: [],
+          runtimeRequests: [],
+          contextUsage: { status: 'unknown' },
+          runIds: [],
+          lastSequence: 1,
+          synchronized: true,
+        };
+        store.setThreadDetail(id, det);
+        cb({ type: 'thread.detail', detail: det });
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async (input: { commandId: string; messageId: string; text: string; threadId?: string }) => {
+        dispatched.push({ commandId: input.commandId, messageId: input.messageId, text: input.text });
+        if (dropNextSend) {
+          dropNextSend = false;
+          throw new UncertainWriteError('dropped mid-flight');
+        }
+        return { threadId: input.threadId ?? 'th-draft', sequence: 2 };
+      }),
+      inspectPendingWrite: vi.fn(async () => inspectResult),
+      hasMessageOnServer: vi.fn(async () => inspectResult === 'committed'),
+      getPendingThreadIdForCommand: vi.fn(() => 'th-draft'),
+    } as unknown as RpcBackend;
+
+    let idSeq = 0;
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        store,
+        rpcBackend: fakeRpc,
+        randomId: () => `id-${++idSeq}`,
+      }),
+    );
+
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+
+    // Path 1: server already committed -> deduplicated, newer draft B must survive
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '消息 A';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+    expect(dispatched).toHaveLength(1);
+    const firstCmd = dispatched[0]!;
+
+    draft.value = '待发送草稿 B';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(dispatched).toHaveLength(1); // deduplicated, not resent
+    expect(draft.value).toBe('待发送草稿 B');
+
+    // Path 2: not committed on server -> replayed with exact commandId/messageId, newer draft C must survive
+    dropNextSend = true;
+    inspectResult = 'thread-only';
+    draft.value = '消息 B';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+    expect(dispatched).toHaveLength(2);
+    const secondCmd = dispatched[1]!;
+    expect(secondCmd.commandId).not.toBe(firstCmd.commandId);
+
+    draft.value = '待发送草稿 C';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(dispatched).toHaveLength(3);
+    expect(dispatched[2]).toEqual(secondCmd);
+    expect(draft.value).toBe('待发送草稿 C');
+
+    // Path 3: when draft is NOT edited after uncertain error, retry success clears original draft
+    dropNextSend = true;
+    inspectResult = 'committed';
+    draft.value = '未改动原稿';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === false);
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
+    expect(draft.value).toBe('');
+
+    await view.onClose();
+  });
 });
