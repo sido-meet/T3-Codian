@@ -1488,4 +1488,184 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitReady(second.view);
     await Promise.all([view.onClose(), second.view.onClose()]);
   });
+
+  it('does not leak default model A when sending on restored or server-updated historical threads (#18)', async () => {
+    const store = new T3Store();
+    const sentInputs: Array<Record<string, unknown>> = [];
+    const setModelMock = vi.fn(async () => undefined);
+    let threadListener: ((ev: BackendEvent) => void) | undefined;
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const providers: ProviderDescriptor[] = [
+      {
+        instanceId: 'codex',
+        driver: 'codex',
+        displayName: 'Codex',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: true,
+        quota: { status: 'unsupported', windows: [] },
+        models: [{ providerId: 'codex', slug: 'gpt-default-a', name: 'Model A', extraOptions: [] }],
+      },
+      {
+        instanceId: 'claudeAgent',
+        driver: 'claudeAgent',
+        displayName: 'Claude',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: true,
+        quota: { status: 'unsupported', windows: [] },
+        models: [{ providerId: 'claudeAgent', slug: 'claude-sonnet-b', name: 'Model B', extraOptions: [] }],
+      },
+      {
+        instanceId: 'antigravity',
+        driver: 'antigravity',
+        displayName: 'Antigravity',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: true,
+        quota: { status: 'unsupported', windows: [] },
+        models: [
+          { providerId: 'antigravity', slug: 'gemini-c', name: 'Model C', extraOptions: [] },
+          { providerId: 'antigravity', slug: 'gemini-d', name: 'Model D', extraOptions: [] },
+        ],
+      },
+    ];
+    const histThread = makeThread({
+      threadId: 'th-hist-b',
+      title: 'Historical B',
+      providerInstanceId: 'claudeAgent',
+      model: 'claude-sonnet-b',
+      runtimeMode: 'approval-required',
+      status: 'idle',
+    });
+
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => providers),
+      listThreads: vi.fn(async () => [histThread]),
+      openThread: vi.fn(async (id: string, cb: (ev: BackendEvent) => void) => {
+        threadListener = cb;
+        const det: ThreadDetail = {
+          thread: histThread,
+          messages: [{ id: 'm0', role: 'user', text: 'earlier', streaming: false }],
+          turnItems: [],
+          runtimeRequests: [],
+          contextUsage: { status: 'unknown' },
+          runIds: [],
+          lastSequence: 1,
+          synchronized: true,
+        };
+        store.setThreadDetail(id, det);
+        cb({ type: 'thread.detail', detail: det });
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async (input: Record<string, unknown>) => {
+        sentInputs.push(input);
+        return { threadId: String(input.threadId ?? 'th-hist-b'), sequence: 2 };
+      }),
+      setModelSelection: setModelMock,
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      {
+        projectPath: vaultDir,
+        backendPreference: 'auto',
+        provider: 'codex',
+        model: 'gpt-default-a',
+        modelPresets: 'codex | gpt-default-a | reasoningEffort=high',
+      },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    // Open new tab (initialized to default model A) and restore historical thread B from history
+    root.querySelector('[aria-label="新开标签页"]')!.click();
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('codex · gpt-default-a');
+
+    root.querySelector('[aria-label="会话历史"]')!.click();
+    await flush();
+    const histRow = root.querySelector('.t3c-history-list')!.querySelector('.t3c-session-row')!;
+    histRow.click();
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('claudeAgent · claude-sonnet-b');
+
+    // Follow-up without touching model menu must NOT carry default model A
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'Follow up on B';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => sentInputs.length === 1);
+    expect(sentInputs[0]?.modelSelection).toBeUndefined();
+
+    // Server updates thread model to C -> UI shows C and follow-up does NOT carry A or B
+    const threadC = makeThread({
+      ...histThread,
+      providerInstanceId: 'antigravity',
+      model: 'gemini-c',
+    });
+    store.setThreads([threadC]);
+    threadListener?.({
+      type: 'thread.detail',
+      detail: {
+        ...store.getSnapshot().activeThreadDetails.get('th-hist-b')!,
+        thread: threadC,
+        lastSequence: 3,
+      },
+    });
+    await flush();
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-c');
+
+    draft.value = 'Follow up on C';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => sentInputs.length === 2);
+    expect(sentInputs[1]?.modelSelection).toBeUndefined();
+
+    // Explicitly switch model in sidebar to D -> setModelSelection & UI & subsequent send match D
+    root.querySelector('.t3c-model-chip')!.click();
+    const agBtn = root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('aria-label') === 'antigravity')!;
+    agBtn.click();
+    const modelDBtn = root.querySelectorAll('.t3c-mp-model-row').find(r => r.textContent.includes('gemini-d'))!;
+    modelDBtn.click();
+    await flush();
+    expect(setModelMock).toHaveBeenCalledWith('th-hist-b', expect.any(String), {
+      instanceId: 'antigravity',
+      model: 'gemini-d',
+    });
+    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+
+    draft.value = 'Follow up on D';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => sentInputs.length === 3);
+    expect(sentInputs[2]?.modelSelection).toEqual({ instanceId: 'antigravity', model: 'gemini-d' });
+
+    await view.onClose();
+  });
 });
