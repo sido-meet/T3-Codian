@@ -1,0 +1,83 @@
+import { App, Notice, Setting, type PluginManifest } from 'obsidian';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import ObsidianT3CodePlugin from '../src/main';
+import { normalizeSettings, type Settings } from '../src/settings';
+import { SettingsTab } from '../src/settings-tab';
+
+const manifest: PluginManifest = {
+  id: 't3-codian',
+  name: 'T3-Codian',
+  version: '0.1.0',
+  minAppVersion: '1.5.0',
+  description: 'Chat with local T3 Code agents and reference your notes.',
+  author: 'T3-Codian Team',
+  isDesktopOnly: true,
+};
+
+function setupTab(initial: Partial<Settings> = {}) {
+  Setting.records = [];
+  Notice.messages = [];
+  const app = new App();
+  const plugin = new ObsidianT3CodePlugin(app, manifest);
+  plugin.settings = normalizeSettings(initial);
+  const saveDataSpy = vi.spyOn(plugin, 'saveData').mockResolvedValue(undefined);
+  const tab = new SettingsTab(app, plugin);
+  return { app, plugin, tab, saveDataSpy };
+}
+
+describe('SettingsTab pairing feedback (#19)', () => {
+  beforeEach(() => {
+    Setting.records = [];
+    Notice.messages = [];
+  });
+
+  it('refuses misleading RPC-connected notice in CLI-only mode and clears pairing input without persisting secrets', async () => {
+    const { plugin, tab, saveDataSpy } = setupTab({ backendPreference: 'cli' });
+    const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockResolvedValue(undefined as never);
+
+    tab.display();
+    const pairingSetting = Setting.records.find(r => r.name.includes('配对码'));
+    expect(pairingSetting).toBeDefined();
+    expect(pairingSetting!.desc).toContain('仅使用 CLI 模式');
+
+    const input = pairingSetting!.textInputs[0]!;
+    const button = pairingSetting!.buttons[0]!;
+    input.triggerChange('secret-test-code');
+    await button.triggerClick();
+
+    expect(pairSpy).not.toHaveBeenCalled();
+    expect(input.value).toBe('');
+    expect(Notice.messages.some(m => m.includes('已切换至 RPC'))).toBe(false);
+    expect(Notice.messages.some(m => m.includes('仅使用 CLI 模式'))).toBe(true);
+    expect(saveDataSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports RPC connected vs CLI fallback honestly in auto mode without persisting pairing codes', async () => {
+    const { plugin, tab, saveDataSpy } = setupTab({ backendPreference: 'auto' });
+    const pairSpy = vi.spyOn(plugin, 'pairWithCode');
+
+    // Case 1: auto mode, pairing succeeds and RPC connects
+    pairSpy.mockResolvedValueOnce({ mode: 'rpc' } as never);
+    tab.display();
+    let pairingSetting = Setting.records.find(r => r.name.includes('配对码'))!;
+    pairingSetting.textInputs[0]!.triggerChange('code-rpc-ok');
+    await pairingSetting.buttons[0]!.triggerClick();
+
+    expect(pairSpy).toHaveBeenCalledWith('code-rpc-ok');
+    expect(pairingSetting.textInputs[0]!.value).toBe('');
+    expect(Notice.messages.at(-1)).toBe('配对成功，已切换至 RPC 实时模式。');
+    expect(saveDataSpy).not.toHaveBeenCalled();
+
+    // Case 2: auto mode, token exchange succeeds but RPC unavailable -> CLI fallback notice
+    pairSpy.mockResolvedValueOnce({ mode: 'cli', fallbackReason: 'WebSocket 不可达' } as never);
+    pairingSetting = Setting.records.find(r => r.name.includes('配对码'))!;
+    pairingSetting.textInputs[0]!.triggerChange('code-cli-fallback');
+    await pairingSetting.buttons[0]!.triggerClick();
+
+    expect(pairingSetting.textInputs[0]!.value).toBe('');
+    expect(Notice.messages.at(-1)).not.toContain('已切换至 RPC');
+    expect(Notice.messages.at(-1)).toContain('CLI 降级模式');
+    expect(Notice.messages.at(-1)).toContain('WebSocket 不可达');
+    expect(saveDataSpy).not.toHaveBeenCalled();
+  });
+});

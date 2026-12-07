@@ -375,4 +375,60 @@ describe('T3BackendManager', () => {
     expect(rpcBackend.disconnect).toHaveBeenCalled();
     expect(cliBackend.disconnect).toHaveBeenCalled();
   });
+
+  it('rejects pairWithCode in cli-only mode and reports fallback vs RPC accurately in auto mode (#19)', async () => {
+    const store = new T3Store();
+    const auth = {
+      pairWithCode: vi.fn(async () => ({ token: 'mem-tok', environmentId: 'env-1', origin: 'http://127.0.0.1:3773', issuedByCli: false })),
+    } as unknown as T3AuthManager;
+    let rpcUp = false;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => {
+        if (!rpcUp) throw new Error('RPC handshake failed');
+        return { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const };
+      }),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+
+    let pref: 'auto' | 'cli' = 'cli';
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: pref }),
+      store,
+      auth,
+      rpcBackend,
+      cliBackend,
+      discoverFn: async () => ({
+        origin: 'http://127.0.0.1:3773',
+        environmentId: 'env-1',
+        serverVersion: '0.1.13',
+        orchestrationProtocolVersion: 2,
+        capabilities: {},
+      }),
+    });
+
+    await expect(mgr.pairWithCode('test-code-1')).rejects.toThrow('仅使用 CLI 模式');
+    expect(auth.pairWithCode).not.toHaveBeenCalled();
+
+    // Auto mode: token exchange succeeds, RPC unavailable -> stays on CLI fallback and reports cli mode
+    pref = 'auto';
+    const fallbackResult = await mgr.pairWithCode('test-code-2');
+    expect(mgr.activeMode).toBe('cli');
+    expect(fallbackResult).toEqual({ mode: 'cli', fallbackReason: 'RPC handshake failed' });
+
+    // Auto mode: RPC succeeds -> switches to rpc mode
+    rpcUp = true;
+    const rpcResult = await mgr.pairWithCode('test-code-3');
+    expect(mgr.activeMode).toBe('rpc');
+    expect(rpcResult).toEqual({ mode: 'rpc' });
+  });
 });

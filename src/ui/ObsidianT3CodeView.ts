@@ -308,11 +308,21 @@ export default class ObsidianT3CodeView extends ItemView {
     await this.backendManager?.dispose();
   }
 
-  async pairWithCode(code: string): Promise<void> {
+  async pairWithCode(code: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+    if (this.plugin.settings.backendPreference === 'cli') {
+      throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
+    }
     const manager = this.ensureManager();
-    await manager.pairWithCode(code);
+    const paired = await manager.pairWithCode(code);
     this.actionError = undefined;
     await this.check();
+    const snap = manager.store.getSnapshot();
+    const fallbackReason = this.actionError ?? paired.fallbackReason ?? (manager.activeMode === 'cli' ? snap.connectionError : undefined);
+    const mode = this.ready && manager.activeMode === 'rpc' ? 'rpc' : 'cli';
+    return {
+      mode,
+      ...(mode === 'cli' && fallbackReason ? { fallbackReason } : {}),
+    };
   }
 
   private handleStoreUpdate(state: T3StoreState): void {
