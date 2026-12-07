@@ -323,7 +323,7 @@ export default class ObsidianT3CodeView extends ItemView {
     if (state.connectionPhase === 'connected-rpc' || state.connectionPhase === 'fallback-cli') {
       this.threadsLoaded = true;
       if (this.workspaceValidated) this.ready = true;
-    } else if (state.connectionPhase === 'disconnected') {
+    } else if (state.connectionPhase === 'disconnected' || state.connectionPhase === 'reconnecting') {
       this.ready = false;
     }
 
@@ -1915,8 +1915,9 @@ export default class ObsidianT3CodeView extends ItemView {
     const fallbackReason = this.storeState.connectionPhase === 'fallback-cli'
       ? this.storeState.connectionError
       : undefined;
-    const displayError = this.actionError
-      ?? (this.storeState.connectionPhase === 'disconnected' ? this.storeState.connectionError : undefined);
+    const displayError = this.storeState.connectionPhase === 'reconnecting'
+      ? (this.storeState.connectionError ?? this.actionError)
+      : (this.actionError ?? (this.storeState.connectionPhase === 'disconnected' ? this.storeState.connectionError : undefined));
     const banner = resolveStatusBanner({
       ready: this.ready,
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',

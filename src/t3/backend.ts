@@ -7,6 +7,7 @@ export type ConnectionPhase =
   | 'idle'
   | 'connecting'
   | 'connected-rpc'
+  | 'reconnecting'
   | 'fallback-cli'
   | 'disconnected';
 

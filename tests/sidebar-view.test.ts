@@ -1938,4 +1938,62 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     await view.onClose();
   });
+
+  it('surfaces reconnecting banner immediately on WS drop and clears it when reconnected (#9)', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: false,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+    };
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => rpcCaps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+
+    const { view, root } = setupView(
+      { projectPath: vaultDir, backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'Ready draft';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sendBtn = root.querySelector('.t3c-send-btn')!;
+    expect(sendBtn.disabled).toBe(false);
+
+    // Simulate WS unexpected close -> store moves to reconnecting
+    store.setConnection('reconnecting' as never, rpcCaps, '连接中断，正在重连...');
+    await flush();
+
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(banner.getAttribute('data-tone')).toBe('warning');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('连接中断，正在重连');
+    expect(sendBtn.disabled).toBe(true);
+
+    // Simulate successful WS reconnect -> store returns to connected-rpc
+    store.setConnection('connected-rpc', rpcCaps);
+    await flush();
+
+    expect(banner.hidden).toBe(true);
+    expect(sendBtn.disabled).toBe(false);
+
+    await view.onClose();
+  });
 });

@@ -933,6 +933,34 @@ describe('RpcBackend', () => {
 
     await harness.backend.disconnect();
   });
+
+  it('transitions store connectionPhase to reconnecting on WS drop and back to connected-rpc after reconnect (#9)', async () => {
+    const harness = createHarness();
+    const caps = await harness.backend.connect('E:\\Repo', 'proj-1');
+    harness.store.setConnection('connected-rpc', caps);
+    expect(harness.store.getSnapshot().connectionPhase).toBe('connected-rpc');
+
+    const phases: string[] = [];
+    const unsub = harness.store.subscribe(s => phases.push(s.connectionPhase));
+
+    vi.useFakeTimers();
+    try {
+      harness.sockets[0]!.close();
+      await vi.waitFor(() => expect(harness.store.getSnapshot().connectionPhase).toBe('reconnecting'));
+      expect(harness.store.getSnapshot().connectionError).toContain('连接中断，正在重连');
+
+      await vi.advanceTimersByTimeAsync(1500);
+      await vi.waitFor(() => expect(harness.store.getSnapshot().connectionPhase).toBe('connected-rpc'));
+      expect(harness.store.getSnapshot().connectionError).toBeUndefined();
+      expect(phases).toContain('reconnecting');
+      expect(phases.at(-1)).toBe('connected-rpc');
+    } finally {
+      vi.useRealTimers();
+      unsub();
+    }
+
+    await harness.backend.disconnect();
+  });
 });
 
 function flushMicrotasks(): Promise<void> {

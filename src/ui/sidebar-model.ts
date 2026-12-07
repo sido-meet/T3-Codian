@@ -344,6 +344,13 @@ export function resolveStatusBanner(input: {
   thread?: CliThread;
   safeLink?: string;
 }): StatusBanner | null {
+  if (input.connectionPhase === 'reconnecting') {
+    return {
+      tone: 'warning',
+      message: input.error || '连接中断，正在重连...',
+      showRetry: true,
+    };
+  }
   if (!input.ready && (!input.checking || input.error)) {
     return {
       tone: 'error',
