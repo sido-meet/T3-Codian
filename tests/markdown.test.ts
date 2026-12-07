@@ -241,4 +241,30 @@ describe('safe native markdown sanitization & rendering', () => {
     const ok = await renderSafeMarkdown(app, '# Fresh', container as unknown as HTMLElement, comp, () => allowCommit);
     expect(ok).toBe(true);
   });
+
+  it('safely sanitizes and renders streaming unclosed fences, bold markers, and inline code without throwing (#10)', async () => {
+    const doc = new MiniDoc();
+    const container = doc.createElement('div');
+    const comp = new Component();
+    const app = new App();
+
+    const chunks = [
+      '**Streaming bold without closing',
+      'Inline `unclosed code span',
+      '```ts\nconst x = 1;\nconsole.log(x);',
+      '```dataviewjs\nawait dv.io.load("Secret")',
+    ];
+
+    for (const chunk of chunks) {
+      const { markdown, inertFallback } = sanitizeUntrustedMarkdown(chunk);
+      expect(inertFallback).toBe(false);
+      if (chunk.includes('dataviewjs')) {
+        expect(markdown).toContain('```text');
+        expect(markdown).not.toContain('dataviewjs');
+      }
+      const ok = await renderSafeMarkdown(app, chunk, container as unknown as HTMLElement, comp);
+      expect(ok).toBe(true);
+      expect(container.classes.has('t3c-msg-plain')).toBe(false);
+    }
+  });
 });
