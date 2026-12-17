@@ -89,6 +89,12 @@ export default class ObsidianT3CodePlugin extends Plugin {
       name: '搜索并插入 T3-Codian 历史回复到当前笔记',
       callback: () => { void this.insertHistoryReplyFromCommand(); },
     });
+    this.addCommand({
+      id: 'search-sessions',
+      name: '搜索 T3-Codian 会话历史',
+      hotkeys: [{ modifiers: ['Alt'], key: 'K' }],
+      callback: () => { void this.searchSessionsFromCommand(); },
+    });
   }
 
   onunload(): void {
@@ -109,6 +115,12 @@ export default class ObsidianT3CodePlugin extends Plugin {
       throw new Error('请先在右侧栏打开 T3-Codian 面板后再执行配对连接。');
     }
     return view.pairWithCode(code);
+  }
+
+  async searchSessionsFromCommand(): Promise<void> {
+    const view = await this.openChatView();
+    if (!view) return;
+    view.openSessionSearch();
   }
 
   async insertHistoryReplyFromCommand(): Promise<void> {

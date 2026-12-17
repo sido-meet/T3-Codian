@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractContextUsage,
   parseProviderQuota,
+  parseOlderSettledPage,
   parseServerProviders,
   parseShellSnapshot,
   parseThreadSnapshot,
@@ -134,6 +135,60 @@ describe('protocol-v2 normalizers', () => {
       pendingRequestCount: 1,
     });
     expect(parseV2Thread({})).toBeUndefined();
+  });
+
+  it('parses olderSettled cursor/counts, settledAt timestamps, and older-settled pages (#36)', () => {
+    const parsed = parseShellSnapshot({
+      snapshotSequence: 7,
+      projects: [{ id: 'p1', title: 'Repo', workspaceRoot: 'E:\\Repo' }],
+      threads: [{ id: 'th-1', title: 'Recent', projectId: 'p1', settledAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' }],
+      olderSettled: { before: '2026-12-07T02:08:32.516Z', asOfSequence: 7, counts: [{ projectId: 'p1', count: 3 }, { projectId: 'p2', count: 5 }] },
+    });
+    expect(parsed.olderSettled).toEqual({
+      before: '2026-12-07T02:08:32.516Z',
+      asOfSequence: 7,
+      counts: [{ projectId: 'p1', count: 3 }, { projectId: 'p2', count: 5 }],
+    });
+    expect(parsed.threads[0]).toMatchObject({ threadId: 'th-1', settled: true, settledAt: '2026-12-01T00:00:00.000Z' });
+    expect(parseShellSnapshot({ snapshotSequence: 1, projects: [], threads: [] }).olderSettled).toBeUndefined();
+
+    const page = parseOlderSettledPage({
+      snapshotSequence: 9,
+      threads: [
+        { id: 'old-1', title: 'Older 1', projectId: 'p1', status: 'completed', settledAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z' },
+        { id: 'old-x', title: 'Other project', projectId: 'p2', status: 'completed', settledAt: '2026-11-01T00:00:00.000Z' },
+        { id: 'old-del', title: 'Deleted', projectId: 'p1', deletedAt: '2026-11-03T00:00:00.000Z' },
+      ],
+      counts: [{ projectId: 'p1', count: 4 }],
+    }, 'p1');
+    expect(page.threads.map(t => t.threadId)).toEqual(['old-1']);
+    expect(page.threads[0]).toMatchObject({ settled: true, settledAt: '2026-11-01T00:00:00.000Z' });
+    expect(page.counts).toEqual([{ projectId: 'p1', count: 4 }]);
+  });
+
+  it('extracts expandable turn item detail/body for reasoning, command execution, and tool calls (#41)', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 12,
+      projection: {
+        thread: { id: 'th-1', title: 'T', status: 'completed', runtimeMode: 'approval-required' },
+        messages: [],
+        turnItems: [
+          { id: 'ti-1', runId: 'run-1', type: 'reasoning', status: 'completed', title: 'Thinking', text: 'considering options' },
+          { id: 'ti-2', runId: 'run-1', type: 'command_execution', status: 'completed', description: 'Run tests', input: 'npm test', output: 'all green' },
+          { id: 'ti-3', runId: 'run-1', type: 'dynamic_tool', status: 'completed', toolName: 'Read', title: 'Read notes.md', input: { filePath: 'notes.md' }, output: { content: 'file body' } },
+          { id: 'ti-4', runId: 'run-1', type: 'command_execution', status: 'completed', description: 'Hidden output', input: 'echo big', outputOmitted: true },
+        ],
+        runtimeRequests: [],
+        runs: [{ id: 'run-1', status: 'completed' }],
+      },
+    }, 'th-1');
+    const items = snapshot.detail.turnItems;
+    expect(items[0]).toMatchObject({ id: 'ti-1', title: 'Thinking', status: 'completed', body: 'considering options' });
+    expect(items[1]).toMatchObject({ id: 'ti-2', type: 'command_execution', title: 'Run tests', detail: 'npm test', body: 'all green' });
+    expect(items[2]).toMatchObject({ id: 'ti-3', title: 'Read notes.md' });
+    expect(items[2]!.detail).toContain('notes.md');
+    expect(items[2]!.body).toContain('file body');
+    expect(items[3]).toMatchObject({ id: 'ti-4', detail: 'echo big', body: '（服务端已省略输出）' });
   });
 
   it('extracts contextUsage in strict priority order and falls back cleanly to unknown', () => {

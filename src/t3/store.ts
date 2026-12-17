@@ -22,6 +22,13 @@ export interface PendingDispatch {
   createdAt: number;
 }
 
+export interface StoreOlderSettled {
+  before: string;
+  threadId?: string;
+  asOfSequence: number;
+  count: number;
+}
+
 export interface T3StoreState {
   connectionPhase: ConnectionPhase;
   connectionError?: string;
@@ -30,6 +37,7 @@ export interface T3StoreState {
   threads: CliThread[];
   activeThreadDetails: ReadonlyMap<string, ThreadDetail>;
   pendingDispatches: ReadonlyMap<string, PendingDispatch>;
+  olderSettled?: StoreOlderSettled;
 }
 
 export type StoreListener = (state: T3StoreState) => void;
@@ -83,6 +91,10 @@ export class T3Store {
     this.commit({ threads: [...threads] });
   }
 
+  setOlderSettled(olderSettled?: StoreOlderSettled): void {
+    this.commit({ olderSettled });
+  }
+
   setThreadDetail(threadId: string, detail: ThreadDetail): void {
     const next = new Map(this.state.activeThreadDetails);
     next.set(threadId, detail);
@@ -117,6 +129,7 @@ export class T3Store {
       providers: [],
       threads: [],
       activeThreadDetails: new Map(),
+      olderSettled: undefined,
       ...(clearDispatches ? { pendingDispatches: new Map() } : {}),
     });
   }
