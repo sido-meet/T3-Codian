@@ -130,7 +130,7 @@ interface RowEntry {
   bodyEl?: HTMLElement;
   renderComponent?: Component;
   renderSeq: number;
-  throttleTimer?: ReturnType<typeof setTimeout>;
+  throttleTimer?: number;
   lastRenderAt: number;
   lastRenderedText?: string;
 }
@@ -180,8 +180,8 @@ export default class ObsidianT3CodeView extends ItemView {
   };
 
   private resizeObserver?: ResizeObserver;
-  private elapsedTimer?: ReturnType<typeof setInterval>;
-  private snapshotTimer?: ReturnType<typeof setTimeout>;
+  private elapsedTimer?: number;
+  private snapshotTimer?: number;
   private lastSavedSnapshotSig?: string;
   private lastProjectStorageKey?: string;
   private resizeCleanup?: () => void;
@@ -373,7 +373,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.stopResize();
-    clearInterval(this.elapsedTimer);
+    window.clearInterval(this.elapsedTimer);
     this.elapsedTimer = undefined;
     this.storeUnsub?.();
     this.storeUnsub = undefined;
@@ -395,7 +395,7 @@ export default class ObsidianT3CodeView extends ItemView {
     if (this.openPopover === 'perm') this.renderPermPopover();
   }
 
-  /** Command entry point for session search (registered as an Obsidian command, default Alt+K). */
+  /** Command entry point for session search (registered as an Obsidian command; users can bind a hotkey). */
   openSessionSearch(): void {
     if (!this.visible) return;
     if (this.rootEl.hasClass('is-wide')) {
@@ -461,13 +461,13 @@ export default class ObsidianT3CodeView extends ItemView {
     this.renderSessionLists();
     if (this.openPopover === 'model' && providersChanged) {
       const doc = this.rootEl.ownerDocument;
-      const filterEl = this.modelPopover.querySelector('.t3c-mp-filter') as HTMLInputElement | null;
+      const filterEl = this.modelPopover.querySelector<HTMLInputElement>('.t3c-mp-filter');
       const filterFocused = Boolean(filterEl && doc.activeElement === filterEl);
       const caretStart = filterFocused ? (filterEl?.selectionStart ?? filterEl?.value.length ?? 0) : 0;
       const caretEnd = filterFocused ? ((filterEl as unknown as { selectionEnd?: number | null })?.selectionEnd ?? caretStart) : 0;
       this.renderModelPopover(filterFocused ? 'filter' : undefined);
       if (filterFocused) {
-        const nextFilter = this.modelPopover.querySelector('.t3c-mp-filter') as (HTMLInputElement & { setSelectionRange?: (s: number, e: number) => void }) | null;
+        const nextFilter = this.modelPopover.querySelector<HTMLInputElement>('.t3c-mp-filter');
         if (nextFilter) {
           nextFilter.focus();
           nextFilter.setSelectionRange?.(caretStart, caretEnd);
@@ -532,7 +532,7 @@ export default class ObsidianT3CodeView extends ItemView {
   }
 
   private disposeRow(entry: RowEntry): void {
-    clearTimeout(entry.throttleTimer);
+    window.clearTimeout(entry.throttleTimer);
     entry.throttleTimer = undefined;
     entry.renderSeq++;
     if (entry.renderComponent) {
@@ -644,7 +644,7 @@ export default class ObsidianT3CodeView extends ItemView {
         'aria-controls': 't3c-mention-list',
         'aria-expanded': 'false',
         rows: '2',
-        title: 'Enter 发送 · Shift+Enter 换行 · 输入 @ 引用笔记 · Alt+K 搜索会话',
+        title: 'Enter 发送 · Shift+Enter 换行 · 输入 @ 引用笔记',
       },
     });
     this.stopBtn = this.iconButton(taRow, 'square', '停止运行', () => this.stopCurrentRun());
@@ -709,7 +709,7 @@ export default class ObsidianT3CodeView extends ItemView {
         if (event.key === 'Enter' || event.key === 'Tab') {
           if (this.mentionItems.length > 0) {
             event.preventDefault();
-            this.chooseMention(this.mentionItems[this.mentionSelectedIndex] ?? this.mentionItems[0]!);
+            this.chooseMention(this.mentionItems[this.mentionSelectedIndex] ?? this.mentionItems[0]);
           } else if (event.key === 'Enter') {
             // No matching note: dismiss the popover instead of sending an unresolved @query.
             event.preventDefault();
@@ -755,7 +755,7 @@ export default class ObsidianT3CodeView extends ItemView {
       btn.onclick = onClick;
       return btn;
     };
-    addNavAction('新会话', 'square-pen', () => this.switchThread(undefined));
+    addNavAction('新会话', 'square-pen', () => { void this.switchThread(undefined); });
     this.wideNewThreadBtn = this.wideSidebarEl.querySelector('.t3c-wide-nav-btn') as HTMLButtonElement;
     this.wideNewThreadBtn.addClass('t3c-wide-new-session-btn');
     addNavAction('搜索', 'search', () => {
@@ -890,9 +890,9 @@ export default class ObsidianT3CodeView extends ItemView {
           resolve();
           return;
         }
-        setTimeout(poll, 80);
+        window.setTimeout(poll, 80);
       };
-      setTimeout(poll, 80);
+      window.setTimeout(poll, 80);
     });
   }
 
@@ -903,11 +903,11 @@ export default class ObsidianT3CodeView extends ItemView {
       const finish = (messages: Message[]) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         sub?.unsubscribe();
         resolve(messages);
       };
-      const timer = setTimeout(() => finish([]), HISTORY_REPLY_READ_TIMEOUT_MS);
+      const timer = window.setTimeout(() => finish([]), HISTORY_REPLY_READ_TIMEOUT_MS);
       try {
         void this.ensureManager().openThread(threadId, event => {
           if (event.type === 'thread.detail') finish(event.detail.messages);
@@ -1172,7 +1172,7 @@ export default class ObsidianT3CodeView extends ItemView {
     track.setAttribute('stroke-linecap', 'round');
     svg.appendChild(track);
 
-    const arc = parent.ownerDocument.createElementNS(SVG_NS, 'path') as unknown as SVGPathElement;
+    const arc = parent.ownerDocument.createElementNS(SVG_NS, 'path');
     arc.setAttribute('d', 'M 3.05 11 A 5.7 5.7 0 1 1 12.95 11');
     arc.setAttribute('fill', 'none');
     arc.setAttribute('stroke', 'currentColor');
@@ -1404,8 +1404,8 @@ export default class ObsidianT3CodeView extends ItemView {
       this.permChipBtn.addClass('is-open');
       this.permChipBtn.setAttribute('aria-expanded', 'true');
       this.renderPermPopover();
-      (this.permPopover.querySelector('button') as HTMLElement | null
-        ?? this.permPopover.querySelector('a') as HTMLElement | null
+      (this.permPopover.querySelector('button')
+        ?? this.permPopover.querySelector('a')
         ?? this.permPopover).focus();
     }
   }
@@ -1592,7 +1592,7 @@ export default class ObsidianT3CodeView extends ItemView {
     let resolveSync: (() => void) | undefined;
     const syncPromise = waitForSync && this.storeState.capabilities.supportsStreaming
       ? new Promise<void>(resolve => {
-        const timer = setTimeout(() => {
+        const timer = window.setTimeout(() => {
           if (!resolvedSync) {
             resolvedSync = true;
             resolve();
@@ -1601,7 +1601,7 @@ export default class ObsidianT3CodeView extends ItemView {
         resolveSync = () => {
           if (resolvedSync) return;
           resolvedSync = true;
-          clearTimeout(timer);
+          window.clearTimeout(timer);
           resolve();
         };
       })
@@ -2158,7 +2158,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.tabs = tabs;
     this.nextTabNumber = tabs.length + 1;
     const active = Math.min(Math.max(0, snapshot.activeIndex), tabs.length - 1);
-    this.activeTabId = tabs[active]!.id;
+    this.activeTabId = tabs[active].id;
     this.lastProjectStorageKey = snapshot.key;
     return true;
   }
@@ -2189,22 +2189,22 @@ export default class ObsidianT3CodeView extends ItemView {
 
   /** Synchronously captures and returns the current snapshot for callers that persist it themselves. */
   captureSessionSnapshot() {
-    clearTimeout(this.snapshotTimer);
+    window.clearTimeout(this.snapshotTimer);
     this.snapshotTimer = undefined;
     return this.buildSessionSnapshot();
   }
 
   /** Immediately persists the current tab/draft snapshot (used on close). */
   async flushSessionSnapshot(): Promise<void> {
-    clearTimeout(this.snapshotTimer);
+    window.clearTimeout(this.snapshotTimer);
     this.snapshotTimer = undefined;
     await this.saveSessionSnapshot().catch(() => undefined);
   }
 
   private scheduleSessionSnapshot(): void {
     if (!this.visible) return;
-    clearTimeout(this.snapshotTimer);
-    this.snapshotTimer = setTimeout(() => {
+    window.clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = window.setTimeout(() => {
       this.snapshotTimer = undefined;
       void this.saveSessionSnapshot().catch(() => undefined);
     }, SNAPSHOT_DEBOUNCE_MS);
@@ -2641,11 +2641,15 @@ export default class ObsidianT3CodeView extends ItemView {
   private autoResizeDraft(): void {
     const el = this.draftEl as HTMLTextAreaElement & { scrollHeight?: number };
     if (!el) return;
-    el.style.height = '0px';
+    // Collapse via a CSS class before measuring so the textarea can shrink between multiple lines.
+    el.addClass('is-measuring');
     const contentHeight = typeof el.scrollHeight === 'number' && el.scrollHeight > 0 ? el.scrollHeight : TEXTAREA_MIN_HEIGHT;
     const next = Math.max(TEXTAREA_MIN_HEIGHT, Math.min(TEXTAREA_MAX_HEIGHT, contentHeight));
-    el.style.height = `${next}px`;
-    el.style.overflowY = contentHeight > TEXTAREA_MAX_HEIGHT ? 'auto' : 'hidden';
+    el.removeClass('is-measuring');
+    el.setCssProps({
+      height: `${next}px`,
+      'overflow-y': contentHeight > TEXTAREA_MAX_HEIGHT ? 'auto' : 'hidden',
+    });
   }
 
   private async send(): Promise<void> {
@@ -2878,9 +2882,9 @@ export default class ObsidianT3CodeView extends ItemView {
   private updateRunTimer(): void {
     const anyBusy = this.tabs.some(t => t.busy);
     if (anyBusy && !this.elapsedTimer) {
-      this.elapsedTimer = setInterval(() => this.renderRunIndicator(), 1000);
+      this.elapsedTimer = window.setInterval(() => this.renderRunIndicator(), 1000);
     } else if (!anyBusy && this.elapsedTimer) {
-      clearInterval(this.elapsedTimer);
+      window.clearInterval(this.elapsedTimer);
       this.elapsedTimer = undefined;
     }
     this.renderRunIndicator();
@@ -3177,7 +3181,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private syncRowActions(messages: Message[]): void {
     let index = 0;
     while (index < messages.length) {
-      const current = messages[index]!;
+      const current = messages[index];
       if (current.role !== 'assistant') {
         const entry = this.rows.get(current.id);
         if (entry) this.removeRowActions(entry);
@@ -3185,13 +3189,13 @@ export default class ObsidianT3CodeView extends ItemView {
         continue;
       }
       let end = index;
-      while (end + 1 < messages.length && messages[end + 1]!.role === 'assistant') end++;
+      while (end + 1 < messages.length && messages[end + 1].role === 'assistant') end++;
       const block = messages.slice(index, end + 1);
       for (let i = index; i < end; i++) {
-        const entry = this.rows.get(messages[i]!.id);
+        const entry = this.rows.get(messages[i].id);
         if (entry) this.removeRowActions(entry);
       }
-      const lastEntry = this.rows.get(messages[end]!.id);
+      const lastEntry = this.rows.get(messages[end].id);
       if (lastEntry) {
         if (block.some(message => message.streaming)) this.removeRowActions(lastEntry);
         else this.ensureRowActions(lastEntry);
@@ -3209,9 +3213,9 @@ export default class ObsidianT3CodeView extends ItemView {
     const index = messages.findIndex(message => message.id === entry.message.id);
     if (index < 0) return entry.message.text;
     let start = index;
-    while (start > 0 && messages[start - 1]!.role === 'assistant') start--;
+    while (start > 0 && messages[start - 1].role === 'assistant') start--;
     let end = index;
-    while (end + 1 < messages.length && messages[end + 1]!.role === 'assistant') end++;
+    while (end + 1 < messages.length && messages[end + 1].role === 'assistant') end++;
     return messages.slice(start, end + 1).map(message => message.text).join('\n\n');
   }
 
@@ -3277,7 +3281,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private scheduleAssistantRender(entry: RowEntry, text: string, immediate: boolean): void {
     if (immediate && entry.throttleTimer !== undefined) {
-      clearTimeout(entry.throttleTimer);
+      window.clearTimeout(entry.throttleTimer);
       entry.throttleTimer = undefined;
     }
     if (entry.lastRenderedText === text) return;
@@ -3287,13 +3291,13 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     const elapsed = Date.now() - entry.lastRenderAt;
     if (elapsed >= 120) {
-      clearTimeout(entry.throttleTimer);
+      window.clearTimeout(entry.throttleTimer);
       entry.throttleTimer = undefined;
       void this.flushAssistantRender(entry, text);
       return;
     }
     if (entry.throttleTimer !== undefined) return;
-    entry.throttleTimer = setTimeout(() => {
+    entry.throttleTimer = window.setTimeout(() => {
       entry.throttleTimer = undefined;
       void this.flushAssistantRender(entry, entry.message.text);
     }, Math.max(16, 120 - elapsed));

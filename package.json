@@ -1,6 +1,6 @@
 {
-  "name": "t3-codian",
-  "version": "0.2.1",
+  "name": "t-three-codian",
+  "version": "0.2.2",
   "description": "Obsidian plugin that runs local T3 Code coding agents in a sidebar with note context.",
   "main": "main.js",
   "private": true,
@@ -9,6 +9,7 @@
     "dev": "node esbuild.config.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
+    "lint:obsidian": "eslint --config eslint.obsidian.config.mjs src",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
@@ -19,6 +20,7 @@
     "@vitest/coverage-v8": "^3.2.7",
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     "globals": "^17.14.0",
     "obsidian": "^1.14.4",
     "typescript": "^5.9.3",

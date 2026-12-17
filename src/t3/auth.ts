@@ -89,7 +89,7 @@ function defaultRunCli(
 
     let stdout = '';
     const kill = (message: string) => {
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       if (process.platform === 'win32' && child.pid && child.exitCode === null) {
         const taskkill = win32.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'taskkill.exe');
         execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
@@ -101,18 +101,18 @@ function defaultRunCli(
       reject(new Error(message));
     };
 
-    const timer = setTimeout(() => kill('T3 鉴权命令超时。'), timeoutMs);
+    const timer = window.setTimeout(() => kill('T3 鉴权命令超时。'), timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       stdout += chunk;
       if (stdout.length > MAX_CLI_STDOUT_BYTES) kill('T3 鉴权输出超过大小限制。');
     });
     child.once('error', () => {
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       reject(new Error('无法启动 T3 CLI 进行鉴权。'));
     });
     child.once('close', code => {
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       if (code !== 0) {
         reject(new Error('T3 CLI 签发短期会话失败。请确认本地 T3 Code 服务正在运行。'));
         return;
@@ -138,7 +138,7 @@ export class T3AuthManager {
   }
 
   private fetcher(): typeof fetch {
-    return this.deps.fetcher ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    return this.deps.fetcher ?? ((input: RequestInfo | URL, init?: RequestInit) => window.fetch(input, init));
   }
 
   getCachedSession(): Readonly<AuthSession> | undefined {
@@ -208,7 +208,7 @@ export class T3AuthManager {
     const work = (async (): Promise<AuthSession> => {
       const scopeArgs = REQUIRED_SCOPES.flatMap(scope => ['--scope', scope]);
       const baseDirArgs = options.t3Home ? ['--base-dir', options.t3Home] : [];
-      const args = ['auth', 'session', 'issue', ...baseDirArgs, '--ttl', '30m', ...scopeArgs, '--label', 't3-codian', '--json'];
+      const args = ['auth', 'session', 'issue', ...baseDirArgs, '--ttl', '30m', ...scopeArgs, '--label', 't-three-codian', '--json'];
       const raw = await this.execCli(cliPath, args);
       const parsed = record(JSON.parse(raw));
       if (typeof parsed.token !== 'string' || !parsed.token) {

@@ -21,7 +21,7 @@ export class T3Connection {
   private readonly origin: string;
   private credential?: { environment: string; token: string };
 
-  constructor(origin: string, private readonly fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {
+  constructor(origin: string, private readonly fetcher: typeof fetch = (input, init) => window.fetch(input, init)) {
     this.origin = loopbackOrigin(origin);
   }
 
@@ -110,10 +110,10 @@ export class T3Connection {
     const socket = new WebSocket(await this.socketUrl());
     const rpc = new T3Rpc(socket);
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => rpc.close(), 8000);
-      socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+      const timer = window.setTimeout(() => rpc.close(), 8000);
+      socket.addEventListener('open', () => { window.clearTimeout(timer); resolve(); }, { once: true });
       void rpc.disconnected.then(() => {
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         reject(new Error('T3 WebSocket 未连接或连接已中断。'));
       });
     });

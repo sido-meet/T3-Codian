@@ -83,25 +83,23 @@ export default class ObsidianT3CodePlugin extends Plugin {
     this.addRibbonIcon('message-square', 'T3-Codian', () => this.openChatView());
     this.addCommand({
       id: 'open-chat',
-      name: '打开 T3-Codian 聊天面板',
+      name: '打开聊天面板',
       callback: () => this.openChatView(),
     });
     this.addCommand({
       id: 'insert-history-reply',
-      name: '搜索并插入 T3-Codian 历史回复到当前笔记',
+      name: '搜索并插入历史回复到当前笔记',
       callback: () => { void this.insertHistoryReplyFromCommand(); },
     });
     this.addCommand({
       id: 'search-sessions',
-      name: '搜索 T3-Codian 会话历史',
-      hotkeys: [{ modifiers: ['Alt'], key: 'K' }],
+      name: '搜索会话历史',
       callback: () => { void this.searchSessionsFromCommand(); },
     });
   }
 
   onunload(): void {
     this.unloaded = true;
-    this.app.workspace.detachLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE);
     super.onunload();
   }
 

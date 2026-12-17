@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/github/license/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](https://github.com/sido-meet/T3-Codian/stargazers)
 [![CI](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml/badge.svg)](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml)
-[![Obsidian 1.5+](https://img.shields.io/badge/Obsidian-1.5%2B-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
+[![Obsidian 1.7.2+](https://img.shields.io/badge/Obsidian-1.7.2%2B-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
 [![仅桌面端](https://img.shields.io/badge/platform-desktop%20only-475569?style=flat-square)](#系统要求)
 
 [快速开始](#快速开始) · [安装](#安装) · [使用](#使用) · [配置](#配置) · [隐私与安全](#隐私与安全) · [常见问题](#常见问题) · [English](README.md)
@@ -42,7 +42,7 @@
 - **内联审批与中途停止。** 在侧栏批准或拒绝命令，随时停止运行；工具调用与思考过程折叠为可展开条目。
 - **复制或插入回复。** 以 Markdown 复制整条回复，或通过 `editor.replaceRange` 插入到当前光标处（Ctrl/Cmd+Z 可撤销）。
 - **历史回复选择器。** 搜索当前项目的历史助手回复并插入当前笔记，不会新建会话或发送消息。
-- **会话历史搜索。** `Alt+K` 打开会话搜索；更早的已结算会话按需加载。
+- **会话历史搜索。** 从命令面板搜索会话历史（如需快捷键，可在 **设置 → 热键** 中自行绑定）；更早的已结算会话按需加载。
 - **草稿保护。** 切换会话时，未发送草稿与 `@` 附件按会话暂存，可一键返回继续编辑。
 - **重载恢复。** 按「Vault + T3 项目」恢复标签、活动标签、草稿与 `@` 笔记路径；不保存笔记正文、配对码或任何凭据。
 - **知识库安全边界。** 重叠目录默认强制「需要审批」；另有独立的高风险开关可解锁其他运行模式，并在界面内提示直接修改笔记的风险。
@@ -56,7 +56,7 @@
 
 ## 系统要求
 
-- **Obsidian 1.5 或更高版本**，且仅支持桌面端（Windows / macOS / Linux），不支持移动端。
+- **Obsidian 1.7.2 或更高版本**，且仅支持桌面端（Windows / macOS / Linux），不支持移动端。
 - **本机运行 T3 Code**，并支持 Orchestration Protocol v2。插件只是客户端，不会启动或内置 T3 Server。
 - **已在 T3 Code 中登录一个 Agent**，例如 Codex、Claude Agent 或 Antigravity。
 - 仅从源码构建时需要 **Node.js 22**。
@@ -77,7 +77,7 @@ BRAT 会从最新 GitHub Release 拉取 `main.js`、`manifest.json`、`styles.cs
 ### 方式 B —— 手动安装
 
 1. 从 [最新 Release](https://github.com/sido-meet/T3-Codian/releases) 下载 `main.js`、`manifest.json`、`styles.css`。
-2. 创建目录 `<你的知识库>/.obsidian/plugins/t3-codian/`。
+2. 创建目录 `<你的知识库>/.obsidian/plugins/t-three-codian/`。
 3. 将三个文件复制进去。
 4. 重启 Obsidian，在 **设置 → 第三方插件** 中启用 **T3-Codian**。
 
@@ -92,9 +92,9 @@ npm ci
 npm run build
 ```
 
-将生成的 `main.js` 连同 `manifest.json`、`styles.css` 复制到 `.obsidian/plugins/t3-codian/`。
+将生成的 `main.js` 连同 `manifest.json`、`styles.css` 复制到 `.obsidian/plugins/t-three-codian/`。
 
-Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1)（支持 `-DryRun`、自动备份 `data.json`、SHA-256 校验）与 [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) 回滚。
+Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1)（支持 `-DryRun`、自动备份 `data.json`、SHA-256 校验）与 [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) 回滚。如果旧版本地安装仍在 `.obsidian/plugins/t3-codian`（旧插件 ID），脚本会拒绝部署，需显式加 `-MigrateLegacy`：先将旧目录备份到 Vault 之外，再把其中的 `data.json` 复制到新目录并移除旧目录。
 
 ### 社区插件市场
 
@@ -105,7 +105,7 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 1. **启动 T3 Code**，并至少登录一个 Agent。
 2. **登记项目。** 在 T3 Code 中把知识库目录（或独立的代码目录）登记为项目。若目录与 Vault 重叠，请保持高风险开关关闭，让插件锁定为 **需要审批（approval-required）**。
 3. **安装插件**（任选上面的安装方式）。
-4. **打开侧栏**：点击左侧 Ribbon 消息图标，或执行命令「打开 T3-Codian 聊天面板」。
+4. **打开侧栏**：点击左侧 Ribbon 消息图标，或执行命令「打开聊天面板」。
 5. **开始提问。** 使用底部按钮附带当前笔记或选区，输入 `@` 挂载其他笔记，回车发送。
 6. **审批、复制或插入。** 工具调用在侧栏内联显示；完成的回复可复制为 Markdown，或插入到当前光标处。
 
@@ -119,7 +119,7 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 - 非活动标签显示标题缩写（悬停可看全名），并可直接关闭。
 - 会话按「时间 / Inbox」分组，支持关键词过滤。
 - 服务端还有更早的已结算会话时，显示「加载更早会话（还有 N 条）」。
-- `Alt+K`（可在 **设置 → 热键** 中改绑）打开会话历史搜索。
+- 在命令面板执行「搜索会话历史」；插件不预设默认快捷键，如需快捷键可在 **设置 → 热键** 中自行绑定。
 
 ### 笔记上下文
 
@@ -146,7 +146,7 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 
 ### 历史与草稿
 
-- 命令面板「搜索并插入 T3-Codian 历史回复到当前笔记」：搜索当前项目的助手回复、预览安全渲染后的 Markdown，并插入到捕获的光标位置。
+- 命令面板「搜索并插入历史回复到当前笔记」：搜索当前项目的助手回复、预览安全渲染后的 Markdown，并插入到捕获的光标位置。
 - 未发送草稿与 `@` 引用按会话暂存；输入区上方提示来源会话、字数与引用数，并支持一键「返回」。
 - 重载 Obsidian 后恢复标签、活动标签、草稿与笔记引用，且不会自动发送。
 - 若恢复的会话已不存在，草稿会保留并提示；发送时创建新会话。
@@ -175,7 +175,9 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 - **凭据不落盘。** 会话票据短期有效且仅存内存；配对码不会写入 `data.json`、Vault 或日志；快照只保存标签、草稿与笔记路径，不保存笔记正文。
 - **知识库重叠保护（高风险开关默认关闭）。** 当 T3 项目路径与 Vault 重叠时，非审批运行模式会被拒绝，需要审批的发送会被阻止；只有在设置中显式开启高风险开关后，才可选择自动接受编辑 / 自动 / 完全访问。除非你信任该项目直接修改笔记，否则请保持关闭。
 - **渲染净化。** 助手 Markdown 会预净化并做 DOM 加固，阻止可执行代码块与不安全嵌入；超长回复降级为纯文本。
-- **无遥测。** 插件不含分析、崩溃上报或除本机 T3 Code 连接之外的网络请求。
+- **网络访问。** 插件只连接本机回环地址（`127.0.0.1`、`localhost` 或 `[::1]`），自定义服务地址也受此限制。它通过 HTTP（`/.well-known/t3/environment`、`/api/auth/session`、`/oauth/token`、`/api/auth/websocket-ticket/rpc`（失败时回退 `/api/auth/websocket-ticket`）、`/api/orchestration/shell` 与 `/api/orchestration/threads/.../bounded`）访问本机 T3 Code 服务，通过 WebSocket（`/ws`）接收流式输出，并在服务不可用时降级调用本机 `t3` CLI。你的消息与附带内容发送给本机 T3 Code，再由其转发给你在 T3 Code 中配置的 AI Provider（Codex、Claude Agent、Antigravity 或其他 ACP Agent）。插件不会连接其他服务器；界面中的「在 T3 Code 中调整权限」链接仅在你点击时于浏览器打开 `https://app.t3.codes`。
+- **知识库以外的文件。** 为发现并驱动本机 T3 Code 运行时，插件会读取 `<T3CODE_HOME>/userdata/server-runtime.json`（或 `userdata/dev/server-runtime.json`）以及 T3 CLI 启动器（设置中的路径；Windows 上为 `%USERPROFILE%\.t3\bin\t3.cmd` 或 `t3.exe` 以及 T3 桌面端内置的 `resources\t3.exe`；其他平台依次查找 `~/.local/bin/t3`、`/usr/local/bin/t3`、`/opt/homebrew/bin/t3` 与 `PATH` 中的 `t3`）。插件以 `shell: false` 启动 T3 CLI（`t3 auth session issue` / `revoke` 及 CLI 降级模式下的会话命令），在 Windows 上还可能调用 `taskkill.exe` 终止超时或已取消的 CLI 进程；同时会解析当前知识库与所配置 T3 项目目录的真实路径以检测目录重叠。除此之外不会访问知识库以外的文件。
+- **无遥测。** 插件不含分析、崩溃上报、广告或自动更新机制，也没有除本机 T3 Code 连接之外的网络请求。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">

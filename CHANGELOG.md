@@ -1,6 +1,19 @@
 # Changelog
 
-All notable changes to **T3-Codian** (`t3-codian`) are documented in this file.
+All notable changes to **T3-Codian** (`t-three-codian`) are documented in this file.
+
+## [0.2.2] - Unreleased
+
+### Community plugin directory compliance
+- Changed the plugin ID from `t3-codian` to `t-three-codian`: the community directory accepts only lowercase letters and hyphens in an ID. Existing local installs keep their old plugin folder; the deploy script refuses to run while `.obsidian/plugins/t3-codian` exists and requires `-MigrateLegacy` to back it up outside the vault, carry `data.json` into the new folder, and remove the old one.
+- Raised `minAppVersion` from `1.5.0` to `1.7.2` (required by `Workspace.revealLeaf`), updated both READMEs, and added `versions.json` mapping `0.2.2` to `1.7.2`.
+- Removed the `T3-Codian` prefix from command names (`打开聊天面板`, `搜索并插入历史回复到当前笔记`, `搜索会话历史`) because Obsidian already prefixes commands with the plugin name.
+- Removed the default `Alt+K` hotkey from the session search command; users can still bind one in **Settings → Hotkeys**. The composer tooltip no longer advertises it.
+- Stopped detaching the chat view leaf in `onunload()` so Obsidian keeps the user's sidebar location across plugin reloads.
+- Switched timers to `window.setTimeout` / `window.setInterval` (and their `clear*` counterparts) and default fetchers to `window.fetch` for popout-window compatibility.
+- Replaced the composer textarea's inline `style.height` / `style.overflowY` writes with a measuring CSS class and `setCssProps()`.
+- Removed unnecessary type assertions and one unbound method reference flagged by the official Obsidian ESLint rules, and added `eslint-plugin-obsidianmd` with `npm run lint:obsidian` (also run in CI).
+- Added explicit **Network access** and **Files outside the vault** disclosures to both READMEs as required by the Obsidian developer policies.
 
 ## [0.2.1] - Unreleased
 

@@ -9,10 +9,10 @@ const MockSetting = Setting as unknown as typeof MockSettingType;
 const MockNotice = Notice as unknown as typeof MockNoticeType;
 
 const manifest: PluginManifest = {
-  id: 't3-codian',
+  id: 't-three-codian',
   name: 'T3-Codian',
   version: '0.1.0',
-  minAppVersion: '1.5.0',
+  minAppVersion: '1.7.2',
   description: 'Chat with local T3 Code agents and reference your notes.',
   author: 'T3-Codian Team',
   isDesktopOnly: true,

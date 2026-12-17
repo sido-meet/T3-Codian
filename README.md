@@ -12,7 +12,7 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 [![License](https://img.shields.io/github/license/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](https://github.com/sido-meet/T3-Codian/stargazers)
 [![CI](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml/badge.svg)](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml)
-[![Obsidian 1.5+](https://img.shields.io/badge/Obsidian-1.5%2B-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
+[![Obsidian 1.7.2+](https://img.shields.io/badge/Obsidian-1.7.2%2B-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
 [![Desktop only](https://img.shields.io/badge/platform-desktop%20only-475569?style=flat-square)](#requirements)
 
 [Quick start](#quick-start) · [Install](#installation) · [Usage](#usage) · [Configuration](#configuration) · [Privacy](#privacy--security) · [Troubleshooting](#troubleshooting) · [简体中文](README.zh-CN.md)
@@ -42,7 +42,7 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 - **Inline approvals and stop.** Approve or deny commands in the sidebar, and stop a run mid-stream. Tool calls and thinking blocks collapse into inspectable pills.
 - **Copy or insert replies.** Copy a full reply as Markdown or insert it at the editor cursor with `editor.replaceRange` (Ctrl/Cmd+Z restores it).
 - **History reply picker.** Search past assistant replies and insert one into the note without starting a new conversation or sending a message.
-- **Session history search.** `Alt+K` opens session search; older settled sessions load on demand.
+- **Session history search.** Search session history from the command palette (bind a hotkey in **Settings → Hotkeys** if you want one); older settled sessions load on demand.
 - **Draft protection.** Unsent drafts and `@` attachments are stashed per session when you switch threads, with a one-click return.
 - **Reload recovery.** Tabs, active tab, drafts, and `@` note paths are restored per vault and T3 project. Note bodies, pairing codes, and credentials are never saved.
 - **Vault-aware safety.** Overlapping projects stay approval-required by default. A separate high-risk toggle unlocks other runtime modes, with an inline warning about direct note edits.
@@ -56,7 +56,7 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 
 ## Requirements
 
-- **Obsidian 1.5 or later**, desktop only (Windows, macOS, Linux). Mobile is not supported.
+- **Obsidian 1.7.2 or later**, desktop only (Windows, macOS, Linux). Mobile is not supported.
 - **T3 Code**, running locally and exposing Orchestration Protocol v2. This plugin is a client; it does not start or bundle a T3 server.
 - **An agent signed in to T3 Code**, such as Codex, Claude Agent, or Antigravity.
 - **Node.js 22** only if you build from source.
@@ -77,7 +77,7 @@ BRAT installs the latest GitHub release assets (`main.js`, `manifest.json`, `sty
 ### Option B — Manual install
 
 1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/sido-meet/T3-Codian/releases).
-2. Create `<your-vault>/.obsidian/plugins/t3-codian/`.
+2. Create `<your-vault>/.obsidian/plugins/t-three-codian/`.
 3. Copy the three files into that folder.
 4. Reload Obsidian and enable **T3-Codian** in **Settings → Community plugins**.
 
@@ -92,9 +92,9 @@ npm ci
 npm run build
 ```
 
-Copy the generated `main.js`, together with `manifest.json` and `styles.css`, into `.obsidian/plugins/t3-codian/`.
+Copy the generated `main.js`, together with `manifest.json` and `styles.css`, into `.obsidian/plugins/t-three-codian/`.
 
-On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1) (`-DryRun` supported, backs up `data.json`, verifies SHA-256) and [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) to roll back.
+On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1) (`-DryRun` supported, backs up `data.json`, verifies SHA-256) and [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) to roll back. If an earlier local install still lives in `.obsidian/plugins/t3-codian` (the former plugin ID), the script refuses to deploy until you pass `-MigrateLegacy`, which backs up the old folder outside the vault, copies its `data.json` into the new folder, and removes the old one.
 
 ### Community Plugins
 
@@ -105,7 +105,7 @@ Not available yet. Star or watch the repository to follow the submission.
 1. **Start T3 Code** on the same computer and sign in to at least one agent.
 2. **Register a project.** Add your vault — or a separate code directory — as a project in T3 Code. If the directory overlaps your vault, leave the high-risk permission toggle off so the plugin keeps approval-required.
 3. **Install the plugin** using one of the options above.
-4. **Open the sidebar** from the ribbon icon, or run the command **打开 T3-Codian 聊天面板** (*Open T3-Codian chat panel*).
+4. **Open the sidebar** from the ribbon icon, or run the command **打开聊天面板** (*Open chat panel*).
 5. **Ask something.** Toggle the note button to attach the current note or selection, type `@` to mount another note, then press Enter.
 6. **Approve, copy, or insert.** Tool calls appear inline; finished replies can be copied as Markdown or inserted at the cursor.
 
@@ -119,7 +119,7 @@ The sidebar is responsive. At 600 px or wider it opens a persistent session list
 - Inactive tabs show a shortened title with a tooltip and can be closed directly.
 - Sessions are grouped by time (or Inbox) and can be filtered by keyword.
 - When the server reports older settled sessions, **Load older sessions (N left)** fetches the next page.
-- `Alt+K` (rebindable in **Settings → Hotkeys**) opens the **搜索 T3-Codian 会话历史** (*Search T3-Codian session history*) command.
+- Run the **搜索会话历史** (*Search session history*) command from the command palette. T3-Codian ships no default hotkey; assign one in **Settings → Hotkeys** if you want it.
 
 ### Context from your notes
 
@@ -146,7 +146,7 @@ The sidebar is responsive. At 600 px or wider it opens a persistent session list
 
 ### History and drafts
 
-- The **搜索并插入 T3-Codian 历史回复到当前笔记** (*Search and insert a T3-Codian history reply*) command searches assistant replies in the current project, previews sanitized Markdown, and inserts at the captured cursor.
+- The **搜索并插入历史回复到当前笔记** (*Search and insert a history reply*) command searches assistant replies in the current project, previews sanitized Markdown, and inserts at the captured cursor.
 - Unsent drafts and `@` references are stashed per session. A banner above the composer shows the source session, character count, and attachment count, with a **Return** action.
 - After reloading Obsidian, tabs, the active tab, drafts, and note references are restored and never sent automatically.
 - If a restored session no longer exists, the draft is kept and the sidebar says so; sending creates a new session.
@@ -175,7 +175,9 @@ Open **Settings → Community plugins → T3-Codian**. The plugin UI is currentl
 - **No persisted credentials.** Session tickets are short-lived and memory-only. Pairing codes are not written to `data.json`, the vault, or logs. Snapshot storage keeps tabs, drafts, and note paths — not note bodies.
 - **Vault overlap guard, off by default.** If the T3 project path overlaps the vault, non-approval runtime modes are rejected and sends that require approval are blocked. An explicit high-risk setting unlocks the other modes; leave it off unless you trust the project with direct note edits.
 - **Sanitized rendering.** Assistant Markdown is pre-sanitized and DOM-hardened; executable fences and unsafe embeds are blocked. Very large replies fall back to plain text.
-- **No telemetry.** The plugin contains no analytics, crash reporting, or background network calls beyond the local T3 Code connection.
+- **Network access.** The plugin only contacts loopback addresses on this computer (`127.0.0.1`, `localhost`, or `[::1]`), enforced for custom server URLs. It checks the local T3 Code server over HTTP (`/.well-known/t3/environment`, `/api/auth/session`, `/oauth/token`, `/api/auth/websocket-ticket/rpc` (with `/api/auth/websocket-ticket` fallback), `/api/orchestration/shell` and `/api/orchestration/threads/.../bounded`), streams over WebSocket (`/ws`), and falls back to the local `t3` CLI. Your messages and attachments are sent to the local T3 Code server, which forwards them to the AI provider you configured there (Codex, Claude Agent, Antigravity, or another ACP agent). The plugin does not contact any other server. The **在 T3 Code 中调整权限** link opens `https://app.t3.codes` in your browser only when you click it.
+- **Files outside the vault.** To find and drive the local T3 Code runtime, the plugin reads `<T3CODE_HOME>/userdata/server-runtime.json` (or `userdata/dev/server-runtime.json`) and the T3 CLI launcher (the configured path; on Windows `%USERPROFILE%\.t3\bin\t3.cmd` or `t3.exe` and the bundled T3 desktop `resources\t3.exe`; elsewhere `~/.local/bin/t3`, `/usr/local/bin/t3`, `/opt/homebrew/bin/t3`, or `t3` from `PATH`). It launches the T3 CLI (`t3 auth session issue` / `revoke`, and CLI-fallback thread commands) with `shell: false`, and on Windows may run `taskkill.exe` to stop a timed-out or cancelled CLI process. It also resolves the real path of the vault and of the configured T3 project directory to detect overlap. No other files outside the vault are accessed.
+- **No telemetry.** The plugin contains no analytics, crash reporting, ads, or self-update mechanism, and no background network calls beyond the local T3 Code connection.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">

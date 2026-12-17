@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$TargetPluginDir = Join-Path $VaultPath '.obsidian\plugins\t3-codian'
+$TargetPluginDir = Join-Path $VaultPath '.obsidian\plugins\t-three-codian'
 
 if (-not (Test-Path -LiteralPath $VaultPath -PathType Container)) {
   throw "Vault directory does not exist: $VaultPath"

@@ -453,6 +453,9 @@
   color: var(--text-normal);
   font-size: var(--font-ui-small);
 }
+.obsidian-t3-code .t3c-textarea.is-measuring {
+  height: 0 !important;
+}
 .obsidian-t3-code .t3c-send-btn {
   flex-shrink: 0;
   border-radius: 50%;

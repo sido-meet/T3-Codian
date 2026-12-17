@@ -47,7 +47,7 @@ export function collectHistoryReplies(
     const messages = messagesByThread.get(thread.threadId) ?? [];
     for (let i = messages.length - 1; i >= 0; i--) {
       if (items.length >= MAX_HISTORY_REPLIES) return items;
-      const message = messages[i]!;
+      const message = messages[i];
       if (message.role !== 'assistant') continue;
       const text = message.text.trim();
       if (!text) continue;
