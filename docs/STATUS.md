@@ -272,3 +272,20 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 结论：`0` Critical、`3` High、`7` Medium、`4` Low。
   - 已修复全量 High/Medium 与关键 Low：`H1`（恢复快照只有 `resumable:true` 或全量两种语义——HTTP 全量/权威 WS 快照改为替换，仅带 `resolvedRepositoryIdentityRoots` 的富化快照合并；新增非可恢复重连替换与缺失项目回退全量测试）、`H2`（WS `subscribeShell` 按服务端能力携带 `omitOlderSettled`/`omitIdleSubagents`，替换快照无 `olderSettled` 时清空旧游标）、`H3`（CLI 降级/切换时清空 `olderSettled`，manager 在不支持时抛错，视图按 `supportsOlderSettled` 显示入口）、`M4`（游标补充 `threadId` 平局键 + 每页 `limit:0` 刷新精确计数）、`M5`（空项目列表在有更早会话/错误时仍显示入口）、`M6`（异步快照解析加入 `connectEpoch` 守卫，避免断连后旧回调写入状态）、`M7`（`loadOlderThreads` 在 `finally` 中复位 loading）、`M8`（`input`/`output` 结构化序列化与 `outputOmitted` 文案，测试改用真实 wire 形状）、`M9`（`@` 弹层在 keyup/click 重算光标、空匹配 Enter 仅关闭、`Tab` 行为与 textarea/option ARIA 属性）、`M10`（pill 切换后恢复键盘焦点；切换会话/标签清空展开态）、Low（标签缩写按 Unicode 码点截断、草稿提示回退标题、回复搜索 `aria-label` 完整描述）。
 
+---
+
+## 2026-12-17 — 知识库权限锁定可配置（默认仍为「需要审批」）
+
+- **背景**：用户反馈在知识库重叠目录下被强制锁定为「需要审批」且无法选择，要求拥有选择权，同时保留安全默认值。
+- **实现**：
+  - [src/settings.ts](../src/settings.ts) / [src/settings-tab.ts](../src/settings-tab.ts)：新增 `allowVaultNonApproval`（默认 `false`）及设置页高风险开关「允许在知识库目录使用非『需要审批』权限」，保存设置后即时刷新视图。
+  - [src/t3/backend-manager.ts](../src/t3/backend-manager.ts)：仅在显式开启后跳过 `VaultSafetyGuard` 的重叠目录发送/切权拦截；默认行为不变。
+  - [src/ui/ObsidianT3CodeView.ts](../src/ui/ObsidianT3CodeView.ts)：新会话支持在权限弹层预选模式（`pendingRuntimeMode`，创建线程时传给 `thread.create`）；关闭开关时立即清除待选模式并重新锁定为需要审批；开启时显示高风险提示，其它模式行可交互。
+- **验证结果**：
+  - `npm run typecheck` / `npm run lint`：退出码 `0`
+  - `npm run test:coverage`：`27` 个测试文件 / `185` 条测试全过（总覆盖率 `92.67%` Stmts / `83.37%` Branch / `94.62%` Funcs）
+  - `npm run build` + `verify-bundle.mjs`：`main.js` `199,931` 字节（`< 204,800` 字节上限）
+  - 隔离 overlap test-vault + agent-browser 实测：默认态权限 Chip 为「需要审批」；开启设置后非审批行可交互并显示「已解锁知识库目录权限…（高风险）」、选择「自动」后 Chip/aria 为「运行权限：自动」且标注「新会话使用」；关闭设置后立即恢复「知识库锁定」并清空待选模式。
+- **本地部署（2026-12-17 20:24）**：已重新部署至 `E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`（`main.js` `199,931` B / `SHA256=DF90F7F4…`、`styles.css` `37,245` B、`manifest.json` `296` B），备份 `C:\Users\Administrator\AppData\Local\T3-Codian\backups\t3-codian-20261217-202426-763`，`data.json` 原样保留。
+- **远端**：本次变更已追加至 PR [#44](https://github.com/sido-meet/T3-Codian/pull/44)；`#34`–`#43` 保持已关闭。
+

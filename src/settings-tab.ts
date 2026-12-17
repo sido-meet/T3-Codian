@@ -17,6 +17,7 @@ export class SettingsTab extends PluginSettingTab {
       modelPresets,
       serverUrl,
       backendPreference,
+      allowVaultNonApproval,
     } = this.plugin.settings;
     let pairingCode = '';
 
@@ -46,6 +47,10 @@ export class SettingsTab extends PluginSettingTab {
       .setDesc('RPC 模式下留空将按目录自动匹配；CLI 降级模式需填写项目 ID。')
       .addText(text => text.setValue(projectId).onChange(value => { projectId = value; }));
     new Setting(this.containerEl)
+      .setName('允许在知识库目录使用非「需要审批」权限（高风险）')
+      .setDesc('默认关闭：当 T3 项目目录与当前知识库重叠时，仅允许「需要审批」。开启后可自行选择自动接受编辑 / 自动 / 完全访问，Agent 可能未经逐项确认直接修改笔记。建议仅为独立代码目录或你信任的仓库开启。')
+      .addToggle(toggle => toggle.setValue(allowVaultNonApproval).onChange(value => { allowVaultNonApproval = value; }));
+    new Setting(this.containerEl)
       .setName('默认 Provider 实例 ID')
       .addText(text => text.setValue(provider).onChange(value => { provider = value; }));
     new Setting(this.containerEl)
@@ -66,6 +71,7 @@ export class SettingsTab extends PluginSettingTab {
           modelPresets,
           serverUrl: serverUrl.trim(),
           backendPreference,
+          allowVaultNonApproval,
         });
         new Notice('T3-Codian 设置已保存。');
       } catch (error) {

@@ -22,6 +22,7 @@ describe('MVP input boundaries', () => {
         includeNote: false,
         serverUrl: '',
         backendPreference: 'auto',
+        allowVaultNonApproval: false,
       });
   });
   it('includes the selection ahead of the full note', () => {
@@ -69,5 +70,6 @@ it('preserves all legacy V1/pre-RPC data.json fields losslessly when migrating s
     includeNote: true,
     serverUrl: '',
     backendPreference: 'auto',
+    allowVaultNonApproval: false,
   });
 });
