@@ -1,115 +1,223 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" width="72" height="72" alt="T3-Codian logo">
+
 # T3-Codian
 
-在 Obsidian 桌面端原生右侧栏中连接本机 **T3 Code**（RPC 实时流式优先，CLI 自动降级），支持多 Agent / 模型选择、当前笔记与选区上下文注入、`@` 双链笔记挂载、内联审批以及一键复制 / 光标安全回写。
+**Bring your local coding agents into Obsidian.**
 
-> 仅支持 Obsidian 桌面端（Windows / macOS / Linux），不支持移动端。所有笔记读取均走只读 API，绝不在后台自动改写 Vault 文件。
+A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) — stream replies, attach notes, approve tool calls, and write results back without leaving your vault.
 
----
+[![Latest release](https://img.shields.io/github/v/release/sido-meet/T3-Codian?style=flat-square&label=release&color=7C3AED)](https://github.com/sido-meet/T3-Codian/releases)
+[![License](https://img.shields.io/github/license/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](https://github.com/sido-meet/T3-Codian/stargazers)
+[![CI](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml/badge.svg)](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml)
+[![Obsidian 1.5+](https://img.shields.io/badge/Obsidian-1.5%2B-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
+[![Desktop only](https://img.shields.io/badge/platform-desktop%20only-475569?style=flat-square)](#requirements)
 
-## 1. 前置准备：启动本地 T3 Code 与 Agent
+[Quick start](#quick-start) · [Install](#installation) · [Usage](#usage) · [Configuration](#configuration) · [Privacy](#privacy--security) · [Troubleshooting](#troubleshooting) · [简体中文](README.zh-CN.md)
 
-1. 在本机启动 **T3 Code**（确保版本支持 Orchestrator 协议 v2）。
-2. 在 T3 Code 中完成目标 Agent 授权（如由 ChatGPT 账号授权的 **Codex**，或 **Claude Agent**、**Antigravity** 等）。
-3. 在 T3 Code 中将需要对话的目录登记为项目：
-   - 若直接关联 Obsidian Vault（或任意与 Vault 重叠的目录），插件默认锁定为「需要审批（`approval-required`）」，并阻止非审批模式发送消息与提权切换。只有在设置中显式开启「允许在知识库目录使用非『需要审批』权限（高风险）」后，才可选择自动接受编辑 / 自动 / 完全访问；默认保持安全锁定。
-   - 若使用与 Vault 分离的代码仓库或沙箱目录，可在「T3 项目目录」填入该仓库的绝对路径。
+</div>
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.svg">
+  <img src="docs/images/hero-light.svg" alt="T3-Codian: note context flows from an Obsidian vault through the T3-Codian sidebar to a local T3 Code server and the agents it drives" width="100%">
+</picture>
 
-## 2. 安装与部署（建议先在测试库验证）
+> Illustration, not a screenshot.
 
-### 方式 A：使用构建/发布包解压安装
+## Why T3-Codian
 
-1. 准备发布产物中的 3 个文件：`main.js`、`manifest.json`、`styles.css`。
-2. 在**专用 Obsidian 测试库**（不要直接覆盖未备份的正式库）中创建目录：
-   ```text
-   <测试库根目录>/.obsidian/plugins/t3-codian/
-   ```
-3. 将 `main.js`、`manifest.json`、`styles.css` 复制到该目录。
-4. 打开 Obsidian 设置 -> **第三方插件** -> 启用 **T3-Codian**。
+- **Your agents, your machine.** T3-Codian does not resell tokens or run a cloud proxy. It drives the T3 Code instance and agents already signed in on your computer — Codex, Claude Agent, Antigravity, or any ACP agent T3 Code supports.
+- **Notes are context, not copy-paste.** Send the current note or selection, or `@`-mention other notes. Everything stays in the vault and is read through Obsidian's API.
+- **Approvals where you work.** Tool calls and runtime permission changes appear inline in the sidebar, with the same approval model as T3 Code.
+- **Nothing written behind your back.** The plugin reads notes; it only writes to a note when you explicitly insert a reply at the cursor, and that write is undoable.
+- **Built for long conversations.** Multi-tab sessions, searchable history, older-session pagination, per-session draft stash, and reload recovery.
 
-### 方式 B：从源码构建
+## Features
 
-需要 Node.js 22：
+- **RPC-first streaming.** Connects to the local T3 Code server over WebSocket RPC and falls back to the `t3` CLI automatically when the server or protocol is unavailable.
+- **Agent, model, and reasoning pickers.** Switch agent, model, and reasoning effort per thread. The context-window gauge and quota indicators make limits visible.
+- **Context injection.** Attach the current note or a selection with one toggle; type `@` to mount other notes. Context is capped at 8,000 characters per send.
+- **Inline approvals and stop.** Approve or deny commands in the sidebar, and stop a run mid-stream. Tool calls and thinking blocks collapse into inspectable pills.
+- **Copy or insert replies.** Copy a full reply as Markdown or insert it at the editor cursor with `editor.replaceRange` (Ctrl/Cmd+Z restores it).
+- **History reply picker.** Search past assistant replies and insert one into the note without starting a new conversation or sending a message.
+- **Session history search.** `Alt+K` opens session search; older settled sessions load on demand.
+- **Draft protection.** Unsent drafts and `@` attachments are stashed per session when you switch threads, with a one-click return.
+- **Reload recovery.** Tabs, active tab, drafts, and `@` note paths are restored per vault and T3 project. Note bodies, pairing codes, and credentials are never saved.
+- **Vault-aware safety.** Overlapping projects stay approval-required by default. A separate high-risk toggle unlocks other runtime modes, with an inline warning about direct note edits.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-illustration-dark.svg">
+  <img src="docs/images/sidebar-illustration-light.svg" alt="Illustrative sidebar layout with a session list, streamed reply, tool call, inline approval card, and a composer with an attached note" width="100%">
+</picture>
+
+> Illustrative layout, not a screenshot.
+
+## Requirements
+
+- **Obsidian 1.5 or later**, desktop only (Windows, macOS, Linux). Mobile is not supported.
+- **T3 Code**, running locally and exposing Orchestration Protocol v2. This plugin is a client; it does not start or bundle a T3 server.
+- **An agent signed in to T3 Code**, such as Codex, Claude Agent, or Antigravity.
+- **Node.js 22** only if you build from source.
+
+## Installation
+
+T3-Codian is not yet listed in Obsidian's Community Plugins directory. Until then, use BRAT or a manual install.
+
+### Option A — BRAT (recommended)
+
+1. Install and enable the **BRAT** community plugin.
+2. Run **BRAT: Add a beta plugin for testing** from the command palette.
+3. Enter `sido-meet/T3-Codian` and confirm.
+4. Enable **T3-Codian** in **Settings → Community plugins**.
+
+BRAT installs the latest GitHub release assets (`main.js`, `manifest.json`, `styles.css`).
+
+### Option B — Manual install
+
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/sido-meet/T3-Codian/releases).
+2. Create `<your-vault>/.obsidian/plugins/t3-codian/`.
+3. Copy the three files into that folder.
+4. Reload Obsidian and enable **T3-Codian** in **Settings → Community plugins**.
+
+> Test in a dedicated sandbox vault first, and back up `.obsidian` before replacing files.
+
+### Option C — From source
 
 ```bash
+git clone https://github.com/sido-meet/T3-Codian.git
+cd T3-Codian
 npm ci
 npm run build
 ```
 
-构建完成后，根目录会生成 `main.js`（随 `manifest.json`、`styles.css` 一并复制到 `.obsidian/plugins/t3-codian/`）。Windows 环境也可使用 `scripts/deploy-obsidian.ps1`（支持 `-DryRun` 预演、自动备份 `data.json` 与 SHA-256 校验）及 `scripts/rollback-obsidian.ps1` 一键回滚。
+Copy the generated `main.js`, together with `manifest.json` and `styles.css`, into `.obsidian/plugins/t3-codian/`.
 
----
+On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1) (`-DryRun` supported, backs up `data.json`, verifies SHA-256) and [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) to roll back.
 
-## 3. 插件配置与本地端口设置
+### Community Plugins
 
-在 Obsidian 中打开 **设置 -> 第三方插件 -> T3-Codian**：
+Not available yet. Star or watch the repository to follow the submission.
 
-| 设置项 | 说明 |
+## Quick start
+
+1. **Start T3 Code** on the same computer and sign in to at least one agent.
+2. **Register a project.** Add your vault — or a separate code directory — as a project in T3 Code. If the directory overlaps your vault, leave the high-risk permission toggle off so the plugin keeps approval-required.
+3. **Install the plugin** using one of the options above.
+4. **Open the sidebar** from the ribbon icon, or run the command **打开 T3-Codian 聊天面板** (*Open T3-Codian chat panel*).
+5. **Ask something.** Toggle the note button to attach the current note or selection, type `@` to mount another note, then press Enter.
+6. **Approve, copy, or insert.** Tool calls appear inline; finished replies can be copied as Markdown or inserted at the cursor.
+
+## Usage
+
+### Layout and sessions
+
+The sidebar is responsive. At 600 px or wider it opens a persistent session list beside the chat; narrower panels collapse to a single column.
+
+- The header can open a new tab, start a new session in the current tab, and show a history popover.
+- Inactive tabs show a shortened title with a tooltip and can be closed directly.
+- Sessions are grouped by time (or Inbox) and can be filtered by keyword.
+- When the server reports older settled sessions, **Load older sessions (N left)** fetches the next page.
+- `Alt+K` (rebindable in **Settings → Hotkeys**) opens the **搜索 T3-Codian 会话历史** (*Search T3-Codian session history*) command.
+
+### Context from your notes
+
+- The composer footer has a toggle for **Include current note**. With a selection, the selection is sent; otherwise the note body is sent (up to 8,000 characters).
+- Type `@` to open an inline note picker. Keep typing to filter, use `↑`/`↓` to move, `Enter`/`Tab` to attach, and `Esc` to close.
+- Attached notes appear as removable chips. The current note is listed first and labelled.
+- Attaching the current note while a selection is active keeps the full note body, so the agent sees more than the selection.
+
+### Agents, models, and permissions
+
+- The toolbar provides **Agent**, **Model**, and **Reasoning** pickers. In narrow panels they reflow into compact rows.
+- The context-window gauge and account quota indicator report what the server actually exposes.
+- The permission chip opens a popover that explains the current effective runtime mode; new sessions inherit the T3 Code project default.
+- When the project overlaps the vault, non-approval modes are blocked unless the T3 Code project itself is reconfigured.
+
+### Streaming, approvals, and replies
+
+- Replies stream token by token over RPC, with a streaming cursor at the end of the line.
+- **Stop** cancels the active run.
+- Approval requests render as inline cards; approve or deny without switching to T3 Code.
+- Consecutive assistant paragraphs are grouped into one reply. Copy or insert actions appear only on the last block of the reply.
+- Tool calls and thinking output are collapsible pills with command, text, or output summaries.
+- **Insert at cursor** writes through the editor API, so the change is undoable and shows a confirmation notice.
+
+### History and drafts
+
+- The **搜索并插入 T3-Codian 历史回复到当前笔记** (*Search and insert a T3-Codian history reply*) command searches assistant replies in the current project, previews sanitized Markdown, and inserts at the captured cursor.
+- Unsent drafts and `@` references are stashed per session. A banner above the composer shows the source session, character count, and attachment count, with a **Return** action.
+- After reloading Obsidian, tabs, the active tab, drafts, and note references are restored and never sent automatically.
+- If a restored session no longer exists, the draft is kept and the sidebar says so; sending creates a new session.
+
+## Configuration
+
+Open **Settings → Community plugins → T3-Codian**. The plugin UI is currently in Chinese; the table below maps each label to its behavior. Click **保存设置** (*Save settings*) after changes.
+
+| Setting (UI label) | What it does |
 | --- | --- |
-| **后端连接模式** | 默认 **RPC 优先 + CLI 降级（推荐）**（`auto`）：优先通过本机 HTTP + WebSocket RPC 直连 T3 Code；服务未开启或协议不兼容时自动降级为 CLI。也可切换为 **仅使用 CLI 模式**（`cli`）。 |
-| **T3 服务地址（可选）** | 留空时自动从 `<T3CODE_HOME>/userdata/server-runtime.json` 发现本地运行中实例。若需指定自定义端口（例如 `http://127.0.0.1:3425` 或 `http://127.0.0.1:3773`），可在此填入；**安全限制：仅允许 `127.0.0.1`、`localhost` 或 `[::1]` 本机回环地址**，禁止内嵌用户名/密码或公网地址。 |
-| **T3 CLI 路径** | Windows 默认自动探测 `%USERPROFILE%\.t3\bin\t3.cmd`（严格校验官方 14 行启动器并以 `shell: false` 执行）；其他平台使用 `PATH` 中的 `t3`。 |
-| **T3 项目目录** | 留空时默认使用当前 Obsidian Vault 根目录；若需绑定 Vault 外的独立工程，填写该工程绝对路径。 |
-| **T3 项目 ID** | RPC 模式下留空将按工作目录自动匹配；在 CLI 降级或仅 CLI 模式下建议填写 T3 Code 中登记的项目 ID，避免解析到上层项目。 |
-| **默认 Provider / 模型** | 新建会话与 CLI 模式默认使用的 Provider 实例 ID（如 `codex`）与模型名称。 |
-| **CLI 降级模型预设** | 仅在 CLI 降级模式下使用，每行一组：`Provider 实例 ID | 模型 | 可选参数`（例如 `codex | gpt-6-astra | reasoningEffort=high`）。 |
-| **允许在知识库目录使用非「需要审批」权限（高风险）** | 默认关闭。关闭时，T3 项目目录与当前知识库重叠会强制仅允许「需要审批」；开启后可在权限弹层自选自动接受编辑 / 自动 / 完全访问（包括新会话创建前的权限预选），Agent 可能未经逐项确认直接修改笔记。仅建议为独立代码目录或你完全信任的仓库开启。 |
-| **手动一次性配对码（仅内存有效）** | 当无法通过 CLI 自动签发短期会话时，可粘贴配对码兑换内存访问凭据；**绝不写入 `data.json` 或 Vault**。仅在「RPC 优先 + CLI 降级」模式下可切换至 RPC 实时模式。 |
+| **后端连接模式** | Defaults to **RPC first + CLI fallback**. Use **CLI only** if you do not want WebSocket RPC. |
+| **T3 服务地址（可选）** | Leave empty to auto-discover the local runtime from `<T3CODE_HOME>/userdata/server-runtime.json`. A custom URL must be loopback (`127.0.0.1`, `localhost`, or `[::1]`). |
+| **T3 CLI 路径** | Windows defaults to `%USERPROFILE%\.t3\bin\t3.cmd`; other platforms use `t3` from `PATH`. |
+| **T3 项目目录** | Empty means the vault root. Set an absolute path to bind a separate project outside the vault. |
+| **T3 项目 ID** | Optional in RPC mode (resolved by directory). Recommended in CLI mode to avoid matching a parent project. |
+| **允许在知识库目录使用非「需要审批」权限（高风险）** | Off by default. While the T3 project overlaps the vault, only approval-required is allowed. Enabling this unlocks auto-accept-edits, auto, and full-access modes, including for new sessions; the agent may edit notes without per-action confirmation. Only enable it for isolated code directories or repositories you trust. |
+| **默认 Provider 实例 ID** | Provider instance used for new sessions, for example `codex`. |
+| **默认模型** | Model used for new sessions, for example `gpt-6-astra`. |
+| **CLI 降级模型预设** | CLI-only presets, one per line: `provider \| model \| option=value` (for example `codex \| gpt-6-astra \| reasoningEffort=high`). |
+| **手动一次性配对码（仅内存有效）** | Redeems a one-time pairing code for an in-memory session when automatic CLI issuance is unavailable. Never written to `data.json` or the vault. Only available in RPC-first mode. |
 
-> 修改任意设置后，请点击 **保存设置** 使新配置生效。
+## Privacy & security
 
----
+- **Read-only note access.** Notes are resolved through Obsidian's API and the vault file list. The plugin never edits a note on its own.
+- **Explicit sends only.** A request contains your message plus the note or selection you attached (capped at 8,000 characters). It goes to the local T3 Code server, which forwards it to the provider you configured there.
+- **No persisted credentials.** Session tickets are short-lived and memory-only. Pairing codes are not written to `data.json`, the vault, or logs. Snapshot storage keeps tabs, drafts, and note paths — not note bodies.
+- **Vault overlap guard, off by default.** If the T3 project path overlaps the vault, non-approval runtime modes are rejected and sends that require approval are blocked. An explicit high-risk setting unlocks the other modes; leave it off unless you trust the project with direct note edits.
+- **Sanitized rendering.** Assistant Markdown is pre-sanitized and DOM-hardened; executable fences and unsafe embeds are blocked. Very large replies fall back to plain text.
+- **No telemetry.** The plugin contains no analytics, crash reporting, or background network calls beyond the local T3 Code connection.
 
-## 4. 快速上手与核心功能
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img src="docs/images/architecture-light.svg" alt="Architecture: Obsidian vault context flows through the T3-Codian bridge to a local T3 Code server and agents; replies stream back into the sidebar or editor" width="100%">
+</picture>
 
-1. **打开侧栏**：点击左侧 Ribbon 消息图标，或通过命令面板执行 **打开 T3-Codian 聊天面板**。
-2. **布局与多标签**：
-   - 面板宽度 `>= 600px` 时自动展开右侧持久化会话列表，支持按住分割线或键盘方向键调整宽度，支持「时间 / Inbox」分组及关键词过滤；
-   - 会话行展示标题、运行状态指示点与 `Agent · 模型 · 相对时间` 元信息；
-   - 顶部操作栏支持新开独立标签页、当前标签新建会话及弹出历史会话列表；非活动标签显示会话标题缩写（悬停可看全名）并可直接关闭；通过命令「搜索 T3-Codian 会话历史」可打开历史搜索（默认快捷键 `Alt+K`，可在 Obsidian「设置 → 热键」中改绑，避免与 Obsidian 默认的 `Mod+K` 插入链接冲突）；
-   - 会话历史按时间分组展示最近与更早会话；当服务端尚有未加载的更早结算会话（`shellOlderSettled` 能力）时显示「加载更早会话（还有 N 条）」入口，失败可重试；
-   - 切换会话时当前未发送草稿与 `@` 引用附件会按会话暂存，输入区上方提示条显示来源会话标题（如「新会话」）与草稿字数/引用数，可一键「返回」原会话继续编辑；离线、连接中或正在读取时「新建会话」按钮会禁用并说明原因。
-3. **上下文注入与 `@` 挂载**：
-   - 底部注脚可一键开启/关闭 **附带当前笔记**：存在选区时优先发送选区，无选区时发送当前笔记正文（上限 8,000 字符）；该按钮通过 `aria-pressed` 与无障碍名称向辅助技术暴露当前开关状态；
-   - 输入框键入 `@` 会在输入区上方弹出内联笔记选择器：继续输入关键字过滤，`↑/↓` 选择、`Enter`/`Tab` 挂载、`Esc` 关闭；已挂载的笔记不会重复出现，当前笔记会排在首位并标注「当前笔记」。选择后 `@query` 文本会被清除并生成可点击删除的引用标签。当当前笔记仅选中部分文本而你又显式 `@` 挂载同一笔记时，插件会保留完整附件正文以便补充上下文（总附加上限 8,000 字符）。
-4. **空态提示与输入体验**：
-   - 新会话空态提供结合当前笔记上下文的快捷提示芯片，点击仅填入输入框、不会自动发送；
-   - 输入框随内容自动增高（44–180px 上限后内部滚动）；`Enter` 发送、`Shift+Enter` 换行、`@` 引用笔记；placeholder 在窄栏显示短版「输入消息（Enter 发送）」，单栏/宽栏显示完整快捷键提示。
-5. **模型、用量与权限**：
-   - 工具栏依次提供 **Agent · 模型 · 思考度** 选择器（宽栏为三列；窄栏自动改为「Agent 横排 → 模型列表 → 思考度横排」两段式，筛选框占满行，当前模型带 ✓ 与 `aria-pressed`，当前模型不在目录时会提示重新选择）、**上下文窗口用量与账号额度** 指示器以及 **运行权限** 说明/切换弹窗（窄栏图标态也带完整无障碍名称与悬停提示；新会话会说明项目默认权限由 T3 Code 控制，有活动会话时标注「当前生效」）。
-6. **流式生成、审批与采纳回流**：
-   - RPC 模式下支持逐字流式渲染（行尾显示流式光标）、中途点击 **停止运行**，并在需要审批时直接在侧栏显示内联审批卡片；
-   - 连续的助手段落视为一条回复，仅在末段提供「复制整条回复 Markdown」「插入整条回复到当前光标处」；工具调用/思考过程以可折叠条目展示，点击或键盘操作可展开查看命令、思考文本或输出摘要；
-   - 点击每条回答底部的 **复制 Markdown**，或在笔记编辑器定位光标后点击 **插入当前光标处**（通过 `editor.replaceRange` 写入，按 `Ctrl+Z` 即可撤回，操作成功会给出提示）；
-   - 命令面板执行 **搜索并插入 T3-Codian 历史回复到当前笔记**：在侧栏覆盖层面板中按关键词搜索当前项目已有的助手回复，使用 `↑/↓` 选择并实时预览安全渲染后的 Markdown，`Enter` 或点击「插入当前光标处」写入捕获的笔记光标位置；取消或目标笔记已切换时不会修改笔记，也不会创建会话或发送消息。
-7. **重载恢复**：
-   - 侧栏按「Vault + T3 项目」隔离保存已打开的标签、活动标签、未发送草稿与 `@` 笔记路径引用（**不保存笔记正文、配对码或任何凭据**）；重新加载 Obsidian 后自动恢复且不会自动发送；
-   - 若上次的会话已不存在，插件会保留草稿并提示「已不存在」，发送时将创建新会话；切换 T3 项目时恢复对应项目的快照，未保存过的项目以空白标签开始。
+> Illustration, not a screenshot. Implementation notes live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
 
----
+## Troubleshooting
 
-## 5. 常见问题排查
-
-| 现象 | 排查与解决方式 |
+| Symptom | What to check |
 | --- | --- |
-| **提示未发现服务或自动进入「CLI 降级模式」** | 1. 确认本机 T3 Code 已启动；<br>2. 若 T3 Code 监听在自定义端口，检查「T3 服务地址」是否填写正确（如 `http://127.0.0.1:3425` 或 `http://127.0.0.1:3773`）并点击「保存设置」；<br>3. 点击横幅「重试」重新探测连接。 |
-| **提示「不支持 Orchestrator 协议 v2」** | 本地 T3 Code 版本过旧，请升级至支持 `orchestrationProtocolVersion === 2` 的版本。 |
-| **仅 CLI 模式下输入配对码提示无法切换 RPC** | 「仅使用 CLI 模式」不会启用 WebSocket RPC。请先在设置顶部将连接模式切换为「RPC 优先 + CLI 降级」并点击「保存设置」，然后再进行配对。 |
-| **发送按钮禁用并提示「确认会话权限为需要审批」** | 当前绑定的项目与 Vault 目录重叠且高风险开关关闭。请保持 `approval-required`（「需要审批」），或在插件设置中显式开启「允许在知识库目录使用非『需要审批』权限」后重新选择权限（有直接修改笔记的风险）。 |
-| **提示「当前目录解析到了其他项目」** | 检查「T3 项目目录」与「T3 项目 ID」是否指向同一已登记项目。 |
+| **No service found / automatic CLI fallback** | Confirm T3 Code is running. If it listens on a custom port, set **T3 服务地址** (for example `http://127.0.0.1:3425`) and save. Then click **Retry** in the banner. |
+| **"Orchestration protocol v2 is not supported"** | The local T3 Code is too old. Upgrade to a build that reports `orchestrationProtocolVersion === 2`. |
+| **Pairing code cannot switch to RPC in CLI-only mode** | CLI-only mode does not open WebSocket RPC. Switch **后端连接模式** to **RPC first + CLI fallback**, save, then pair. |
+| **Send is disabled and asks for approval** | The bound project overlaps the vault. Keep `approval-required`, or change the project path in T3 Code to a directory outside the vault. |
+| **"The directory resolved to another project"** | Make **T3 项目目录** and **T3 项目 ID** point at the same registered project. |
 
----
-
-## 6. 开发与门禁验证
+## Development
 
 ```bash
+npm ci
 npm run typecheck
 npm run lint
 npm run test:coverage
 npm run build
 ```
 
-详细工程状态与验收记录见 [docs/STATUS.md](docs/STATUS.md)，测试策略见 [docs/TESTING.md](docs/TESTING.md)。
+The build produces `main.js` and runs `scripts/verify-bundle.mjs` (size limit, Obsidian externals, version consistency). Tests use Vitest with coverage thresholds.
 
-[MIT License](LICENSE)
+Project documentation is currently in Chinese: [PRD](docs/PRD.md) · [Architecture](docs/ARCHITECTURE.md) · [Status](docs/STATUS.md) · [Testing](docs/TESTING.md) · [Workflow](docs/WORKFLOW.md).
+
+## Roadmap
+
+- Submit to Obsidian Community Plugins.
+- English UI and settings labels.
+- More layout and accessibility polish informed by real vault workflows.
+
+## Contributing
+
+Issues and focused pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Every PR must include real typecheck, lint, test, and build output — see the pull request template.
+
+## License
+
+[MIT](LICENSE) © 2026 T3-Codian Team

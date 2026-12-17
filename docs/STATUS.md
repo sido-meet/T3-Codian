@@ -289,3 +289,24 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **本地部署（2026-12-17 20:24）**：已重新部署至 `E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`（`main.js` `199,931` B / `SHA256=DF90F7F4…`、`styles.css` `37,245` B、`manifest.json` `296` B），备份 `C:\Users\Administrator\AppData\Local\T3-Codian\backups\t3-codian-20261217-202426-763`，`data.json` 原样保留。
 - **远端**：本次变更通过 PR [#46](https://github.com/sido-meet/T3-Codian/pull/46)（base `main`）提交；此前的 `#34`–`#43` 修复已随 PR #44 → #45 合入 `main`。
 
+
+---
+
+## 2026-12-17 — CI 红灯复盘与 README 双语刷新（分支 `docs/readme-refresh`，基于 `main` `fb85666`）
+
+- **PR 与 CI 复盘**：PR [#44](https://github.com/sido-meet/T3-Codian/pull/44)、[#45](https://github.com/sido-meet/T3-Codian/pull/45) 合并后，`main` 的 `validate (ubuntu-latest)` 与 `validate (windows-latest)` 均失败：`fe64f12` 在 [tests/rpc-backend.test.ts](../tests/rpc-backend.test.ts) 中引入的 `deltaSnapshot` 未被任何断言使用，`eslint --max-warnings=0` 触发 `@typescript-eslint/no-unused-vars`；`typecheck`、测试与构建本身未失败。PR [#46](https://github.com/sido-meet/T3-Codian/pull/46) 的 `9820f8b` 已移除该 fixture 并新增知识库权限开关，合并后 `main` 为 `fb85666`，CI 两个平台均通过。
+- **本阶段工作**：将 README 工作 rebase 到 `fb85666` 之上，仅保留文档与元数据改动；本地临时分支 `fix/ci-lint-delta-snapshot` 因与 `main` 的修复重复而不纳入 PR。
+- **README 与元数据**：
+  - 以英文为主重写 [README.md](../README.md)，新增完整中文版 [README.zh-CN.md](../README.zh-CN.md)，顶部互链；包含 release / license / stars / CI / Obsidian 版本 / 平台徽章、快速开始、BRAT 与手动安装、配置表、隐私说明、架构示意与常见问题。
+  - 新增原创 SVG 示意图（明确标注「Illustration — not a screenshot」）：[docs/images/](../docs/images/) 下的 logo、hero、architecture、sidebar-illustration 明暗两套；未使用任何产品截图或第三方素材。
+  - 文档同步记录 PR #46 的高风险设置「允许在知识库目录使用非『需要审批』权限」及其默认安全行为。
+  - [manifest.json](../manifest.json) 描述更新为 `Bring local T3 Code coding agents (Codex, Claude Agent, Antigravity) into a sidebar. Use notes and selections as context.`（按 `tests/manifest.test.ts` 约束不含 “obsidian”）；[package.json](../package.json) 描述同步更新。
+  - [CHANGELOG.md](../CHANGELOG.md) 补齐 `[0.2.0] - 2026-12-17`、`[0.2.1] - Unreleased` 与高风险权限开关条目。
+  - 版本号升至 `0.2.1`（`package.json`、`package-lock.json`、`manifest.json`）；未打 tag、未创建 GitHub Release。
+  - 新增 [.gitattributes](../.gitattributes) 统一文本换行（LF），Windows 启动脚本保持 CRLF，二进制资源标记为 binary。
+- **验证结果（rebase 后实跑）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
+  - `npm run test:coverage`（PowerShell 规范 cwd）：`27` 个测试文件 / `185` 条测试全过（`92.67%` Stmts / `83.37%` Branch / `94.62%` Funcs / `92.67%` Lines）
+  - `npm run build` + `verify-bundle.mjs`：`main.js` `199,931` 字节（`< 204,800`），`obsidian external`，版本 `0.2.1`
+- **远端**：分支已推送并创建 PR [#47](https://github.com/sido-meet/T3-Codian/pull/47)（base `main`）；未打 `0.2.1` tag、未创建 GitHub Release，合并权限归维护者。`main` 未在本阶段被修改，正式 Obsidian Vault 未被读写。
