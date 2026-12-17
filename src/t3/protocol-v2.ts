@@ -4,6 +4,9 @@ import type {
   ContextUsageSnapshot,
   ModelOptionChoice,
   ModelOptionDescriptor,
+  OlderSettledCount,
+  OlderSettledInfo,
+  OlderSettledPage,
   ProviderDescriptor,
   ProviderModelDescriptor,
   RuntimeRequestItem,
@@ -180,7 +183,8 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
   const sel = parseThreadSelection(t.modelSelection);
   const pendingReq = record(t.pendingRuntimeRequest);
   const hasPending = Boolean(str(pendingReq.id) && pendingReq.status === 'pending');
-  const settled = Boolean(t.settledAt) || t.settledOverride === 'settled';
+  const settledAt = str(t.settledAt);
+  const settled = Boolean(settledAt) || t.settledOverride === 'settled';
   const pinned = Boolean(t.pinnedAt);
   const snoozed = Boolean(t.snoozedUntil || t.snoozedAt);
   const archived = Boolean(t.archivedAt);
@@ -199,6 +203,7 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
     ...(str(t.interactionMode) ? { interactionMode: str(t.interactionMode) } : {}),
     ...(str(t.link) ? { link: str(t.link) } : {}),
     settled,
+    ...(settledAt ? { settledAt } : {}),
     pinned,
     snoozed,
     archived,
@@ -208,11 +213,48 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
   };
 }
 
+function parseOlderSettledCounts(raw: unknown): OlderSettledCount[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(entry => {
+    const row = record(entry);
+    const projectId = str(row.projectId);
+    const count = num(row.count);
+    if (!projectId || count === undefined) return [];
+    return [{ projectId, count: Math.max(0, Math.floor(count)) }];
+  });
+}
+
+export function parseOlderSettledInfo(raw: unknown): OlderSettledInfo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = record(raw);
+  const before = str(row.before);
+  const asOfSequence = num(row.asOfSequence);
+  if (!before || asOfSequence === undefined) return undefined;
+  return { before, asOfSequence, counts: parseOlderSettledCounts(row.counts) };
+}
+
+export function parseOlderSettledPage(raw: unknown, projectId?: string): OlderSettledPage {
+  const obj = record(raw);
+  const threads = (Array.isArray(obj.threads) ? obj.threads : []).flatMap(rawThread => {
+    if (record(rawThread).deletedAt) return [];
+    const parsed = parseV2Thread(rawThread);
+    if (!parsed) return [];
+    if (projectId && parsed.projectId && parsed.projectId !== projectId) return [];
+    return [parsed];
+  });
+  return {
+    snapshotSequence: num(obj.snapshotSequence) ?? 0,
+    threads,
+    counts: parseOlderSettledCounts(obj.counts),
+  };
+}
+
 export function parseShellSnapshot(raw: unknown): {
   resumable: boolean;
   snapshotSequence: number;
   projects: Array<{ id: string; title: string; workspaceRoot: string }>;
   threads: CliThread[];
+  olderSettled?: OlderSettledInfo;
 } {
   const obj = record(raw);
   if (obj.resumable === true) {
@@ -231,7 +273,8 @@ export function parseShellSnapshot(raw: unknown): {
     const parsed = parseV2Thread(rawThread);
     return parsed ? [parsed] : [];
   });
-  return { resumable: false, snapshotSequence, projects, threads };
+  const olderSettled = parseOlderSettledInfo(obj.olderSettled);
+  return { resumable: false, snapshotSequence, projects, threads, ...(olderSettled ? { olderSettled } : {}) };
 }
 
 function buildContextSnapshot(
@@ -386,18 +429,45 @@ function mergeAssistantTurnItemMessage(messages: readonly Message[], streamMsg: 
   return upsertById(messages, streamMsg);
 }
 
+const MAX_TURN_ITEM_BODY_CHARS = 4000;
+
+function serializeTurnItemValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() ? value : undefined;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value === null || value === undefined) return undefined;
+  try {
+    const text = JSON.stringify(value);
+    return text && text !== '{}' && text !== '[]' ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function capTurnItemBody(text?: string): string | undefined {
+  if (text === undefined) return undefined;
+  return text.length > MAX_TURN_ITEM_BODY_CHARS
+    ? `${text.slice(0, MAX_TURN_ITEM_BODY_CHARS)}\n…（已截断）`
+    : text;
+}
+
 function parseTurnItem(raw: unknown): TurnItemSummary | undefined {
   const item = record(raw);
   const id = str(item.id);
   const type = str(item.type);
   if (!id || !type) return undefined;
+  const title = str(item.title) ?? str(item.toolName) ?? str(item.description);
+  const detail = str(item.command) ?? serializeTurnItemValue(item.input) ?? str(item.description);
+  const rawBody = serializeTurnItemValue(item.output) ?? serializeTurnItemValue(item.text)
+    ?? (item.outputOmitted === true ? '（服务端已省略输出）' : undefined);
+  const body = capTurnItemBody(rawBody);
   return {
     id,
     type,
     ...(str(item.runId) ? { runId: str(item.runId) } : {}),
-    ...(str(item.title) ?? str(item.toolName) ? { title: str(item.title) ?? str(item.toolName) } : {}),
+    ...(title ? { title } : {}),
     ...(str(item.status) ? { status: str(item.status) } : {}),
-    ...(str(item.command) ? { detail: str(item.command) } : {}),
+    ...(detail ? { detail } : {}),
+    ...(body ? { body } : {}),
   };
 }
 
