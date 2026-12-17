@@ -178,6 +178,10 @@ export interface MockSettingRecord {
     options: Array<{ key: string; label: string }>;
     triggerChange: (v: string) => void;
   }>;
+  toggles: Array<{
+    value: boolean;
+    triggerChange: (v: boolean) => void;
+  }>;
   buttons: Array<{
     text: string;
     disabled: boolean;
@@ -192,6 +196,7 @@ export class Setting {
     desc: '',
     textInputs: [],
     dropdowns: [],
+    toggles: [],
     buttons: [],
   };
 
@@ -223,6 +228,23 @@ export class Setting {
   }
   addTextArea(cb: (comp: { setValue(v: string): unknown; onChange(fn: (v: string) => void): unknown }) => void): this {
     const comp = { setValue() { return comp; }, onChange() { return comp; } };
+    cb(comp);
+    return this;
+  }
+  addToggle(cb: (comp: { setValue(v: boolean): unknown; onChange(fn: (v: boolean) => void): unknown }) => void): this {
+    let onChangeFn: ((v: boolean) => void) | undefined;
+    const entry = {
+      value: false,
+      triggerChange: (v: boolean) => {
+        entry.value = v;
+        onChangeFn?.(v);
+      },
+    };
+    this.rec.toggles.push(entry);
+    const comp = {
+      setValue(v: boolean) { entry.value = v; return comp; },
+      onChange(fn: (v: boolean) => void) { onChangeFn = fn; return comp; },
+    };
     cb(comp);
     return this;
   }

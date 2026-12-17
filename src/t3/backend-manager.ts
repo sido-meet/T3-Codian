@@ -23,6 +23,7 @@ import { resolveWorkspacePath } from './workspace';
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
   backendPreference?: 'auto' | 'cli';
+  allowVaultNonApproval?: boolean;
 };
 
 export interface BackendManagerOptions {
@@ -272,8 +273,10 @@ export class T3BackendManager {
       ? (storeThread?.runtimeMode ?? input.knownRuntimeMode)
       : (input.runtimeMode ?? input.knownRuntimeMode);
 
-    for (const ctx of await this.getGuardContexts()) {
-      await this.vaultGuard.assertCanSend(ctx, effectiveRuntimeMode);
+    if (!this.allowsVaultNonApproval()) {
+      for (const ctx of await this.getGuardContexts()) {
+        await this.vaultGuard.assertCanSend(ctx, effectiveRuntimeMode);
+      }
     }
 
     this.store.upsertPendingDispatch({
@@ -400,10 +403,16 @@ export class T3BackendManager {
   }
 
   async setRuntimeMode(threadId: string, runtimeMode: string): Promise<void> {
-    for (const ctx of await this.getGuardContexts()) {
-      await this.vaultGuard.assertCanSetRuntimeMode(ctx, runtimeMode);
+    if (!this.allowsVaultNonApproval()) {
+      for (const ctx of await this.getGuardContexts()) {
+        await this.vaultGuard.assertCanSetRuntimeMode(ctx, runtimeMode);
+      }
     }
     await this.activeBackend.setRuntimeMode(threadId, this.randomId(), runtimeMode);
+  }
+
+  private allowsVaultNonApproval(): boolean {
+    return this.options.getSettings().allowVaultNonApproval === true;
   }
 
   async setInteractionMode(threadId: string, mode: 'default' | 'plan'): Promise<void> {

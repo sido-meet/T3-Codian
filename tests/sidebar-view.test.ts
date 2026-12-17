@@ -576,6 +576,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       includeNote: false,
       serverUrl: '',
       backendPreference: 'cli',
+      allowVaultNonApproval: false,
       ...settingsPatch,
     };
     const updateSettings = vi.fn(async (patch: Partial<Settings>) => {
@@ -2939,6 +2940,75 @@ describe('ObsidianT3CodeView V2 UI', () => {
     activeChip.click();
     expect(root.querySelector('.t3c-perm-popover')!.textContent).toContain('当前生效');
     await view.onClose();
+  });
+
+  it('keeps the Vault approval lock by default and allows explicit high-risk non-approval selection (#38)', async () => {
+    const locked = createRpcHarness({ threads: [], settings: { projectPath: vaultDir, allowVaultNonApproval: false } });
+    await locked.view.onOpen();
+    await waitReady(locked.view);
+    locked.root.querySelector('.t3c-perm-chip')!.click();
+    let rows = locked.root.querySelectorAll('.t3c-perm-row');
+    let autoRow = rows.find(row => {
+      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
+      return title.includes('自动') && !title.includes('接受');
+    })!;
+    expect(autoRow.tagName).toBe('BUTTON');
+    expect(autoRow.disabled).toBe(true);
+    expect(autoRow.querySelector('.t3c-perm-badge')?.textContent).toBe('知识库锁定');
+    autoRow.click();
+    await flush();
+    expect(locked.root.querySelector('.t3c-perm-chip')?.textContent).toContain('需审批');
+    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('锁定「需要审批」');
+    await locked.view.onClose();
+
+    const unlocked = createRpcHarness({ threads: [], settings: { projectPath: vaultDir, allowVaultNonApproval: true } });
+    await unlocked.view.onOpen();
+    await waitReady(unlocked.view);
+    unlocked.root.querySelector('.t3c-perm-chip')!.click();
+    rows = unlocked.root.querySelectorAll('.t3c-perm-row');
+    autoRow = rows.find(row => {
+      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
+      return title.includes('自动') && !title.includes('接受');
+    })!;
+    expect(autoRow.disabled).toBe(false);
+    autoRow.click();
+    await flush();
+    expect(unlocked.root.querySelector('.t3c-perm-chip')?.textContent).toContain('自动');
+    expect(unlocked.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：自动');
+    expect(unlocked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('已解锁知识库目录权限');
+    expect(unlocked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('新会话使用');
+
+    // Turning the opt-in back off clears the pending non-approval selection and relocks the UI.
+    unlocked.settings.allowVaultNonApproval = false;
+    unlocked.view.permissionsChanged();
+    await flush();
+    const state = unlocked.view as unknown as { activeTab: { pendingRuntimeMode?: string } };
+    expect(state.activeTab.pendingRuntimeMode).toBeUndefined();
+    const relockedAuto = unlocked.root.querySelectorAll('.t3c-perm-row').find(row => {
+      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
+      return title.includes('自动') && !title.includes('接受');
+    })!;
+    expect(relockedAuto.disabled).toBe(true);
+    expect(unlocked.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：需要审批');
+
+    // Re-enable and pick auto again for the send payload.
+    unlocked.settings.allowVaultNonApproval = true;
+    unlocked.view.permissionsChanged();
+    await flush();
+    const autoAgain = unlocked.root.querySelectorAll('.t3c-perm-row').find(row => {
+      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
+      return title.includes('自动') && !title.includes('接受');
+    })!;
+    autoAgain.click();
+    await flush();
+
+    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    draft.value = 'hello vault';
+    draft.dispatchEvent(new FakeEvent('input'));
+    unlocked.root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => (unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
+    expect((unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
+    await unlocked.view.onClose();
   });
 
   it('opens an inline @ mention popover with filtering, keyboard selection, dedupe and draft cleanup (#40)', async () => {

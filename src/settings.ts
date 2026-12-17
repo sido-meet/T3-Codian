@@ -14,6 +14,8 @@ export interface Settings {
   includeNote: boolean;
   serverUrl: string;
   backendPreference: BackendPreference;
+  /** Explicit high-risk opt-in: allow non-approval runtime modes while the project overlaps the Vault. */
+  allowVaultNonApproval: boolean;
 }
 
 const defaultCliPath = process.platform === 'win32' ? join(homedir(), '.t3', 'bin', 't3.cmd') : 't3';
@@ -30,6 +32,7 @@ export function normalizeSettings(value: unknown): Settings {
     includeNote: saved?.includeNote === true,
     serverUrl: typeof saved?.serverUrl === 'string' ? saved.serverUrl.trim() : '',
     backendPreference: saved?.backendPreference === 'cli' ? 'cli' : 'auto',
+    allowVaultNonApproval: saved?.allowVaultNonApproval === true,
   };
 }
 

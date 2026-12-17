@@ -232,12 +232,6 @@ describe('RpcBackend', () => {
       threads: [{ id: 'th-1', title: 'First Thread', projectId: 'proj-1', status: 'idle', runtimeMode: 'approval-required' }],
       olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 100, counts: [{ projectId: 'proj-1', count: 2 }] },
     };
-    const deltaSnapshot = {
-      snapshotSequence: 120,
-      projects: [{ id: 'proj-2', title: 'Other', workspaceRoot: 'E:\\Other' }],
-      threads: [{ id: 'th-other', title: 'Other Thread', projectId: 'proj-2', status: 'idle' }],
-      olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 120, counts: [{ projectId: 'proj-1', count: 2 }] },
-    };
     let resumedCalls = 0;
     let latestSocket: MockRpcSocket | undefined;
     const shellSubPayloads: Array<Record<string, unknown>> = [];
