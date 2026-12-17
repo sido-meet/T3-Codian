@@ -309,4 +309,13 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
   - `npm run test:coverage`（PowerShell 规范 cwd）：`27` 个测试文件 / `185` 条测试全过（`92.67%` Stmts / `83.37%` Branch / `94.62%` Funcs / `92.67%` Lines）
   - `npm run build` + `verify-bundle.mjs`：`main.js` `199,931` 字节（`< 204,800`），`obsidian external`，版本 `0.2.1`
-- **远端**：分支已推送并创建 PR [#47](https://github.com/sido-meet/T3-Codian/pull/47)（base `main`）；未打 `0.2.1` tag、未创建 GitHub Release，合并权限归维护者。`main` 未在本阶段被修改，正式 Obsidian Vault 未被读写。
+- **远端**：分支已推送并创建 PR [#47](https://github.com/sido-meet/T3-Codian/pull/47)（base `main`），合并与 `0.2.1` 发布的后续记录见下一节。`main` 未在本阶段被修改，正式 Obsidian Vault 未被读写。
+
+---
+
+## 2026-12-17 — PR #47 合并与 `0.2.1` 发布
+
+- **合并**：PR [#47](https://github.com/sido-meet/T3-Codian/pull/47) 已由维护者合并，合并提交 `d6d784a`；合并前两个平台检查（`validate (ubuntu-latest)`、`validate (windows-latest)`）均通过。
+- **发布**：在合并提交 `d6d784a` 上创建并推送 lightweight tag `0.2.1`；`.github/workflows/release.yml` 运行 `50049677737` 成功，已自动创建 GitHub Release [0.2.1](https://github.com/sido-meet/T3-Codian/releases/tag/0.2.1)，包含 `main.js`、`manifest.json`、`styles.css`。
+- **安装口径**：BRAT 与手动下载现在获取的均为包含 #44/#45/#46 修复、双语 README 与知识库权限开关的 `0.2.1`。
+- **未触碰**：本阶段未修改 `src/`、未改写用户 Vault；仓库 About 描述与 topics 已于此前按用户确认设置。
