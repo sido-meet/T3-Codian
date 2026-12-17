@@ -309,4 +309,4 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
   - `npm run test:coverage`（PowerShell 规范 cwd）：`27` 个测试文件 / `185` 条测试全过（`92.67%` Stmts / `83.37%` Branch / `94.62%` Funcs / `92.67%` Lines）
   - `npm run build` + `verify-bundle.mjs`：`main.js` `199,931` 字节（`< 204,800`），`obsidian external`，版本 `0.2.1`
-- **远端操作**：分支尚未推送；推送、创建 PR、打 `0.2.1` tag 与创建 GitHub Release 均等待用户确认。`main` 未在本阶段被修改，正式 Obsidian Vault 未被读写。
+- **远端**：分支已推送并创建 PR [#47](https://github.com/sido-meet/T3-Codian/pull/47)（base `main`）；未打 `0.2.1` tag、未创建 GitHub Release，合并权限归维护者。`main` 未在本阶段被修改，正式 Obsidian Vault 未被读写。
