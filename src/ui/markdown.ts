@@ -283,7 +283,7 @@ export async function renderSafeMarkdown(
     while (true) {
       const next = (stage as unknown as { firstChild?: ChildNode | null }).firstChild ?? stage.firstElementChild;
       if (!next) break;
-      container.appendChild(next as Node);
+      container.appendChild(next);
     }
     return true;
   } catch {

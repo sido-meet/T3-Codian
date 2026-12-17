@@ -44,7 +44,7 @@ export class T3Rpc {
   private readonly pending = new Map<string, Pending>();
   private closed = false;
   private stop?: () => void;
-  private pongDeadline?: ReturnType<typeof setTimeout>;
+  private pongDeadline?: number;
   readonly disconnected: Promise<void>;
 
   get isClosed(): boolean {
@@ -53,15 +53,15 @@ export class T3Rpc {
 
   constructor(private readonly socket: RpcSocket) {
     this.disconnected = new Promise(resolve => {
-      const heartbeat = setInterval(() => {
+      const heartbeat = window.setInterval(() => {
         try {
           this.send({ _tag: 'Ping' });
-          this.pongDeadline = setTimeout(() => this.close(), 10000);
+          this.pongDeadline = window.setTimeout(() => this.close(), 10000);
         } catch { this.close(); }
       }, 15000);
       const stop = () => {
-        clearInterval(heartbeat);
-        clearTimeout(this.pongDeadline);
+        window.clearInterval(heartbeat);
+        window.clearTimeout(this.pongDeadline);
         if (this.closed) return;
         this.closed = true;
         for (const call of this.pending.values()) call.reject(new Error('T3 连接已中断。'));
@@ -88,7 +88,7 @@ export class T3Rpc {
   }
 
   private receive(frame: WireObject): void {
-    if (frame._tag === 'Pong') clearTimeout(this.pongDeadline);
+    if (frame._tag === 'Pong') window.clearTimeout(this.pongDeadline);
     if (frame._tag === 'Ping') this.send({ _tag: 'Pong' });
     if (frame._tag === 'Defect') throw new Error();
     const requestId = String(frame.requestId);
@@ -111,7 +111,7 @@ export class T3Rpc {
     result: Promise<unknown>; cancel: () => void;
   } {
     const id = String(++this.nextId);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: number | undefined;
     const cancel = () => {
       const call = this.pending.get(id);
       if (!call) return;
@@ -132,8 +132,8 @@ export class T3Rpc {
         reject(new Error('无法发送 T3 请求。'));
         return;
       }
-      if (!chunk) timer = setTimeout(cancel, 15000);
-    }).finally(() => clearTimeout(timer));
+      if (!chunk) timer = window.setTimeout(cancel, 15000);
+    }).finally(() => window.clearTimeout(timer));
     return { result, cancel };
   }
 

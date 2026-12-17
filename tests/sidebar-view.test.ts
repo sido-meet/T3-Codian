@@ -128,6 +128,14 @@ class FakeElement {
     });
   }
 
+  setCssProps(props: Record<string, string>): void {
+    // Real CSSStyleDeclaration exposes both kebab-case and camelCase names (style.overflowY).
+    for (const [key, value] of Object.entries(props)) {
+      const camel = key.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      (this.style as Record<string, unknown>)[camel] = value;
+    }
+  }
+
   setBoundingRect(width: number, height = 700): void {
     this.rectWidth = width;
     this.rectHeight = height;
@@ -3170,7 +3178,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const ro = FakeResizeObserver.instances.at(-1)!;
     ro.trigger(280);
     expect(draft.placeholder).toBe('输入消息（Enter 发送）');
-    expect(draft.title).toContain('Alt+K');
+    expect(draft.title).toContain('Enter 发送');
+    expect(draft.title).toContain('@ 引用笔记');
     ro.trigger(720);
     expect(draft.placeholder).toContain('Enter 发送');
     expect(draft.placeholder).toContain('Shift+Enter 换行');
