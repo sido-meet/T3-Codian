@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" width="900" height="600" role="img" aria-labelledby="ui-dark-title ui-dark-desc">
+  <title id="ui-dark-title">T3-Codian sidebar layout concept</title>
+  <desc id="ui-dark-desc">Illustrative layout of the Obsidian sidebar: session list, streamed agent reply, tool call, inline approval card, and a composer with an attached note.</desc>
+  <defs>
+    <linearGradient id="ui-dark-logo-g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+
+  <g font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+    <rect x="24" y="24" width="852" height="528" rx="18" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
+
+    <path d="M24 42a18 18 0 0 1 18-18h816a18 18 0 0 1 18 18v30H24Z" fill="#111827"/>
+    <path d="M24 72h852" stroke="#1E293B" stroke-width="1"/>
+    <circle cx="52" cy="48" r="4" fill="#F87171"/>
+    <circle cx="68" cy="48" r="4" fill="#FBBF24"/>
+    <circle cx="84" cy="48" r="4" fill="#34D399"/>
+
+    <rect x="120" y="36" width="150" height="26" rx="7" fill="#111827" stroke="#243244"/>
+    <text x="132" y="53" font-size="11" fill="#94A3B8">Research note.md</text>
+    <rect x="280" y="36" width="130" height="26" rx="7" fill="#2E1065" stroke="#6D28D9"/>
+    <text x="292" y="53" font-size="11" font-weight="600" fill="#DDD6FE">T3-Codian</text>
+
+    <text x="52" y="112" font-size="18" font-weight="700" fill="#F8FAFC">Research note.md</text>
+    <text x="52" y="132" font-size="10.5" fill="#64748B">Edited just now · 2 min read</text>
+    <text x="52" y="166" font-size="13" font-weight="700" fill="#E2E8F0">Key findings</text>
+    <rect x="52" y="178" width="250" height="7" rx="3.5" fill="#243244"/>
+    <rect x="52" y="194" width="210" height="7" rx="3.5" fill="#243244"/>
+    <rect x="52" y="210" width="240" height="7" rx="3.5" fill="#243244"/>
+    <rect x="52" y="226" width="180" height="7" rx="3.5" fill="#243244"/>
+
+    <rect x="52" y="246" width="256" height="58" rx="8" fill="#1E1B4B"/>
+    <rect x="52" y="246" width="4" height="58" rx="2" fill="#A78BFA"/>
+    <rect x="66" y="258" width="220" height="6" rx="3" fill="#6D28D9"/>
+    <rect x="66" y="274" width="190" height="6" rx="3" fill="#5B21B6"/>
+    <rect x="66" y="290" width="150" height="6" rx="3" fill="#4C1D95"/>
+
+    <text x="52" y="330" font-size="13" font-weight="700" fill="#E2E8F0">Open questions</text>
+    <rect x="52" y="344" width="236" height="7" rx="3.5" fill="#243244"/>
+    <rect x="52" y="360" width="204" height="7" rx="3.5" fill="#243244"/>
+    <rect x="52" y="376" width="228" height="7" rx="3.5" fill="#243244"/>
+    <rect x="52" y="396" width="160" height="12" rx="3" fill="#4C1D95"/>
+    <text x="52" y="422" font-size="9.5" fill="#C4B5FD">selection sent as context →</text>
+
+    <path d="M344 72v480" stroke="#1E293B" stroke-width="1"/>
+
+    <g transform="translate(360 82) scale(0.22)">
+      <rect x="6" y="6" width="84" height="84" rx="24" fill="url(#ui-dark-logo-g)"/>
+      <path d="M30 26h24l10 10v34a4 4 0 0 1-4 4H30a4 4 0 0 1-4-4V30a4 4 0 0 1 4-4Z" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="round"/>
+      <path d="M54 26v10h10" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="round"/>
+      <path d="M36 46l6 5-6 5" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M47 56h9" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+      <circle cx="72" cy="66" r="8" fill="#22D3EE" stroke="#FFFFFF" stroke-width="3"/>
+    </g>
+    <text x="388" y="98" font-size="13" font-weight="700" fill="#F8FAFC">T3-Codian</text>
+    <text x="818" y="97" font-size="15" fill="#64748B">+</text>
+    <text x="842" y="97" font-size="12" fill="#64748B">⌄</text>
+
+    <path d="M344 112h532" stroke="#1E293B" stroke-width="1"/>
+    <rect x="360" y="120" width="74" height="26" rx="13" fill="#2E1065"/>
+    <text x="397" y="137" font-size="10" font-weight="600" fill="#DDD6FE" text-anchor="middle">Draft</text>
+    <rect x="442" y="120" width="84" height="26" rx="13" fill="#111827" stroke="#243244"/>
+    <text x="484" y="137" font-size="10" fill="#94A3B8" text-anchor="middle">Refactor</text>
+    <text x="542" y="138" font-size="14" fill="#64748B">+</text>
+
+    <rect x="344" y="148" width="150" height="404" fill="#0F172A"/>
+    <rect x="356" y="160" width="126" height="24" rx="8" fill="#111827" stroke="#243244"/>
+    <text x="368" y="176" font-size="9.5" fill="#64748B">Filter sessions</text>
+
+    <rect x="350" y="228" width="138" height="34" rx="8" fill="#2E1065"/>
+    <circle cx="366" cy="245" r="3.5" fill="#A78BFA"/>
+    <rect x="378" y="236" width="88" height="6" rx="3" fill="#A78BFA"/>
+    <rect x="378" y="248" width="60" height="5" rx="2.5" fill="#6D28D9"/>
+
+    <circle cx="366" cy="207" r="3.5" fill="#475569"/>
+    <rect x="378" y="198" width="76" height="6" rx="3" fill="#334155"/>
+    <rect x="378" y="210" width="52" height="5" rx="2.5" fill="#243244"/>
+    <circle cx="366" cy="283" r="3.5" fill="#475569"/>
+    <rect x="378" y="274" width="82" height="6" rx="3" fill="#334155"/>
+    <rect x="378" y="286" width="58" height="5" rx="2.5" fill="#243244"/>
+    <circle cx="366" cy="321" r="3.5" fill="#475569"/>
+    <rect x="378" y="312" width="70" height="6" rx="3" fill="#334155"/>
+    <rect x="378" y="324" width="46" height="5" rx="2.5" fill="#243244"/>
+    <circle cx="366" cy="359" r="3.5" fill="#475569"/>
+    <rect x="378" y="350" width="86" height="6" rx="3" fill="#334155"/>
+    <rect x="378" y="362" width="54" height="5" rx="2.5" fill="#243244"/>
+    <circle cx="366" cy="397" r="3.5" fill="#475569"/>
+    <rect x="378" y="388" width="74" height="6" rx="3" fill="#334155"/>
+    <rect x="378" y="400" width="50" height="5" rx="2.5" fill="#243244"/>
+
+    <path d="M494 148v404" stroke="#1E293B" stroke-width="1"/>
+
+    <rect x="666" y="166" width="194" height="66" rx="12" fill="#2E1065"/>
+    <rect x="680" y="182" width="150" height="6" rx="3" fill="#6D28D9"/>
+    <rect x="680" y="196" width="120" height="6" rx="3" fill="#4C1D95"/>
+    <rect x="680" y="208" width="86" height="16" rx="8" fill="#111827"/>
+    <text x="690" y="219.5" font-size="8" fill="#C4B5FD">Research note</text>
+
+    <circle cx="512" cy="252" r="7" fill="#A78BFA"/>
+    <text x="526" y="256" font-size="10" font-weight="600" fill="#CBD5E1">Codex</text>
+    <rect x="512" y="268" width="300" height="6" rx="3" fill="#243244"/>
+    <rect x="512" y="282" width="280" height="6" rx="3" fill="#243244"/>
+    <rect x="512" y="296" width="240" height="6" rx="3" fill="#243244"/>
+
+    <rect x="512" y="314" width="148" height="24" rx="12" fill="#052E16" stroke="#166534"/>
+    <text x="524" y="330" font-size="9.5" fill="#86EFAC">Ran tests · passed</text>
+
+    <rect x="512" y="354" width="330" height="6" rx="3" fill="#243244"/>
+    <rect x="512" y="368" width="300" height="6" rx="3" fill="#243244"/>
+
+    <rect x="512" y="388" width="348" height="82" rx="12" fill="#422006" stroke="#854D0E"/>
+    <text x="528" y="410" font-size="11" font-weight="700" fill="#FDE68A">Approve command?</text>
+    <rect x="528" y="418" width="250" height="18" rx="5" fill="#111827" stroke="#713F12"/>
+    <text x="536" y="431" font-size="9.5" fill="#FCD34D" font-family="Consolas, 'Courier New', monospace">npm test</text>
+    <rect x="666" y="444" width="64" height="20" rx="8" fill="#111827" stroke="#334155"/>
+    <text x="698" y="457.5" font-size="9" fill="#CBD5E1" text-anchor="middle">Deny</text>
+    <rect x="738" y="444" width="82" height="20" rx="8" fill="#7C3AED"/>
+    <text x="779" y="457.5" font-size="9" fill="#FFFFFF" text-anchor="middle">Approve</text>
+
+    <rect x="508" y="474" width="356" height="64" rx="14" fill="#111827" stroke="#6D28D9" stroke-width="1.5"/>
+    <rect x="520" y="484" width="104" height="20" rx="10" fill="#2E1065"/>
+    <text x="530" y="498" font-size="8.5" fill="#C4B5FD">@ Research note ×</text>
+    <text x="520" y="521" font-size="10" fill="#64748B">Ask about this note…</text>
+    <text x="520" y="534" font-size="9" fill="#94A3B8">codex · MiniMax-M4 ⌄</text>
+    <circle cx="838" cy="512" r="12" fill="#8B5CF6"/>
+    <path d="M834 512h8M839 508l4 4-4 4" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <text x="450" y="582" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#64748B" text-anchor="middle">Illustrative layout — not a screenshot.</text>
+</svg>

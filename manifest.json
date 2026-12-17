@@ -1,9 +1,9 @@
 {
   "id": "t3-codian",
   "name": "T3-Codian",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minAppVersion": "1.5.0",
-  "description": "Chat with local T3 Code agents and reference your notes.",
+  "description": "Bring local T3 Code coding agents (Codex, Claude Agent, Antigravity) into a sidebar. Use notes and selections as context.",
   "author": "T3-Codian Team",
   "authorUrl": "https://github.com/sido-meet/T3-Codian",
   "isDesktopOnly": true
