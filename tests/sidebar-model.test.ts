@@ -10,11 +10,13 @@ import {
   formatElapsedMs,
   formatModelTrigger,
   formatQuotaSummary,
+  formatRelativeTime,
   groupThreads,
   parseEffortLabel,
   resolveLayoutMode,
   resolveStatusBanner,
   resolveTabBadgeStatus,
+  starterPrompts,
 } from '../src/ui/sidebar-model';
 
 describe('sidebar-model layout breakpoints', () => {
@@ -443,5 +445,31 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       message: '连接中断，正在重连...',
       showRetry: true,
     });
+  });
+});
+
+describe('sidebar-model relative time and starter prompts', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+
+  it('formats relative timestamps across minute, hour, day and date thresholds', () => {
+    expect(formatRelativeTime(undefined, now)).toBe('');
+    expect(formatRelativeTime('not-a-date', now)).toBe('');
+    expect(formatRelativeTime('2026-12-17T11:59:30Z', now)).toBe('刚刚');
+    expect(formatRelativeTime('2026-12-17T12:00:30Z', now)).toBe('刚刚');
+    expect(formatRelativeTime('2026-12-17T11:45:00Z', now)).toBe('15 分钟前');
+    expect(formatRelativeTime('2026-12-17T09:00:00Z', now)).toBe('3 小时前');
+    expect(formatRelativeTime('2026-12-16T10:00:00Z', now)).toBe('昨天');
+    expect(formatRelativeTime('2026-12-13T12:00:00Z', now)).toBe('4 天前');
+    expect(formatRelativeTime('2026-11-01T08:00:00Z', now)).toBe('2026-11-01');
+  });
+
+  it('offers context-aware starter prompts without auto sending', () => {
+    const withNote = starterPrompts(true);
+    const withoutNote = starterPrompts(false);
+    expect(withNote.length).toBeGreaterThanOrEqual(3);
+    expect(withNote.some(p => p.includes('笔记'))).toBe(true);
+    expect(withoutNote.length).toBeGreaterThanOrEqual(3);
+    expect(withoutNote.some(p => p.includes('笔记'))).toBe(false);
+    expect(new Set(withNote).size).toBe(withNote.length);
   });
 });

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '../src/settings';
 import type ObsidianT3CodePlugin from '../src/main';
 import type { CliThread } from '../src/t3/cli';
-import { App, FileSystemAdapter, FuzzySuggestModal, MarkdownView, type WorkspaceLeaf } from 'obsidian';
+import { App, FileSystemAdapter, FuzzySuggestModal, MarkdownView, Notice, type WorkspaceLeaf } from 'obsidian';
+import { buildProjectStorageKey, sanitizeSessionSnapshot } from '../src/ui/session-snapshot';
 
 const cliMocks = vi.hoisted(() => {
   return {
@@ -51,6 +52,9 @@ class FakeEvent {
   propagationStopped = false;
   key = '';
   shiftKey = false;
+  ctrlKey = false;
+  metaKey = false;
+  altKey = false;
   isComposing = false;
   button = 0;
   target: unknown;
@@ -516,6 +520,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
   beforeEach(() => {
     FakeResizeObserver.instances = [];
     cliMocks.capturedSignals = [];
+    (Notice as unknown as { messages: string[] }).messages = [];
     vi.clearAllMocks();
     tempRoot = mkdtempSync(join(tmpdir(), 't3c-view-test-'));
     vaultDir = join(tempRoot, 'vault');
@@ -528,7 +533,11 @@ describe('ObsidianT3CodeView V2 UI', () => {
     rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  function setupView(settingsPatch: Partial<Settings> = {}, factory?: BackendManagerFactory) {
+  function setupView(
+    settingsPatch: Partial<Settings> = {},
+    factory?: BackendManagerFactory,
+    sessionSnapshots: Map<string, unknown> = new Map(),
+  ) {
     mkdirSync(vaultDir, { recursive: true });
     mkdirSync(projectDir, { recursive: true });
 
@@ -572,7 +581,12 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const updateSettings = vi.fn(async (patch: Partial<Settings>) => {
       Object.assign(settings, patch);
     });
-    const plugin = { settings, updateSettings, app } as unknown as ObsidianT3CodePlugin;
+    const getSessionSnapshot = vi.fn((key: string) => sanitizeSessionSnapshot(sessionSnapshots.get(key), key));
+    const saveSessionSnapshot = vi.fn(async (key: string, raw: unknown) => {
+      const snapshot = sanitizeSessionSnapshot(raw, key);
+      if (snapshot) sessionSnapshots.set(key, snapshot);
+    });
+    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot } as unknown as ObsidianT3CodePlugin;
     const view = new ObsidianT3CodeView({} as WorkspaceLeaf, plugin, factory);
     const viewStub = view as unknown as {
       app: unknown;
@@ -600,7 +614,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       for (const cleanup of domCleanups.splice(0)) cleanup();
       await origClose();
     };
-    return { view, root: contentEl, doc, app, settings, updateSettings };
+    return { view, root: contentEl, doc, app, settings, updateSettings, getSessionSnapshot, saveSessionSnapshot, sessionSnapshots };
   }
 
   it('uses zero internal header, stays silent when healthy, and aborts/cleans up on close', async () => {
@@ -2217,6 +2231,488 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => root.querySelector('.t3c-banner-text')?.textContent?.includes('Invalid workspace root') ?? false);
     expect((view as unknown as { activeTab: { uncertainCommandId?: string } }).activeTab.uncertainCommandId).toBeUndefined();
 
+    await view.onClose();
+  });
+
+  it('exposes note reference toggle state and accessible name to assistive tech (#30)', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, doc } = setupView({ includeNote: false });
+    await view.onOpen();
+    await waitReady(view);
+
+    const footer = root.querySelector('.t3c-note-footer')!;
+    expect(footer.getAttribute('aria-pressed')).toBe('false');
+    expect(footer.getAttribute('aria-label')).toBe('附带当前笔记（关）：note.md');
+    footer.focus();
+    expect(doc.activeElement).toBe(footer);
+
+    footer.click();
+    await flush();
+    expect(footer.getAttribute('aria-pressed')).toBe('true');
+    expect(footer.getAttribute('aria-label')).toBe('附带当前笔记（开）：note.md');
+
+    footer.click();
+    await flush();
+    expect(footer.getAttribute('aria-pressed')).toBe('false');
+    await view.onClose();
+  });
+
+  it('disables new-session actions with a perceptible reason while offline and restores them once connected (#29)', async () => {
+    cliMocks.listThreads.mockRejectedValueOnce(new Error('T3 CLI 不可用'));
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitUntil(() => {
+      const state = view as unknown as { ready: boolean; activeTab: { checking: boolean } };
+      return !state.ready && !state.activeTab.checking;
+    });
+
+    const newBtn = root.querySelector('.t3c-new-session-btn')!;
+    const wideNewBtn = root.querySelector('.t3c-wide-new-session-btn')!;
+    expect(newBtn.disabled).toBe(true);
+    expect(wideNewBtn.disabled).toBe(true);
+    expect(newBtn.title).toContain('未连接');
+    expect(newBtn.getAttribute('aria-label')).toContain('未连接');
+
+    root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
+    await waitReady(view);
+    expect(newBtn.disabled).toBe(false);
+    expect(wideNewBtn.disabled).toBe(false);
+    expect(newBtn.title).toBe('当前标签新建会话');
+    expect(newBtn.getAttribute('aria-label')).toBe('当前标签新建会话');
+    await view.onClose();
+  });
+
+  it('preserves unsent draft and @ attachments when switching threads and offers returning to the parked draft (#28)', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: '会话 A' });
+    const threadB = makeThread({ threadId: 'th-b', title: '会话 B' });
+    cliMocks.listThreads.mockResolvedValue([threadA, threadB]);
+    cliMocks.readThread.mockImplementation(async args => {
+      const id = String(args.at(-1));
+      const thread = id === 'th-b' ? threadB : threadA;
+      return { thread, messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: '答 ' + id }] };
+    });
+
+    const { view, root, app, saveSessionSnapshot } = setupView();
+    const noteFile = { path: 'ref.md', name: 'ref.md', basename: 'ref' } as never;
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [noteFile];
+    vi.spyOn(FuzzySuggestModal.prototype, 'open').mockImplementation(function (this: FuzzySuggestModal<unknown>) {
+      const items = this.getItems();
+      if (items[0]) this.onChooseItem(items[0], new FakeEvent('click') as unknown as MouseEvent);
+    });
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as { tabs: Array<{ threadId?: string; checking: boolean }>; activeTab: { threadId?: string; checking: boolean } };
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '未发送草稿';
+    draft.dispatchEvent(new FakeEvent('input'));
+    draft.selectionStart = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    await new Promise(resolve => setTimeout(resolve, 420));
+    expect(saveSessionSnapshot).toHaveBeenCalled();
+    expect((saveSessionSnapshot.mock.calls.at(-1)?.[1] as { tabs: Array<{ notePaths: string[] }> }).tabs[0]!.notePaths).toEqual(['ref.md']);
+
+    root.querySelector('[aria-label="会话历史"]')!.click();
+    await waitUntil(() => root.querySelector('.t3c-history-popover')!.querySelectorAll('.t3c-session-row').length >= 2);
+    const historyRowB = root.querySelector('.t3c-history-popover')!.querySelectorAll('.t3c-session-row').find(r => r.textContent.includes('会话 B'))!;
+    historyRowB.click();
+    await waitUntil(() => state.activeTab.threadId === 'th-b' && !state.activeTab.checking);
+
+    expect(draft.value).toBe('');
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
+    const hint = root.querySelector('.t3c-draft-hint')!;
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toContain('已暂存');
+    expect(hint.textContent).toContain('上一个会话');
+
+    hint.querySelector('.t3c-draft-return')!.click();
+    await waitUntil(() => state.activeTab.threadId === undefined && !state.activeTab.checking);
+    expect(draft.value).toBe('未发送草稿');
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    expect(root.querySelector('.t3c-draft-hint')!.hidden).toBe(true);
+
+    // Wide sidebar path also stashes and restores drafts
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    const wideRowB = root.querySelector('.t3c-wide-list')!.querySelectorAll('.t3c-session-row').find(r => r.textContent.includes('会话 B'))!;
+    wideRowB.click();
+    await waitUntil(() => state.activeTab.threadId === 'th-b' && !state.activeTab.checking);
+    expect(draft.value).toBe('');
+    expect(root.querySelector('.t3c-draft-hint')!.hidden).toBe(false);
+
+    root.querySelector('.t3c-wide-new-session-btn')!.click();
+    await waitUntil(() => state.activeTab.threadId === undefined && draft.value === '未发送草稿');
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    expect(root.querySelector('.t3c-draft-hint')!.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('restores tabs, active tab, drafts and note references after reload without auto-sending (#31)', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: '会话 A' });
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    cliMocks.readThread.mockResolvedValue({
+      thread: threadA,
+      messages: [{ role: 'user', text: '问题' }, { role: 'assistant', text: '历史回复 th-a' }],
+    });
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 100,
+      activeIndex: 1,
+      tabs: [
+        { threadId: 'th-a', draft: '恢复草稿 A', notePaths: ['00-Inbox/note.md'] },
+        { draft: '恢复草稿 B', notePaths: [] },
+      ],
+    }]]);
+    const { view, root, app, saveSessionSnapshot } = setupView({}, undefined, snapshots);
+    const restoredNote = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' } as never;
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [restoredNote];
+
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      tabs: Array<{ id: string; threadId?: string; draft: string; notes: unknown[]; messages: Array<{ text: string }> }>;
+      activeTabId: string;
+    };
+    const draft = root.querySelector('.t3c-textarea')!;
+
+    expect(state.tabs).toHaveLength(2);
+    expect(state.tabs[0]!.threadId).toBe('th-a');
+    expect(state.activeTabId).toBe(state.tabs[1]!.id);
+    expect(draft.value).toBe('恢复草稿 B');
+    expect(root.querySelectorAll('.t3c-tab-badge')).toHaveLength(2);
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    expect(cliMocks.sendTurn).not.toHaveBeenCalled();
+
+    root.querySelectorAll('.t3c-tab-badge')[0]!.querySelector('.t3c-tab-badge-select')!.click();
+    await flush();
+    expect(draft.value).toBe('恢复草稿 A');
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    expect(root.textContent).toContain('历史回复 th-a');
+
+    draft.value = '更新后的草稿 A';
+    draft.dispatchEvent(new FakeEvent('input'));
+    await view.onClose();
+
+    expect(saveSessionSnapshot).toHaveBeenCalledWith(projectKey, expect.objectContaining({ key: projectKey }));
+    const saved = snapshots.get(projectKey) as {
+      activeIndex: number;
+      tabs: Array<{ threadId?: string; draft: string; notePaths: string[] }>;
+    };
+    expect(saved.activeIndex).toBe(0);
+    expect(saved.tabs).toHaveLength(2);
+    expect(saved.tabs[0]).toMatchObject({ threadId: 'th-a', draft: '更新后的草稿 A', notePaths: ['00-Inbox/note.md'] });
+    expect(saved.tabs[1]!.draft).toBe('恢复草稿 B');
+    expect(JSON.stringify(saved)).not.toContain('# Hello');
+    expect(JSON.stringify(saved)).not.toContain('secret');
+  });
+
+  it('recovers restored threads that no longer exist with a clear notice while keeping the draft (#31)', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: '现存会话' });
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    cliMocks.readThread.mockImplementation(async args => ({
+      thread: makeThread({ threadId: String(args.at(-1)), title: '现存会话' }),
+      messages: [],
+    }));
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 200,
+      activeIndex: 0,
+      tabs: [{ threadId: 'th-gone', draft: '孤儿草稿', notePaths: [] }],
+    }]]);
+    const { view, root } = setupView({}, undefined, snapshots);
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as { tabs: Array<{ threadId?: string; restoreNotice?: string }> };
+    const draft = root.querySelector('.t3c-textarea')!;
+    const notice = root.querySelector('.t3c-restore-notice')!;
+    expect(state.tabs[0]!.threadId).toBeUndefined();
+    expect(draft.value).toBe('孤儿草稿');
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toContain('已不存在');
+    expect(notice.textContent).toContain('已保留草稿');
+
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => cliMocks.startThread.mock.calls.length === 1);
+    await waitUntil(() => draft.value === '');
+    expect(notice.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('isolates snapshots per T3 project and restores the target project after switching (#31)', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: 'A 会话', projectId: 'proj-A' });
+    const threadB = makeThread({ threadId: 'th-b', title: 'B 会话', projectId: 'proj-B' });
+    cliMocks.listThreads.mockResolvedValue([threadB]);
+    cliMocks.readThread.mockResolvedValue({ thread: threadB, messages: [] });
+    const keyA = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-A' });
+    const keyB = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-B' });
+    const snapshots = new Map<string, unknown>([
+      [keyA, { version: 1, key: keyA, updatedAt: 100, activeIndex: 0, tabs: [{ draft: 'A 草稿', notePaths: [] }] }],
+      [keyB, { version: 1, key: keyB, updatedAt: 200, activeIndex: 0, tabs: [{ threadId: 'th-b', draft: 'B 草稿', notePaths: [] }] }],
+    ]);
+    const { view, root, settings } = setupView({ projectId: 'proj-B' }, undefined, snapshots);
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    expect(draft.value).toBe('B 草稿');
+
+    await (view as unknown as { flushSessionSnapshot: () => Promise<void> }).flushSessionSnapshot();
+    settings.projectId = 'proj-A';
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    cliMocks.readThread.mockResolvedValue({ thread: threadA, messages: [] });
+    view.backendChanged();
+    await waitReady(view);
+
+    expect(draft.value).toBe('A 草稿');
+    const state = view as unknown as { tabs: Array<{ threadId?: string }> };
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]!.threadId).toBeUndefined();
+    expect((snapshots.get(keyB) as { tabs: Array<{ draft: string }> }).tabs[0]!.draft).toBe('B 草稿');
+    await view.onClose();
+  });
+
+  it('searches, previews and inserts an existing assistant reply from the command palette (#32)', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: '架构评审', updatedAt: '2026-12-17T10:00:00Z' });
+    const threadB = makeThread({ threadId: 'th-b', title: '周报总结', updatedAt: '2026-12-16T10:00:00Z' });
+    cliMocks.listThreads.mockResolvedValue([threadA, threadB]);
+    cliMocks.readThread.mockImplementation(async args => {
+      const id = String(args.at(-1));
+      if (id === 'th-a') {
+        return {
+          thread: threadA,
+          messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: '建议拆分模块\n\n- 第一点' }],
+        };
+      }
+      return {
+        thread: threadB,
+        messages: [{ role: 'user', text: '问2' }, { role: 'assistant', text: '本周完成交互优化' }],
+      };
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 3, ch: 2 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-preview')?.textContent.includes('建议拆分模块') === true);
+    const palette = root.querySelector('.t3c-reply-palette')!;
+    expect(palette.hidden).toBe(false);
+    expect(root.querySelectorAll('.t3c-rp-item')).toHaveLength(2);
+    expect(root.querySelector('.t3c-rp-preview-meta')?.textContent).toContain('架构评审');
+
+    const search = root.querySelector('.t3c-rp-search')!;
+    search.value = '周报';
+    search.dispatchEvent(new FakeEvent('input'));
+    expect(root.querySelectorAll('.t3c-rp-item')).toHaveLength(1);
+    await waitUntil(() => root.querySelector('.t3c-rp-preview')?.textContent.includes('本周完成交互优化') === true);
+
+    root.querySelector('.t3c-rp-insert')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledWith('本周完成交互优化', cursor);
+    expect(palette.hidden).toBe(true);
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    expect(cliMocks.sendTurn).not.toHaveBeenCalled();
+    expect((Notice as unknown as { messages: string[] }).messages.at(-1)).toContain('已插入历史回复');
+
+    // Keyboard navigation: ArrowDown moves selection, Enter inserts selected reply
+    replaceSpy.mockClear();
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-preview')?.textContent.includes('建议拆分模块') === true);
+    const search2 = root.querySelector('.t3c-rp-search')!;
+    search2.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowDown' }));
+    await waitUntil(() => root.querySelector('.t3c-rp-preview')?.textContent.includes('本周完成交互优化') === true);
+    search2.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowUp' }));
+    await waitUntil(() => root.querySelector('.t3c-rp-preview')?.textContent.includes('建议拆分模块') === true);
+    search2.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledWith('建议拆分模块\n\n- 第一点', cursor);
+    expect(palette.hidden).toBe(true);
+
+    // Cancel leaves the note untouched
+    replaceSpy.mockClear();
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    root.querySelector('.t3c-rp-cancel')!.click();
+    await flush();
+    expect(palette.hidden).toBe(true);
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    // Target note changed while palette is open -> refuse insert
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    activeView.file = { path: 'other.md', name: 'other.md', basename: 'other' } as never;
+    root.querySelector('.t3c-rp-insert')!.click();
+    await flush();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(palette.hidden).toBe(true);
+    expect((Notice as unknown as { messages: string[] }).messages.at(-1)).toContain('目标笔记已切换');
+    await view.onClose();
+  });
+
+  it('offers starter prompts, auto-grows the composer, opens history with Mod+K and enriches session rows', async () => {
+    const thread = makeThread({ threadId: 'th-1', title: '知识库治理', updatedAt: '2026-11-27T11:45:00Z' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    const { view, root, doc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const starters = root.querySelectorAll('.t3c-starter-chip');
+    expect(starters.length).toBeGreaterThanOrEqual(3);
+    expect(starters.filter(chip => chip.textContent.includes('笔记')).length).toBeGreaterThanOrEqual(2);
+    const draft = root.querySelector('.t3c-textarea')!;
+    starters[0]!.click();
+    await flush();
+    expect(draft.value).toBe(starters[0]!.textContent);
+    expect((view as unknown as { activeTab: { draft: string } }).activeTab.draft).toBe(draft.value);
+    expect(doc.activeElement).toBe(draft);
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+
+    draft.scrollHeight = 96;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(draft.style.height).toBe('96px');
+
+    draft.focus();
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: draft }));
+    await flush();
+    const popover = root.querySelector('.t3c-history-popover')!;
+    expect(popover.hidden).toBe(false);
+    expect(doc.activeElement).toBe(popover.querySelector('input'));
+    const rowMeta = popover.querySelector('.t3c-session-meta');
+    expect(rowMeta?.textContent).toContain('codex · gpt-5.4');
+    expect(rowMeta?.textContent).toContain('15 分钟前');
+    expect(popover.querySelector('.t3c-session-title')?.textContent).toBe('知识库治理');
+
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(popover.hidden).toBe(true);
+
+    // Mod+K outside the sidebar must not hijack Obsidian shortcuts
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: doc.body }));
+    await flush();
+    expect(popover.hidden).toBe(true);
+
+    // Wide layout routes Mod+K to the persistent sidebar search instead of the hidden popover
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    draft.focus();
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: draft }));
+    await flush();
+    const wideSearch = root.querySelector('.t3c-wide-search')!;
+    expect(wideSearch.hidden).toBe(false);
+    expect(doc.activeElement).toBe(wideSearch.querySelector('input'));
+    await view.onClose();
+  });
+
+  it('rejects the history reply picker without an open note, while closed, or when offline', async () => {
+    cliMocks.listThreads.mockRejectedValueOnce(new Error('T3 CLI 不可用'));
+    const { view, app } = setupView();
+    await view.onOpen();
+    await waitUntil(() => {
+      const state = view as unknown as { ready: boolean; activeTab: { checking: boolean } };
+      return !state.ready && !state.activeTab.checking;
+    });
+    let tick = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1000;
+      return tick;
+    });
+    await expect(view.openHistoryReplyPicker()).rejects.toThrow('尚未连接 T3 Code');
+
+    await view.onClose();
+    await expect(view.openHistoryReplyPicker()).rejects.toThrow('侧栏尚未打开');
+
+    (app.workspace as unknown as { getMostRecentLeaf: () => null }).getMostRecentLeaf = () => null;
+    await expect(view.openHistoryReplyPicker()).rejects.toThrow('请先在编辑器中打开');
+  });
+
+  it('shrinks the composer when text is removed and never overwrites an existing draft from starter prompts', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.scrollHeight = 220;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(draft.style.height).toBe('180px');
+    expect(draft.style.overflowY).toBe('auto');
+    draft.scrollHeight = 60;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(draft.style.height).toBe('60px');
+    expect(draft.style.overflowY).toBe('hidden');
+
+    draft.value = '我自己的草稿';
+    draft.scrollHeight = 60;
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelectorAll('.t3c-starter-chip')[0]!.click();
+    await flush();
+    expect(draft.value).toBe('我自己的草稿');
+    await view.onClose();
+  });
+
+  it('keeps stashed drafts recoverable across a same-project backend reset', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: '会话 A' });
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    cliMocks.readThread.mockResolvedValue({ thread: threadA, messages: [] });
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '暂存后重置';
+    draft.dispatchEvent(new FakeEvent('input'));
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(threadA);
+    await waitUntil(() => !(view as unknown as { activeTab: { checking: boolean } }).activeTab.checking);
+    expect(root.querySelector('.t3c-draft-hint')!.hidden).toBe(false);
+
+    view.backendChanged();
+    await waitReady(view);
+    expect(root.querySelector('.t3c-draft-hint')!.hidden).toBe(false);
+    root.querySelector('.t3c-draft-return')!.click();
+    await waitUntil(() => draft.value === '暂存后重置');
+    expect((view as unknown as { activeTab: { threadId?: string } }).activeTab.threadId).toBeUndefined();
+    await view.onClose();
+  });
+
+  it('cancels in-flight reply picker loads when backend changes and rejects stale editor views (#32)', async () => {
+    const threadA = makeThread({ threadId: 'th-a', title: '会话 A' });
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    let resolveRead: ((value: unknown) => void) | undefined;
+    cliMocks.readThread.mockImplementationOnce(() => new Promise(res => { resolveRead = res; }));
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    activeView.editor.getCursor = () => ({ line: 0, ch: 0 });
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+
+    const opening = view.openHistoryReplyPicker();
+    await waitUntil(() => typeof resolveRead === 'function');
+    view.backendChanged();
+    await waitReady(view);
+    resolveRead!({ thread: threadA, messages: [{ role: 'assistant', text: '过期回复' }] });
+    await opening;
+    expect(root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
+
+    cliMocks.readThread.mockImplementation(async () => ({
+      thread: threadA,
+      messages: [{ role: 'assistant', text: '有效回复' }],
+    }));
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    expect(root.querySelector('.t3c-rp-search')!.getAttribute('aria-activedescendant')).toBe('t3c-rp-opt-0');
+
+    // Same path but a different editor/view instance must not receive the insert
+    const otherView = new (MarkdownView as unknown as new () => MarkdownView)();
+    otherView.file = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' } as never;
+    (app.workspace as unknown as { getMostRecentLeaf: () => { view: unknown } }).getMostRecentLeaf = () => ({ view: otherView });
+    root.querySelector('.t3c-rp-insert')!.click();
+    await flush();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
+    expect((Notice as unknown as { messages: string[] }).messages.at(-1)).toContain('目标笔记已切换');
     await view.onClose();
   });
 });

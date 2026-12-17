@@ -214,3 +214,28 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **待用户确认的远端操作**：
   1. 在 GitHub 关闭 9 个已完成旧 Issue（`#1–#8`、`#10`）并附实证说明；
   2. 推送 `fix/triage-backlog-issues` 分支并创建 Pull Request（关联 `Fixes #9, #11, #12, #17, #18, #19, #20, #21, #22, #23, #24, #25, #26`），由用户审阅后合并。
+
+
+---
+
+## 2026-12-17 — 侧栏交互体验优化（分支 `feat/ui-interaction-ux`）
+
+- **状态**：已按实施计划 [2026-12-17-ui-interaction-ux.md](superpowers/plans/2026-12-17-ui-interaction-ux.md) 完成交互体验优化实现、独立只读 Code Review 问题闭环与全量门禁校验；`main` 未修改，正式 Obsidian Vault 未触碰，仅本地分支提交，未推送远端。
+- **完成内容**：
+  - **Open Issue 闭环**：
+    - `#30`：底部「当前笔记引用」按钮同步 `aria-pressed` 与无障碍名称（含开关状态与文件名），键盘可聚焦切换。
+    - `#29`：离线、重连、读取会话或发送中，「当前标签新建会话」与宽栏「新会话」按钮禁用并通过 `title`/`aria-label` 说明原因。
+    - `#28`：弹出历史与宽栏列表切换会话时，未发送草稿与 `@` 引用附件按会话暂存；输入区上方提示条支持一键「返回」原会话恢复草稿与附件；`keepDraft` 克隆流程保持原行为。
+    - `#31`：新增 [src/ui/session-snapshot.ts](../src/ui/session-snapshot.ts) 白名单清洗与容量上限；插件在 `data.json` 的 `sessionSnapshots` 中按「Vault + T3 项目」隔离保存标签、活动标签、草稿、笔记路径引用与模型选择（不保存笔记正文、配对码或凭据），`updateSettings` 先刷新快照再切换设置且设置保存不覆盖快照；重载后恢复标签与草稿且不自动发送；失效会话保留草稿并提示「已不存在」；切换项目恢复对应项目快照或空白标签。
+    - `#32`：新增命令 `insert-history-reply`「搜索并插入 T3-Codian 历史回复到当前笔记」；新增 [src/ui/history-replies.ts](../src/ui/history-replies.ts) 汇总/过滤纯函数与侧栏覆盖层命令面板（搜索、`↑/↓` 导航、`Enter` 插入、`Escape` 取消、`renderSafeMarkdown` 安全预览）；仅当目标笔记未切换时写入捕获光标并纳入撤销栈，不创建会话、不发送消息。
+  - **前沿交互细节**：空态上下文感知快捷提示芯片；输入框自动增高（44–180px）；聚焦侧栏时 `Ctrl/Cmd+K` 打开会话历史搜索；助手消息操作悬停/聚焦显现与流式行尾光标；插入成功 Notice；会话行两行信息层次（标题、状态点、`Agent · 模型 · 相对时间`，新增 `formatRelativeTime` 与 `starterPrompts`）。
+- **独立 Code Review 闭环（只读子 Agent）**：
+  - 审查确认持久化快照仅含白名单字段（无笔记正文/配对码/凭据）、笔记路径仅通过 Vault 列表解析、回复预览复用 `renderSafeMarkdown` 净化。
+  - 已修复项：`updateSettings` 序列化计算并同步捕获旧项目快照（修复队列重入死锁与并发设置覆盖）；保存路径不再静默截断长草稿（加载侧上限 200,000 字符，保存保留全文）；输入框自动增高可回缩；回复选择器增加 `replyLoadSeq` + `backendRevision` + 项目键竞态守卫、并行读取（单线程 2.5s 上限）与 `openThread` 同步异常保护、按捕获的 `MarkdownView`/`Editor` 实例身份校验目标、`aria-activedescendant`/`role=combobox` 关联、插入后焦点回到编辑器；宽栏布局 `Ctrl/Cmd+K` 路由到宽栏搜索；同项目后端重置保留暂存草稿、`keepDraft` 克隆不丢弃已暂存草稿（支持同键草稿互换）；快捷提示不覆盖已有草稿；`@` 挂载后即时调度快照；`__proto__`/`constructor` 键防护；会话行签名补全 Provider/模型；修复对应回归测试（新增 6 条测试）。
+- **验证结果（最终代码改动后实跑）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
+  - `npm run test:coverage`：**`27` 个测试文件 / `170` 条测试全过**（总覆盖率 `92.21%` Stmts / `83.37%` Branch / `94.48%` Funcs；`history-replies.ts`、`sidebar-model.ts` 100% Stmts，`session-snapshot.ts` 99.21% Stmts，`ObsidianT3CodeView.ts` 92%+ Stmts）
+  - `npm run build` + `verify-bundle.mjs`：`main.js` **`182,004` 字节**（`< 204,800` 字节上限）
+
+- **发布准备（2026-12-17）**：经用户确认，版本号升至 `0.2.0`（`package.json`、`manifest.json`、`package-lock.json`，提交 `35005ca`，门禁全绿）；已推送分支 `feat/ui-interaction-ux` 并创建 PR [#33](https://github.com/sido-meet/T3-Codian/pull/33)（关联 `#28`–`#32`）。合并权限归用户；合并后推送 `0.2.0` 标签将由 `.github/workflows/release.yml` 自动构建并创建 GitHub Release。

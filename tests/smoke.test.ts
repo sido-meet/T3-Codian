@@ -149,3 +149,101 @@ it('reveals an existing chat when older Obsidian returns void', async () => {
   expect(() => command.callback()).not.toThrow();
   await vi.waitFor(() => expect(workspace.revealedLeaves).toHaveLength(2));
 });
+
+describe('T3-Codian session snapshot storage and history reply command', () => {
+  it('restores sanitized snapshots on load and preserves them across settings saves', async () => {
+    const { normalizeSettings } = await import('../src/settings');
+    const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+    vi.spyOn(plugin, 'loadData').mockResolvedValue({
+      ...normalizeSettings(null),
+      sessionSnapshots: {
+        '/vault::proj-1': {
+          version: 1,
+          key: '/vault::proj-1',
+          updatedAt: 100,
+          activeIndex: 0,
+          pairingCode: 'secret-pair',
+          tabs: [{ threadId: 'th-1', draft: 'kept draft', notePaths: ['a.md'], bearerToken: 'tok-secret' }],
+        },
+      },
+    });
+    const saveSpy = vi.spyOn(plugin, 'saveData').mockResolvedValue(undefined);
+    await plugin.onload();
+
+    expect(plugin.getSessionSnapshot('/vault::proj-1')).toEqual({
+      version: 1,
+      key: '/vault::proj-1',
+      updatedAt: 100,
+      activeIndex: 0,
+      tabs: [{ threadId: 'th-1', draft: 'kept draft', notePaths: ['a.md'] }],
+    });
+    expect(JSON.stringify(plugin.getSessionSnapshot('/vault::proj-1'))).not.toContain('secret');
+
+    await plugin.saveSessionSnapshot('/vault::proj-2', {
+      version: 1,
+      key: '/vault::proj-2',
+      updatedAt: 200,
+      activeIndex: 0,
+      tabs: [{ draft: 'second', notePaths: [] }],
+    });
+    expect(plugin.getSessionSnapshot('/vault::proj-2')?.tabs[0]?.draft).toBe('second');
+    const savedAfterSnapshot = saveSpy.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(Object.keys(savedAfterSnapshot.sessionSnapshots as object).sort()).toEqual(['/vault::proj-1', '/vault::proj-2']);
+    expect((savedAfterSnapshot as { cliPath?: unknown }).cliPath).toBe(plugin.settings.cliPath);
+
+    await plugin.updateSettings({ includeNote: true });
+    const savedAfterSettings = saveSpy.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(savedAfterSettings.includeNote).toBe(true);
+    expect(Object.keys(savedAfterSettings.sessionSnapshots as object).sort()).toEqual(['/vault::proj-1', '/vault::proj-2']);
+
+    const callsBefore = saveSpy.mock.calls.length;
+    await plugin.saveSessionSnapshot('/vault::bad', { version: 1, key: '/vault::bad', tabs: [] });
+    expect(saveSpy.mock.calls.length).toBe(callsBefore);
+    expect(plugin.getSessionSnapshot('/vault::bad')).toBeUndefined();
+  });
+
+  it('registers the history reply insert command', async () => {
+    const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+    await plugin.onload();
+    expect(plugin).toHaveProperty('commands', expect.arrayContaining([
+      { id: 'insert-history-reply', name: '搜索并插入 T3-Codian 历史回复到当前笔记', callback: expect.any(Function) },
+    ]));
+    const insertCommand = getRegisteredCommands(plugin).find(command => command.id === 'insert-history-reply')!;
+    expect(() => insertCommand.callback()).not.toThrow();
+    const workspace = plugin.app.workspace as unknown as { revealedLeaves: unknown[] };
+    await vi.waitFor(() => expect(workspace.revealedLeaves).toHaveLength(1));
+  });
+});
+
+it('flushes view snapshots under the previous project before applying backend settings changes', async () => {
+  const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+  await plugin.onload();
+  const saveSpy = vi.spyOn(plugin, 'saveData').mockResolvedValue(undefined);
+  const view = getRegisteredViews(plugin)[0]!.factory({}) as unknown as {
+    captureSessionSnapshot: () => unknown;
+    backendChanged: () => void;
+  };
+  const oldSnapshot = {
+    version: 1,
+    key: '/vault::old-proj',
+    updatedAt: 1,
+    activeIndex: 0,
+    tabs: [{ draft: 'old draft', notePaths: [] }],
+  };
+  const capture = vi.fn(() => oldSnapshot);
+  const backendChanged = vi.fn();
+  view.captureSessionSnapshot = capture;
+  view.backendChanged = backendChanged;
+  const workspace = plugin.app.workspace as unknown as { getLeavesOfType: (type: string) => unknown[] };
+  workspace.getLeavesOfType = () => [{ view }];
+
+  await plugin.updateSettings({ projectId: 'new-proj' });
+
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(backendChanged).toHaveBeenCalledTimes(1);
+  expect(plugin.settings.projectId).toBe('new-proj');
+  expect(plugin.getSessionSnapshot('/vault::old-proj')?.tabs[0]?.draft).toBe('old draft');
+  const saved = saveSpy.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+  expect(Object.keys(saved.sessionSnapshots as object)).toContain('/vault::old-proj');
+  expect(saved.projectId).toBe('new-proj');
+});

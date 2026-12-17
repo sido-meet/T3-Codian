@@ -420,3 +420,36 @@ export function formatElapsedMs(elapsedMs: number): string {
   const seconds = String(totalSeconds % 60).padStart(2, '0');
   return `耗时 ${minutes}:${seconds}`;
 }
+
+/** Format an ISO timestamp as a compact relative label for session rows. */
+export function formatRelativeTime(iso?: string, nowMs = Date.now()): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffMs = nowMs - ts;
+  if (diffMs < 60_000) return '刚刚';
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
+  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)} 小时前`;
+  if (diffMs < 172_800_000) return '昨天';
+  if (diffMs < 7 * 86_400_000) return `${Math.floor(diffMs / 86_400_000)} 天前`;
+  return iso.slice(0, 10);
+}
+
+const NOTE_STARTER_PROMPTS = [
+  '总结当前笔记的要点',
+  '找出当前笔记里的逻辑漏洞',
+  '把选中的段落改写得更清晰',
+  '基于当前笔记生成大纲',
+] as const;
+
+const GENERIC_STARTER_PROMPTS = [
+  '解释一个概念或术语',
+  '起草一份结构化大纲',
+  '检查一段文字的逻辑漏洞',
+  '列出解决这个问题的步骤',
+] as const;
+
+/** Context-aware starter prompts for the empty conversation state (filling only, never auto-send). */
+export function starterPrompts(hasNote: boolean): string[] {
+  return [...(hasNote ? NOTE_STARTER_PROMPTS : GENERIC_STARTER_PROMPTS)];
+}
