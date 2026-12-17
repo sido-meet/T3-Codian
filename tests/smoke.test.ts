@@ -11,6 +11,7 @@ interface RegisteredView {
 interface RegisteredCommand {
   id: string;
   name: string;
+  hotkeys?: Array<{ modifiers: string[]; key: string }>;
   callback: () => void;
 }
 
@@ -213,6 +214,21 @@ describe('T3-Codian session snapshot storage and history reply command', () => {
     const workspace = plugin.app.workspace as unknown as { revealedLeaves: unknown[] };
     await vi.waitFor(() => expect(workspace.revealedLeaves).toHaveLength(1));
   });
+});
+
+it('registers the session search command with an Alt+K default hotkey and opens sidebar search (#39)', async () => {
+  const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+  await plugin.onload();
+  const command = getRegisteredCommands(plugin).find(entry => entry.id === 'search-sessions');
+  expect(command).toMatchObject({
+    id: 'search-sessions',
+    name: '搜索 T3-Codian 会话历史',
+    hotkeys: [{ modifiers: ['Alt'], key: 'K' }],
+    callback: expect.any(Function),
+  });
+  expect(() => command!.callback()).not.toThrow();
+  const workspace = plugin.app.workspace as unknown as { revealedLeaves: unknown[] };
+  await vi.waitFor(() => expect(workspace.revealedLeaves).toHaveLength(1));
 });
 
 it('flushes view snapshots under the previous project before applying backend settings changes', async () => {

@@ -7,6 +7,7 @@ import {
   type BackendCapabilities,
   type BackendEvent,
   type BackendModelSelection,
+  type OlderSettledPage,
   type ProviderDescriptor,
   type SendMessageInput,
   type T3Backend,
@@ -112,6 +113,7 @@ export class T3BackendManager {
         await this.cliBackend.verifyWorkspaceProjectBinding(this.configuredProjectId);
       }
       this.activeBackend = this.cliBackend;
+      this.store.setOlderSettled(undefined);
       this.store.setConnection('fallback-cli', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
       const [providers, threads] = await Promise.all([
         this.cliBackend.getProviders(),
@@ -183,6 +185,7 @@ export class T3BackendManager {
         await this.cliBackend.verifyWorkspaceProjectBinding(this.configuredProjectId);
       }
       this.activeBackend = this.cliBackend;
+      this.store.setOlderSettled(undefined);
       this.store.setConnection('fallback-cli', caps, fallbackReason);
       const [providers, threads] = await Promise.all([
         this.cliBackend.getProviders(),
@@ -235,6 +238,14 @@ export class T3BackendManager {
     const threads = await this.activeBackend.listThreads(this.configuredProjectId);
     this.store.setThreads(threads);
     return threads;
+  }
+
+  async loadOlderThreads(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage> {
+    const backend = this.activeBackend;
+    if (!backend.loadOlderThreads || this.store.getSnapshot().capabilities.supportsOlderSettled !== true) {
+      throw new Error('当前连接不支持加载更早会话。');
+    }
+    return backend.loadOlderThreads(input);
   }
 
   async openThread(threadId: string, onEvent?: (event: BackendEvent) => void): Promise<{ unsubscribe: () => void }> {
