@@ -239,3 +239,36 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run build` + `verify-bundle.mjs`：`main.js` **`182,004` 字节**（`< 204,800` 字节上限）
 
 - **发布准备（2026-12-17）**：经用户确认，版本号升至 `0.2.0`（`package.json`、`manifest.json`、`package-lock.json`，提交 `35005ca`，门禁全绿）；已推送分支 `feat/ui-interaction-ux` 并创建 PR [#33](https://github.com/sido-meet/T3-Codian/pull/33)（关联 `#28`–`#32`）。合并权限归用户；合并后推送 `0.2.0` 标签将由 `.github/workflows/release.yml` 自动构建并创建 GitHub Release。
+
+---
+
+## 2026-12-17 — UI 审计 10 项 Issue 修复（分支 `fix/ui-audit-issues`，基于 `feat/ui-interaction-ux`）
+
+- **状态**：已完成 GitHub Issue `#34`–`#43` 的按优先级修复、回归测试补充与隔离 Obsidian 1.15.1 实机验收；`main` 未修改，正式 Obsidian Vault 未触碰，尚未推送远端。
+- **已修复 Issue**：
+  - **P1**：`#34`（`RpcBackend` 识别 WS `resolvedRepositoryIdentityRoots` 富化快照并按 id 合并、恢复快照合并、项目解析期间不写空线程、解析失败时回退全量快照；修复重连/订阅后会话列表被 3 项目分片覆盖为空的问题）；`#35`（`handleStoreUpdate` 触发 `renderSessionLists()`，历史弹层/宽栏列表随 store 实时刷新）。
+  - **P2**：`#36`（解析 `olderSettled` 游标/计数；新增 `RpcBackend.loadOlderThreads` → `orchestration.getOlderSettledThreads` 与 `T3BackendManager` 代理；store 暴露 `olderSettled`；侧栏「加载更早会话（还有 N 条）」与加载/失败重试 UI；`CliThread.settledAt`）；`#37`（窄栏模型弹层改单列两段式：Agent 横排、筛选框占满行、模型名换行、思考度横向胶囊；模型行 `is-selected`/`aria-pressed`/✓；当前模型不在目录时列表顶部提示）；`#38`（权限 Chip 始终带 `aria-label`/`title`；新会话权限弹层明确说明项目默认权限来源与未提供默认值；会话态行按钮 `aria-pressed`）；`#39`（新增 Obsidian 命令 `search-sessions`「搜索 T3-Codian 会话历史」默认 `Alt+K`，移除 document 级 Mod+K 抢占；`openSessionSearch()` 按窄/宽布局路由）。
+  - **P3**：`#40`（以输入框锚定的内联 `t3c-mention-popover` 替代 `FuzzySuggestModal`：`@query` 实时过滤、↑↓/Enter/Tab/Esc、当前笔记置顶并标注、已挂载去重、选择后清理 `@query` 并生成 chip、焦点回归输入框）；`#41`（连续助手段落合并为一条回复，仅末段提供整条复制/插入；`parseTurnItem` 提取 `detail` 与限长 `body`（思考文本/命令输出）；turn pill 升级为可展开 `button[aria-expanded]` 详情）；`#42`（非活动标签显示标题缩写 + `aria-label="切换到：<标题>"`，所有标签带关闭 ×）；`#43`（placeholder 按布局切换短版/完整快捷键提示；草稿提示显示来源会话标题与字数/引用数并带 tooltip；历史回复选择器短占位与元信息换行）。
+- **文档**：更新 [README.md](../README.md) 对应交互说明；新增实施计划 [2026-12-17-ui-audit-issues.md](superpowers/plans/2026-12-17-ui-audit-issues.md)。
+- **验证结果（最终代码改动后实跑）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
+  - `npm run test:coverage`（PowerShell 规范 cwd；Bash 小写盘符 cwd 会导致 Vitest `all` 文件重复统计）：`27` 个测试文件 / `183` 条测试全过（总覆盖率 `92.43%` Stmts / `83.2%` Branch / `94.58%` Funcs；`src/context.ts`、`src/t3/rpc.ts`、`src/t3/transcript.ts` 阈值通过）
+  - `npm run build` + `verify-bundle.mjs`：`main.js` `197,455` 字节（`< 204,800` 字节上限，余量 `7,345` 字节）
+- **隔离 Obsidian 1.15.1 + agent-browser 实机验收**（独立 `--user-data-dir` + CDP + 临时 test-vault + 本机 T3 Server `0.1.17-nightly.20261217.6347`）：
+  - `#34`：修改 `serverUrl` 触发断开（`fallback-cli` 且 `olderSettled` 被清空）→ 恢复；`resolvedProjectId` 全程保持、`phase=connected-rpc` 后线程列表自动恢复为 3 条且从不出现空列表（无手动刷新）；应用 `omitOlderSettled`/`omitIdleSubagents` 后列表不再混入 17 条空闲 subagent 子线程（与 T3 Code Web 口径一致）。
+  - `#35`：历史弹层打开时向 store 注入临时线程，列表即时出现并在移除后消失。
+  - `#36`：历史列表展示当前项目 3 条用户会话；注入 `olderSettled.count=5` 后出现「加载更早会话（还有 5 条）」，点击真实调用 `orchestration.getOlderSettledThreads`（含 `limit:0` 计数刷新）成功，游标推进为 `before=2026-12-07T13:18:52.144Z · threadId=13bda81b-…`，剩余计数归 0 且无报错。
+  - `#37`：300px 面板筛选框宽 234px、「当前模型未在目录中找到」顶部可见、选中模型带 ✓ 与 `aria-pressed=true`、思考度胶囊高 24px 横排；240px 面板筛选框宽 174px、弹层宽 196px、模型名完整换行不截断；700px 宽栏恢复三列（36/108px）。
+  - `#38`：新会话权限 Chip `aria-label="运行权限：新会话将继承 T3 Code 项目默认权限"` 且弹层含默认权限说明；活动会话显示 `运行权限：完全访问` 且弹层仅「完全访问」行标注「当前生效」。
+  - `#39`：命令面板注册 `search-sessions`（hotkey `Alt+K`）；窄栏真实按 `Alt+K` 打开历史弹层并聚焦搜索框，宽栏 `Alt+K` 展开宽栏搜索框。
+  - `#40`：真实键入 `@` 后输入框内出现锚定弹层（当前笔记置顶标注，`aria-expanded=true`、`aria-activedescendant=t3c-mention-opt-0`），输入 `sec` 过滤为 `Notes/Second Note.md`，`Enter` 挂载为 `Second Note ×`、草稿清空、焦点回到输入框、未发送消息；输入 `@zzz` 无匹配时 `Enter` 仅关闭弹层并保留草稿，不发送。
+  - `#41`：打开真实历史线程：9 条助手段落归并为 6 个回复块（仅块末有操作）；`Thinking` pill 展开显示推理正文（详情高 194px），展开后焦点保留在原 pill（`data-item-id` 一致），命令/工具 pill 同样为 `button[aria-expanded]`。
+  - `#42`：多标签下非活动标签显示「借鉴」缩写 + `×`，`aria-label` 为「切换到：借鉴同类软件发现 10 个设计问题」，关闭按钮 `aria-label` 完整，直接点击非活动标签关闭按钮成功关闭。
+  - `#43`：窄栏占位为「输入消息（Enter 发送）」，宽栏为完整快捷键提示；草稿暂存提示「已暂存来自「新会话」的草稿（4 字）」且带同名 tooltip，「返回」恢复草稿；历史回复选择器短占位「搜索历史回复…」（完整说明保留在 `aria-label`）。
+  - 清理：隔离 Obsidian 实例停止、临时 profile 删除、`t3 auth session list --json` 核验 `t3-codian` 残留会话 `0` 条。
+- **远端与本地部署（2026-12-17 19:40）**：经用户确认，已推送分支 `fix/ui-audit-issues` 并创建堆叠 PR [#44](https://github.com/sido-meet/T3-Codian/pull/44)（base `feat/ui-interaction-ux`，先合并 #33 再合并 #44）；`#34`–`#43` 已按用户要求关闭并附 PR 说明。已通过 `scripts/deploy-obsidian.ps1` 将 PR 头提交 `fe64f12` 构建部署至 `E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`（`main.js` `197,455` B / `SHA256=A560BBD4…`、`styles.css` `37,245` B、`manifest.json` `296` B），部署备份 `C:\Users\<user>\AppData\Local\T3-Codian\backups\t3-codian-20261217-194019-825`，`data.json` 原样保留未改动。
+- **独立只读 Code Review（只读子 Agent）与闭环**：
+  - 结论：`0` Critical、`3` High、`7` Medium、`4` Low。
+  - 已修复全量 High/Medium 与关键 Low：`H1`（恢复快照只有 `resumable:true` 或全量两种语义——HTTP 全量/权威 WS 快照改为替换，仅带 `resolvedRepositoryIdentityRoots` 的富化快照合并；新增非可恢复重连替换与缺失项目回退全量测试）、`H2`（WS `subscribeShell` 按服务端能力携带 `omitOlderSettled`/`omitIdleSubagents`，替换快照无 `olderSettled` 时清空旧游标）、`H3`（CLI 降级/切换时清空 `olderSettled`，manager 在不支持时抛错，视图按 `supportsOlderSettled` 显示入口）、`M4`（游标补充 `threadId` 平局键 + 每页 `limit:0` 刷新精确计数）、`M5`（空项目列表在有更早会话/错误时仍显示入口）、`M6`（异步快照解析加入 `connectEpoch` 守卫，避免断连后旧回调写入状态）、`M7`（`loadOlderThreads` 在 `finally` 中复位 loading）、`M8`（`input`/`output` 结构化序列化与 `outputOmitted` 文案，测试改用真实 wire 形状）、`M9`（`@` 弹层在 keyup/click 重算光标、空匹配 Enter 仅关闭、`Tab` 行为与 textarea/option ARIA 属性）、`M10`（pill 切换后恢复键盘焦点；切换会话/标签清空展开态）、Low（标签缩写按 Unicode 码点截断、草稿提示回退标题、回复搜索 `aria-label` 完整描述）。
+

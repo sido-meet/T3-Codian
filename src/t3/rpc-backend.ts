@@ -8,6 +8,8 @@ import type {
   BackendCapabilities,
   BackendEvent,
   BackendModelSelection,
+  OlderSettledInfo,
+  OlderSettledPage,
   ProviderDescriptor,
   SendMessageInput,
   T3Backend,
@@ -16,6 +18,7 @@ import type {
 import type { CliThread } from './cli';
 import { discoverCliPath, discoverLocalServer, resolveT3Home, type DiscoveredServer } from './discovery';
 import {
+  parseOlderSettledPage,
   parseServerProviders,
   parseShellSnapshot,
   parseThreadSnapshot,
@@ -82,6 +85,7 @@ function toBackendCapabilities(caps: Record<string, unknown>): BackendCapabiliti
     supportsApprovals: true,
     supportsContextUsage: true,
     supportsQuotaUsage: true,
+    supportsOlderSettled: caps.shellOlderSettled === true,
   };
 }
 
@@ -132,6 +136,9 @@ export class RpcBackend implements T3Backend {
   private shellLoaded = false;
   private shellProjects: Array<{ id: string; title: string; workspaceRoot: string }> = [];
   private shellThreads: CliThread[] = [];
+  private olderSettledInfo?: OlderSettledInfo;
+  private shellProjectResolved = false;
+  private recoveringShell = false;
   private providers: ProviderDescriptor[] = [];
 
   private readonly threadSubs = new Map<string, ThreadSubscriptionState>();
@@ -329,23 +336,85 @@ export class RpcBackend implements T3Backend {
   }
 
   private syncThreadsToStore(): void {
+    if (!this.shellProjectResolved) return;
     this.options.store?.setThreads(this.filteredThreads());
   }
 
-  private async fetchShellSnapshot(resumeFrom?: number): Promise<void> {
+  private syncOlderSettledToStore(): void {
+    if (!this.shellProjectResolved) return;
+    const info = this.olderSettledInfo;
+    if (!info) {
+      this.options.store?.setOlderSettled(undefined);
+      return;
+    }
+    const count = info.counts.find(c => c.projectId === this.resolvedProjectId)?.count ?? 0;
+    this.options.store?.setOlderSettled({ before: info.before, ...(info.threadId ? { threadId: info.threadId } : {}), asOfSequence: info.asOfSequence, count });
+  }
+
+  private async requestShellSnapshot(resumeFrom?: number) {
     const qs = new URLSearchParams({ omitIdleSubagents: '1', omitOlderSettled: '1' });
     if (resumeFrom !== undefined && resumeFrom > 0) {
       qs.set('resumeFrom', String(resumeFrom));
     }
     const raw = await this.httpJson(`/api/orchestration/shell?${qs.toString()}`, { isOrchestration: true });
-    const parsed = parseShellSnapshot(raw);
+    return parseShellSnapshot(raw);
+  }
+
+  private applyShellSnapshot(parsed: ReturnType<typeof parseShellSnapshot>, merge: boolean): void {
+    if (merge) {
+      const projects = new Map(this.shellProjects.map(p => [p.id, p] as const));
+      for (const p of parsed.projects) projects.set(p.id, p);
+      this.shellProjects = [...projects.values()];
+      const threads = new Map(this.shellThreads.map(t => [t.threadId, t] as const));
+      for (const t of parsed.threads) threads.set(t.threadId, t);
+      this.shellThreads = [...threads.values()];
+    } else {
+      this.shellProjects = parsed.projects;
+      this.shellThreads = parsed.threads;
+    }
+    this.shellSequence = Math.max(this.shellSequence, parsed.snapshotSequence);
+    if (parsed.olderSettled) this.olderSettledInfo = parsed.olderSettled;
+    else if (!merge) this.olderSettledInfo = undefined;
+  }
+
+  private async resolveSnapshotAndSync(): Promise<void> {
+    const epoch = this.connectEpoch;
+    this.shellProjectResolved = false;
+    await this.resolveEffectiveProjectId();
+    if (epoch !== this.connectEpoch) return;
+    this.shellProjectResolved = true;
+    if (!this.resolvedProjectId && this.workspacePath && !this.recoveringShell) {
+      await this.recoverShellSnapshot(epoch);
+      return;
+    }
+    this.syncOlderSettledToStore();
+    this.syncThreadsToStore();
+  }
+
+  /** If a snapshot cannot name the current project, re-read a full snapshot once before publishing. */
+  private async recoverShellSnapshot(epoch = this.connectEpoch): Promise<void> {
+    this.recoveringShell = true;
+    try {
+      const full = await this.requestShellSnapshot();
+      if (epoch !== this.connectEpoch) return;
+      if (!full.resumable) this.applyShellSnapshot(full, false);
+      await this.resolveEffectiveProjectId();
+    } finally {
+      this.recoveringShell = false;
+    }
+    if (epoch !== this.connectEpoch) return;
+    this.shellProjectResolved = true;
+    this.syncOlderSettledToStore();
+    this.syncThreadsToStore();
+  }
+
+  private async fetchShellSnapshot(resumeFrom?: number): Promise<void> {
+    const parsed = await this.requestShellSnapshot(resumeFrom);
     this.shellLoaded = true;
     if (parsed.resumable) return;
-    this.shellSequence = parsed.snapshotSequence;
-    this.shellProjects = parsed.projects;
-    this.shellThreads = parsed.threads;
-    await this.resolveEffectiveProjectId();
-    this.syncThreadsToStore();
+    // HTTP resumeFrom answers either `{ resumable: true }` or a full authoritative snapshot.
+    this.applyShellSnapshot(parsed, false);
+    await this.resolveSnapshotAndSync();
   }
 
   private handleShellStreamItem(rawItem: unknown): void {
@@ -354,13 +423,12 @@ export class RpcBackend implements T3Backend {
     if (kind === 'snapshot') {
       const parsed = parseShellSnapshot(item.snapshot);
       this.shellLoaded = true;
-      this.shellSequence = parsed.snapshotSequence;
-      this.shellProjects = parsed.projects;
-      this.shellThreads = parsed.threads;
-      const epoch = this.connectEpoch;
-      void this.resolveEffectiveProjectId().then(() => {
-        if (epoch === this.connectEpoch && !this.intentionalClose) this.syncThreadsToStore();
-      });
+      if (parsed.resumable) return;
+      // Enrichment refreshes reuse `kind: 'snapshot'` with only changed projects and no threads;
+      // they must be merged. Authoritative snapshots arrive before `synchronized` and replace.
+      const isEnrichmentRefresh = item.resolvedRepositoryIdentityRoots !== undefined;
+      this.applyShellSnapshot(parsed, isEnrichmentRefresh);
+      void this.resolveSnapshotAndSync().catch(() => undefined);
       return;
     }
     if (kind === 'snapshot-required') {
@@ -397,8 +465,14 @@ export class RpcBackend implements T3Backend {
           ? [...this.shellProjects, nextProj]
           : this.shellProjects.map(existing => existing.id === nextProj.id ? nextProj : existing);
         const epoch = this.connectEpoch;
+        this.shellProjectResolved = false;
         void this.resolveEffectiveProjectId().then(() => {
-          if (epoch === this.connectEpoch && !this.intentionalClose) this.syncThreadsToStore();
+          if (epoch !== this.connectEpoch) return;
+          this.shellProjectResolved = true;
+          if (!this.intentionalClose) {
+            this.syncOlderSettledToStore();
+            this.syncThreadsToStore();
+          }
         });
       }
     }
@@ -423,6 +497,8 @@ export class RpcBackend implements T3Backend {
     const shellPayload: Record<string, unknown> = {
       httpSnapshotFallback: true,
       requestCompletionMarker: true,
+      ...(this.serverCapabilities.shellOlderSettled === true ? { omitOlderSettled: true } : {}),
+      ...(this.serverCapabilities.shellThreadFamilies === true ? { omitIdleSubagents: true } : {}),
       ...(isReconnect && this.shellSequence > 0 ? { afterSequence: this.shellSequence } : {}),
     };
     const shellHandle = this.rpc.subscribe('orchestration.subscribeShell', shellPayload, chunk => {
@@ -697,6 +773,10 @@ export class RpcBackend implements T3Backend {
     this.cleanupSocketAndSubs();
     this.shellLoaded = false;
     this.shellSequence = 0;
+    this.olderSettledInfo = undefined;
+    this.shellProjectResolved = false;
+    this.options.store?.setOlderSettled(undefined);
+    this.options.store?.setOlderSettled(undefined);
 
     this.workspacePath = projectWorkspacePath.trim();
     this.requestedProjectId = projectId.trim();
@@ -757,6 +837,9 @@ export class RpcBackend implements T3Backend {
     this.cleanupSocketAndSubs();
     this.threadSubs.clear();
     this.pendingCreateThreads.clear();
+    this.olderSettledInfo = undefined;
+    this.shellProjectResolved = false;
+    this.options.store?.setOlderSettled(undefined);
     const { cliPath, t3Home } = this.getCliContext();
     await this.auth.revokeAndClear(cliPath, t3Home);
   }
@@ -781,6 +864,57 @@ export class RpcBackend implements T3Backend {
       await this.fetchShellSnapshot();
     }
     return this.filteredThreads(projectId || this.resolvedProjectId);
+  }
+
+  async loadOlderThreads(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage> {
+    if (!this.rpc) throw new Error('T3 RPC 尚未建立连接。');
+    if (!this.resolvedProjectId) throw new Error('尚未解析当前 T3 项目，无法加载更早会话。');
+    const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 20)));
+    const payload = {
+      before: { settledAt: input.before, ...(input.threadId ? { threadId: input.threadId } : {}) },
+      projectIds: [this.resolvedProjectId],
+      limit,
+    };
+    const result = await this.rpc.request('orchestration.getOlderSettledThreads', payload).result;
+    const page = parseOlderSettledPage(result, this.resolvedProjectId);
+    const merged = new Map(this.shellThreads.map(t => [t.threadId, t] as const));
+    for (const thread of page.threads) merged.set(thread.threadId, thread);
+    this.shellThreads = [...merged.values()];
+    this.shellSequence = Math.max(this.shellSequence, page.snapshotSequence);
+    const prev = this.olderSettledInfo;
+    if (prev) {
+      const last = page.threads.at(-1);
+      const nextBefore = last?.settledAt ?? prev.before;
+      const nextThreadId = last?.threadId ?? prev.threadId;
+      let asOfSequence = page.snapshotSequence;
+      let counts = prev.counts.map(c => c.projectId === this.resolvedProjectId
+        ? { ...c, count: page.threads.length === 0 ? 0 : Math.max(0, c.count - page.threads.length) }
+        : c);
+      if (page.threads.length > 0) {
+        // A limit:0 read returns exact remaining counts below the new cursor.
+        try {
+          const rawCounts = await this.rpc.request('orchestration.getOlderSettledThreads', {
+            before: { settledAt: nextBefore, ...(nextThreadId ? { threadId: nextThreadId } : {}) },
+            projectIds: [this.resolvedProjectId],
+            limit: 0,
+          }).result;
+          const countPage = parseOlderSettledPage(rawCounts, this.resolvedProjectId);
+          counts = countPage.counts;
+          asOfSequence = countPage.snapshotSequence || asOfSequence;
+        } catch {
+          // Keep the approximate decremented count when the count refresh fails.
+        }
+      }
+      this.olderSettledInfo = {
+        before: nextBefore,
+        ...(nextThreadId ? { threadId: nextThreadId } : {}),
+        asOfSequence,
+        counts,
+      };
+    }
+    this.syncOlderSettledToStore();
+    this.syncThreadsToStore();
+    return page;
   }
 
   async openThread(threadId: string, onEvent: (event: BackendEvent) => void): Promise<{ unsubscribe: () => void }> {
