@@ -287,5 +287,5 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run build` + `verify-bundle.mjs`：`main.js` `199,931` 字节（`< 204,800` 字节上限）
   - 隔离 overlap test-vault + agent-browser 实测：默认态权限 Chip 为「需要审批」；开启设置后非审批行可交互并显示「已解锁知识库目录权限…（高风险）」、选择「自动」后 Chip/aria 为「运行权限：自动」且标注「新会话使用」；关闭设置后立即恢复「知识库锁定」并清空待选模式。
 - **本地部署（2026-12-17 20:24）**：已重新部署至 `E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`（`main.js` `199,931` B / `SHA256=DF90F7F4…`、`styles.css` `37,245` B、`manifest.json` `296` B），备份 `C:\Users\Administrator\AppData\Local\T3-Codian\backups\t3-codian-20261217-202426-763`，`data.json` 原样保留。
-- **远端**：本次变更已追加至 PR [#44](https://github.com/sido-meet/T3-Codian/pull/44)；`#34`–`#43` 保持已关闭。
+- **远端**：本次变更通过 PR [#46](https://github.com/sido-meet/T3-Codian/pull/46)（base `main`）提交；此前的 `#34`–`#43` 修复已随 PR #44 → #45 合入 `main`。
 
