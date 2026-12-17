@@ -2,6 +2,41 @@
 
 All notable changes to **T3-Codian** (`t3-codian`) are documented in this file.
 
+## [0.2.1] - Unreleased
+
+### Added
+- Explicit high-risk setting **允许在知识库目录使用非「需要审批」权限（高风险）**, off by default. When enabled, projects that overlap the vault can use auto-accept-edits, auto, or full-access runtime modes, including permission preselection for new sessions; a warning explains that the agent may edit notes without per-action confirmation.
+
+### Fixed
+- Removed an unused `deltaSnapshot` fixture in `tests/rpc-backend.test.ts` that failed `@typescript-eslint/no-unused-vars` and kept `main` (and PR #45) red after merge.
+
+### UI & Accessibility (issues #34–#43)
+- Reconnect handling now merges enriched shell snapshots by id, replaces authoritative snapshots, keeps cached projects/threads, and falls back to a full snapshot when project resolution fails.
+- Session lists refresh from store updates; older settled sessions load on demand with cursor/count state and a retry path.
+- Narrow model picker reflows into a single column with a full-width filter; selected models expose `aria-pressed` and a check mark.
+- Permission chips always carry accessible names and tooltips; new-session permission popovers explain the T3 Code project default.
+- `Alt+K` opens session history search via an Obsidian command instead of a document-level `Mod+K` handler.
+- `@` mentions use an inline, input-anchored picker with filtering, `↑`/`↓`/`Enter`/`Tab`/`Esc`, current-note priority, and duplicate suppression.
+- Consecutive assistant paragraphs group into one reply; tool and thinking pills expand with `aria-expanded` and restore keyboard focus.
+- Inactive tabs show an abbreviated title, an accessible switch label, and a close button; composer placeholders adapt to narrow and wide layouts.
+
+### Documentation
+- Rewrote the README in English with a Chinese companion (`README.zh-CN.md`), added badges, original schematic illustrations, install paths, configuration, privacy, and troubleshooting.
+- Added release and unreleased entries to this changelog.
+
+## [0.2.0] - 2026-12-17
+
+### UI & Interaction
+- Added per-session draft stashing with a return banner for unsent drafts and `@` attachments.
+- Added session snapshots keyed by vault and T3 project: tabs, active tab, drafts, note paths, and model selection survive reloads; note bodies, pairing codes, and credentials are never stored.
+- Added the **Insert history reply** command: search assistant replies, preview sanitized Markdown, and insert at the captured cursor without creating a session or sending a message.
+- Added context-aware empty-state prompt chips, an auto-growing composer (44–180 px), streaming cursors, hover/focus reply actions, and two-line session rows with `Agent · model · relative time` metadata.
+- Bumped the plugin version to `0.2.0` and published the `0.2.0` GitHub release.
+
+### Verified
+- `npm run typecheck`, `npm run lint`, and `npm run test:coverage` pass (27 test files, 170 tests at release prep).
+- Production bundle: `main.js` 182,004 bytes, below the 204,800-byte limit.
+
 ## [0.1.0] - 2026-11-28 (`feat/sidebar-v2-redesign` Release Candidate)
 
 ### Architecture & Backend (`RPC First + CLI Fallback`)

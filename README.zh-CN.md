@@ -1,0 +1,223 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" width="72" height="72" alt="T3-Codian 图标">
+
+# T3-Codian
+
+**把本地编程 Agent 放进 Obsidian 侧栏。**
+
+在 Obsidian 桌面端原生右侧栏中连接本机 [T3 Code](https://github.com/pingdotgg/t3code)：流式接收回复、注入笔记上下文、内联审批工具调用，并把结果安全地写回笔记。
+
+[![最新版本](https://img.shields.io/github/v/release/sido-meet/T3-Codian?style=flat-square&label=release&color=7C3AED)](https://github.com/sido-meet/T3-Codian/releases)
+[![License](https://img.shields.io/github/license/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/sido-meet/T3-Codian?style=flat-square&color=7C3AED)](https://github.com/sido-meet/T3-Codian/stargazers)
+[![CI](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml/badge.svg)](https://github.com/sido-meet/T3-Codian/actions/workflows/ci.yml)
+[![Obsidian 1.5+](https://img.shields.io/badge/Obsidian-1.5%2B-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
+[![仅桌面端](https://img.shields.io/badge/platform-desktop%20only-475569?style=flat-square)](#系统要求)
+
+[快速开始](#快速开始) · [安装](#安装) · [使用](#使用) · [配置](#配置) · [隐私与安全](#隐私与安全) · [常见问题](#常见问题) · [English](README.md)
+
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.svg">
+  <img src="docs/images/hero-light.svg" alt="T3-Codian：笔记上下文经侧栏桥接到本机 T3 Code 及其 Agent" width="100%">
+</picture>
+
+> 示意图，非产品截图。
+
+## 为什么选择 T3-Codian
+
+- **用你自己的 Agent 和订阅。** 插件不转售 Token，也不经过云端代理；它只驱动你电脑上已经登录的 T3 Code 与 Agent —— Codex、Claude Agent、Antigravity，或 T3 Code 支持的任何 ACP Agent。
+- **笔记是上下文，不是复制粘贴。** 一键附带当前笔记或选区，输入 `@` 挂载其他笔记；所有读取都通过 Obsidian API，留在本地知识库中。
+- **在写作的地方完成审批。** 工具调用和运行权限变更以卡片形式出现在侧栏，审批模型与 T3 Code 一致。
+- **不会在后台改写笔记。** 插件只读笔记；只有你显式点击「插入到光标处」时才会写入，且可随时撤销。
+- **为长对话设计。** 多标签会话、历史搜索、更早会话分页、按会话暂存草稿、重载恢复。
+
+## 功能特性
+
+- **RPC 优先的流式连接。** 优先通过 WebSocket RPC 直连本机 T3 Code Server；服务或协议不可用时自动降级到 `t3` CLI。
+- **Agent / 模型 / 思考度选择。** 每个会话可独立切换 Agent、模型与思考度，并显示上下文窗口用量与账号额度。
+- **上下文注入。** 底部按钮附带当前笔记或选区；输入 `@` 挂载其他笔记。每次发送的上下文上限为 8,000 字符。
+- **内联审批与中途停止。** 在侧栏批准或拒绝命令，随时停止运行；工具调用与思考过程折叠为可展开条目。
+- **复制或插入回复。** 以 Markdown 复制整条回复，或通过 `editor.replaceRange` 插入到当前光标处（Ctrl/Cmd+Z 可撤销）。
+- **历史回复选择器。** 搜索当前项目的历史助手回复并插入当前笔记，不会新建会话或发送消息。
+- **会话历史搜索。** `Alt+K` 打开会话搜索；更早的已结算会话按需加载。
+- **草稿保护。** 切换会话时，未发送草稿与 `@` 附件按会话暂存，可一键返回继续编辑。
+- **重载恢复。** 按「Vault + T3 项目」恢复标签、活动标签、草稿与 `@` 笔记路径；不保存笔记正文、配对码或任何凭据。
+- **知识库安全边界。** 重叠目录默认强制「需要审批」；另有独立的高风险开关可解锁其他运行模式，并在界面内提示直接修改笔记的风险。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-illustration-dark.svg">
+  <img src="docs/images/sidebar-illustration-light.svg" alt="侧栏布局示意：会话列表、流式回复、工具调用、内联审批卡片与附带笔记的输入框" width="100%">
+</picture>
+
+> 布局示意，非产品截图。
+
+## 系统要求
+
+- **Obsidian 1.5 或更高版本**，且仅支持桌面端（Windows / macOS / Linux），不支持移动端。
+- **本机运行 T3 Code**，并支持 Orchestration Protocol v2。插件只是客户端，不会启动或内置 T3 Server。
+- **已在 T3 Code 中登录一个 Agent**，例如 Codex、Claude Agent 或 Antigravity。
+- 仅从源码构建时需要 **Node.js 22**。
+
+## 安装
+
+T3-Codian 尚未上架 Obsidian 社区插件市场，目前请使用 BRAT 或手动安装。
+
+### 方式 A —— BRAT（推荐）
+
+1. 安装并启用 **BRAT** 社区插件。
+2. 命令面板执行 **BRAT: Add a beta plugin for testing**。
+3. 输入 `sido-meet/T3-Codian` 并确认。
+4. 在 **设置 → 第三方插件** 中启用 **T3-Codian**。
+
+BRAT 会从最新 GitHub Release 拉取 `main.js`、`manifest.json`、`styles.css`。
+
+### 方式 B —— 手动安装
+
+1. 从 [最新 Release](https://github.com/sido-meet/T3-Codian/releases) 下载 `main.js`、`manifest.json`、`styles.css`。
+2. 创建目录 `<你的知识库>/.obsidian/plugins/t3-codian/`。
+3. 将三个文件复制进去。
+4. 重启 Obsidian，在 **设置 → 第三方插件** 中启用 **T3-Codian**。
+
+> 建议先在专用的测试库验证，并在替换文件前备份 `.obsidian`。
+
+### 方式 C —— 从源码构建
+
+```bash
+git clone https://github.com/sido-meet/T3-Codian.git
+cd T3-Codian
+npm ci
+npm run build
+```
+
+将生成的 `main.js` 连同 `manifest.json`、`styles.css` 复制到 `.obsidian/plugins/t3-codian/`。
+
+Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1)（支持 `-DryRun`、自动备份 `data.json`、SHA-256 校验）与 [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) 回滚。
+
+### 社区插件市场
+
+暂未上架。可以 Star / Watch 仓库关注进展。
+
+## 快速开始
+
+1. **启动 T3 Code**，并至少登录一个 Agent。
+2. **登记项目。** 在 T3 Code 中把知识库目录（或独立的代码目录）登记为项目。若目录与 Vault 重叠，请保持高风险开关关闭，让插件锁定为 **需要审批（approval-required）**。
+3. **安装插件**（任选上面的安装方式）。
+4. **打开侧栏**：点击左侧 Ribbon 消息图标，或执行命令「打开 T3-Codian 聊天面板」。
+5. **开始提问。** 使用底部按钮附带当前笔记或选区，输入 `@` 挂载其他笔记，回车发送。
+6. **审批、复制或插入。** 工具调用在侧栏内联显示；完成的回复可复制为 Markdown，或插入到当前光标处。
+
+## 使用
+
+### 布局与会话
+
+侧栏是响应式布局：宽度 `>= 600px` 时在聊天区旁显示持久化会话列表，窄栏自动折叠为单列。
+
+- 顶部可新开独立标签、在当前标签新建会话，并弹出历史会话列表。
+- 非活动标签显示标题缩写（悬停可看全名），并可直接关闭。
+- 会话按「时间 / Inbox」分组，支持关键词过滤。
+- 服务端还有更早的已结算会话时，显示「加载更早会话（还有 N 条）」。
+- `Alt+K`（可在 **设置 → 热键** 中改绑）打开会话历史搜索。
+
+### 笔记上下文
+
+- 底部按钮控制 **附带当前笔记**：存在选区时发送选区，否则发送笔记正文（上限 8,000 字符）。
+- 输入 `@` 打开内联笔记选择器：继续输入过滤，`↑/↓` 选择，`Enter`/`Tab` 挂载，`Esc` 关闭。
+- 已挂载的笔记显示为可删除的引用标签，当前笔记排在最前并带有标注。
+- 若当前笔记存在选区、但又显式 `@` 挂载同一笔记，插件会保留完整笔记正文作为补充上下文。
+
+### Agent、模型与权限
+
+- 工具栏依次提供 **Agent · 模型 · 思考度** 选择器；窄栏会自动改为紧凑的两段式布局。
+- 上下文窗口用量与账号额度指示器只展示服务端真实提供的数据。
+- 权限 Chip 打开当前生效的运行权限说明；新会话继承 T3 Code 项目的默认权限。
+- 项目与 Vault 重叠时，非审批模式会被阻止，除非在 T3 Code 中调整项目本身。
+
+### 流式、审批与回复
+
+- RPC 模式下逐字流式渲染，行尾显示流式光标。
+- **停止运行** 可中断当前运行。
+- 审批请求以内联卡片展示，可直接批准或拒绝，无需切回 T3 Code。
+- 连续的助手段落合并为一条回复，复制 / 插入操作只出现在末段。
+- 工具调用与思考过程是可展开的 Pill，包含命令、文本或输出摘要。
+- **插入到光标处** 通过编辑器 API 写入，支持撤销，并给出成功提示。
+
+### 历史与草稿
+
+- 命令面板「搜索并插入 T3-Codian 历史回复到当前笔记」：搜索当前项目的助手回复、预览安全渲染后的 Markdown，并插入到捕获的光标位置。
+- 未发送草稿与 `@` 引用按会话暂存；输入区上方提示来源会话、字数与引用数，并支持一键「返回」。
+- 重载 Obsidian 后恢复标签、活动标签、草稿与笔记引用，且不会自动发送。
+- 若恢复的会话已不存在，草稿会保留并提示；发送时创建新会话。
+
+## 配置
+
+打开 **设置 → 第三方插件 → T3-Codian**。修改后请点击 **保存设置** 生效。
+
+| 设置项 | 说明 |
+| --- | --- |
+| **后端连接模式** | 默认 **RPC 优先 + CLI 降级**；也可切换为 **仅使用 CLI**。 |
+| **T3 服务地址（可选）** | 留空时从 `<T3CODE_HOME>/userdata/server-runtime.json` 自动发现。自定义地址仅允许本机回环（`127.0.0.1`、`localhost`、`[::1]`）。 |
+| **T3 CLI 路径** | Windows 默认 `%USERPROFILE%\.t3\bin\t3.cmd`；其他平台使用 `PATH` 中的 `t3`。 |
+| **T3 项目目录** | 留空使用 Vault 根目录；填写绝对路径可绑定 Vault 外的独立项目。 |
+| **T3 项目 ID** | RPC 模式下可留空（按目录解析）；CLI 模式建议填写，避免匹配到上层项目。 |
+| **允许在知识库目录使用非「需要审批」权限（高风险）** | 默认关闭。当 T3 项目与当前知识库重叠时，仅允许「需要审批」；开启后可选择自动接受编辑 / 自动 / 完全访问（包括新会话预选），Agent 可能未经逐项确认直接修改笔记。建议仅为独立代码目录或你信任的仓库开启。 |
+| **默认 Provider 实例 ID** | 新会话使用的 Provider 实例，例如 `codex`。 |
+| **默认模型** | 新会话使用的模型，例如 `gpt-6-astra`。 |
+| **CLI 降级模型预设** | 仅 CLI 降级模式使用，每行一组：`provider \| model \| option=value`（例如 `codex \| gpt-6-astra \| reasoningEffort=high`）。 |
+| **手动一次性配对码（仅内存有效）** | 无法通过 CLI 自动签发短期会话时，用一次性配对码兑换内存凭据；不会写入 `data.json` 或 Vault。仅在 RPC 优先模式下可用。 |
+
+## 隐私与安全
+
+- **只读访问笔记。** 笔记通过 Obsidian API 与 Vault 文件列表解析，插件不会自行改写笔记。
+- **仅显式发送。** 请求只包含你的消息与主动附带的笔记/选区（上限 8,000 字符），发往本机 T3 Code，再由其转发给你配置的 Provider。
+- **凭据不落盘。** 会话票据短期有效且仅存内存；配对码不会写入 `data.json`、Vault 或日志；快照只保存标签、草稿与笔记路径，不保存笔记正文。
+- **知识库重叠保护（高风险开关默认关闭）。** 当 T3 项目路径与 Vault 重叠时，非审批运行模式会被拒绝，需要审批的发送会被阻止；只有在设置中显式开启高风险开关后，才可选择自动接受编辑 / 自动 / 完全访问。除非你信任该项目直接修改笔记，否则请保持关闭。
+- **渲染净化。** 助手 Markdown 会预净化并做 DOM 加固，阻止可执行代码块与不安全嵌入；超长回复降级为纯文本。
+- **无遥测。** 插件不含分析、崩溃上报或除本机 T3 Code 连接之外的网络请求。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img src="docs/images/architecture-light.svg" alt="架构示意：Obsidian 笔记上下文经 T3-Codian 桥接到本机 T3 Code 与 Agent，回复流回侧栏或编辑器" width="100%">
+</picture>
+
+> 示意图，非产品截图。实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 常见问题
+
+| 现象 | 排查与解决 |
+| --- | --- |
+| **未发现服务 / 自动进入 CLI 降级** | 确认 T3 Code 已启动；若监听自定义端口，填写 **T3 服务地址**（如 `http://127.0.0.1:3425`）并保存，然后点击横幅「重试」。 |
+| **提示不支持 Orchestration Protocol v2** | 本地 T3 Code 版本过旧，请升级到报告 `orchestrationProtocolVersion === 2` 的版本。 |
+| **仅 CLI 模式下配对码无法切换 RPC** | CLI-only 不会启用 WebSocket RPC。先切换为 **RPC 优先 + CLI 降级** 并保存，再配对。 |
+| **发送按钮禁用并要求审批** | 绑定的项目与 Vault 重叠。保持 `approval-required`，或在 T3 Code 中改用 Vault 外的目录。 |
+| **提示目录解析到了其他项目** | 检查 **T3 项目目录** 与 **T3 项目 ID** 是否指向同一个已登记项目。 |
+
+## 开发
+
+```bash
+npm ci
+npm run typecheck
+npm run lint
+npm run test:coverage
+npm run build
+```
+
+构建会生成 `main.js` 并执行 `scripts/verify-bundle.mjs`（包体上限、Obsidian external、版本一致性校验）。测试使用 Vitest 并启用覆盖率阈值。
+
+项目文档：[PRD](docs/PRD.md) · [架构](docs/ARCHITECTURE.md) · [状态](docs/STATUS.md) · [测试](docs/TESTING.md) · [工作流](docs/WORKFLOW.md)。
+
+## 路线图
+
+- 提交并上架 Obsidian 社区插件市场。
+- 插件界面与设置项的英文 i18n。
+- 基于真实知识库工作流的布局与无障碍优化。
+
+## 贡献
+
+欢迎 Issue 与聚焦的 Pull Request。提交 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。每个 PR 必须附上真实的 typecheck、lint、测试与构建输出，参见 PR 模板。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 T3-Codian Team
