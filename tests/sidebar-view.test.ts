@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '../src/settings';
 import type ObsidianT3CodePlugin from '../src/main';
 import type { CliThread } from '../src/t3/cli';
-import { App, FileSystemAdapter, FuzzySuggestModal, MarkdownView, Notice, type WorkspaceLeaf } from 'obsidian';
+import { App, FileSystemAdapter, MarkdownView, Notice, type WorkspaceLeaf } from 'obsidian';
 import { buildProjectStorageKey, sanitizeSessionSnapshot } from '../src/ui/session-snapshot';
 
 const cliMocks = vi.hoisted(() => {
@@ -785,7 +785,11 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(badges).toHaveLength(2);
     expect(badges[0]!.tagName).toBe('DIV');
     expect(badges[0]!.hasClass('is-expanded')).toBe(false);
-    expect(badges[0]!.querySelector('.t3c-tab-badge-select')!.textContent).toBe('1');
+    const inactiveSelect = badges[0]!.querySelector('.t3c-tab-badge-select')!;
+    expect(inactiveSelect.textContent).toBe('新会');
+    expect(inactiveSelect.getAttribute('aria-label')).toContain('切换到：');
+    expect(inactiveSelect.textContent).not.toBe('1');
+    expect(badges[0]!.querySelector('.t3c-tab-badge-close')).not.toBeNull();
     expect(badges[1]!.hasClass('is-expanded')).toBe(true);
     // Select & close are sibling buttons, never nested inside one another
     const closeBtn = badges[1]!.querySelector('.t3c-tab-badge-close')!;
@@ -800,7 +804,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     cliMocks.startThread.mockImplementationOnce(() => new Promise((_, rej) => { rejectSend = rej; }));
     root.querySelector('.t3c-send-btn')!.click();
     await waitUntil(() => typeof rejectSend === 'function');
-    root.querySelector('.t3c-tab-badge-close')!.click();
+    root.querySelectorAll('.t3c-tab-badge').find(b => b.hasClass('is-expanded'))!.querySelector('.t3c-tab-badge-close')!.click();
     rejectSend!(new Error('T3 CLI 请求已取消。'));
     await flush();
 
@@ -816,7 +820,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelectorAll('.t3c-tab-badge')[0]!.querySelector('.t3c-tab-badge-select')!.click();
     expect(draft.value).toBe('Tab 1 draft');
     root.querySelectorAll('.t3c-tab-badge')[1]!.querySelector('.t3c-tab-badge-select')!.click();
-    root.querySelector('.t3c-tab-badge-close')!.click();
+    root.querySelectorAll('.t3c-tab-badge').find(b => b.hasClass('is-expanded'))!.querySelector('.t3c-tab-badge-close')!.click();
     expect(root.querySelectorAll('.t3c-tab-badge')).toHaveLength(1);
     expect(draft.value).toBe('Tab 1 draft');
 
@@ -890,7 +894,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(msgRows[1]!.getAttribute('aria-label')).toBeNull();
 
     (app.workspace as unknown as { getMostRecentLeaf: () => null }).getMostRecentLeaf = () => null;
-    root.querySelector('[aria-label="插入当前光标处"]')!.click();
+    root.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
     await flush();
     const banner = root.querySelector('.t3c-banner')!;
     expect(banner.hidden).toBe(false);
@@ -1831,21 +1835,27 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const cachedReadSpy = vi.fn(async () => '第一段：选中上下文\n\n第二段：完整正文补充');
     (app.vault as unknown as { cachedRead: typeof cachedReadSpy }).cachedRead = cachedReadSpy;
 
-    vi.spyOn(FuzzySuggestModal.prototype, 'open').mockImplementation(function (this: FuzzySuggestModal<unknown>) {
-      const items = this.getItems();
-      if (items[0]) this.onChooseItem(items[0], new FakeEvent('click') as unknown as MouseEvent);
-    });
-
     await view.onOpen();
     await waitReady(view);
 
-    // Trigger @ note attachment picker for the same active note
+    // Trigger @ note attachment picker for the same active note (inline popover, Enter to attach)
     const draft = root.querySelector('.t3c-textarea')!;
-    draft.value = '@';
-    draft.selectionStart = 0;
-    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    const attachActiveNote = () => {
+      draft.value = '';
+      draft.selectionStart = 0;
+      draft.selectionEnd = 0;
+      draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+      draft.value = '@';
+      draft.selectionStart = 1;
+      draft.selectionEnd = 1;
+      draft.dispatchEvent(new FakeEvent('input'));
+      expect(root.querySelector('.t3c-mention-popover')?.hidden).toBe(false);
+      draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    };
+    attachActiveNote();
     expect(root.querySelector('.t3c-context-tray')?.hidden).toBe(false);
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    expect(draft.value).toBe('');
 
     // Case 1: with selection -> prompt has BOTH selection <note-context> AND full <attached-note>
     cliMocks.readThread.mockResolvedValue({
@@ -1863,9 +1873,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => !(view as unknown as { activeTab: { busy: boolean } }).activeTab.busy);
 
     currentSelection = '';
-    draft.value = '@';
-    draft.selectionStart = 0;
-    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    attachActiveNote();
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
     draft.value = '整篇提问';
     draft.dispatchEvent(new FakeEvent('input'));
@@ -2295,10 +2303,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const { view, root, app, saveSessionSnapshot } = setupView();
     const noteFile = { path: 'ref.md', name: 'ref.md', basename: 'ref' } as never;
     (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [noteFile];
-    vi.spyOn(FuzzySuggestModal.prototype, 'open').mockImplementation(function (this: FuzzySuggestModal<unknown>) {
-      const items = this.getItems();
-      if (items[0]) this.onChooseItem(items[0], new FakeEvent('click') as unknown as MouseEvent);
-    });
     await view.onOpen();
     await waitReady(view);
     const state = view as unknown as { tabs: Array<{ threadId?: string; checking: boolean }>; activeTab: { threadId?: string; checking: boolean } };
@@ -2307,7 +2311,15 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.value = '未发送草稿';
     draft.dispatchEvent(new FakeEvent('input'));
     draft.selectionStart = 0;
+    draft.selectionEnd = 0;
     draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    draft.value = '@未发送草稿';
+    draft.selectionStart = 1;
+    draft.selectionEnd = 1;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(root.querySelector('.t3c-mention-popover')?.hidden).toBe(false);
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    expect(draft.value).toBe('未发送草稿');
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
     await new Promise(resolve => setTimeout(resolve, 420));
     expect(saveSessionSnapshot).toHaveBeenCalled();
@@ -2323,8 +2335,9 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
     const hint = root.querySelector('.t3c-draft-hint')!;
     expect(hint.hidden).toBe(false);
-    expect(hint.textContent).toContain('已暂存');
-    expect(hint.textContent).toContain('上一个会话');
+    expect(hint.textContent).toContain('已暂存来自「新会话」的草稿');
+    expect(hint.textContent).toContain('5 字');
+    expect(hint.textContent).toContain('1 个引用');
 
     hint.querySelector('.t3c-draft-return')!.click();
     await waitUntil(() => state.activeTab.threadId === undefined && !state.activeTab.checking);
@@ -2556,7 +2569,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
-  it('offers starter prompts, auto-grows the composer, opens history with Mod+K and enriches session rows', async () => {
+  it('offers starter prompts, auto-grows the composer, opens history via the search command and enriches session rows', async () => {
     const thread = makeThread({ threadId: 'th-1', title: '知识库治理', updatedAt: '2026-11-27T11:45:00Z' });
     cliMocks.listThreads.mockResolvedValue([thread]);
     const { view, root, doc } = setupView();
@@ -2578,10 +2591,17 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.dispatchEvent(new FakeEvent('input'));
     expect(draft.style.height).toBe('96px');
 
+    expect(draft.placeholder).toContain('Enter 发送');
+    // Mod+K is owned by Obsidian (editor:insert-link) and must not be hijacked by the view.
     draft.focus();
     doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: draft }));
     await flush();
     const popover = root.querySelector('.t3c-history-popover')!;
+    expect(popover.hidden).toBe(true);
+
+    // The registered Obsidian command opens history search.
+    view.openSessionSearch();
+    await flush();
     expect(popover.hidden).toBe(false);
     expect(doc.activeElement).toBe(popover.querySelector('input'));
     const rowMeta = popover.querySelector('.t3c-session-meta');
@@ -2592,15 +2612,9 @@ describe('ObsidianT3CodeView V2 UI', () => {
     doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
     expect(popover.hidden).toBe(true);
 
-    // Mod+K outside the sidebar must not hijack Obsidian shortcuts
-    doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: doc.body }));
-    await flush();
-    expect(popover.hidden).toBe(true);
-
-    // Wide layout routes Mod+K to the persistent sidebar search instead of the hidden popover
+    // Wide layout routes the command to the persistent sidebar search instead of the hidden popover
     FakeResizeObserver.instances.at(-1)!.trigger(700);
-    draft.focus();
-    doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: draft }));
+    view.openSessionSearch();
     await flush();
     const wideSearch = root.querySelector('.t3c-wide-search')!;
     expect(wideSearch.hidden).toBe(false);
@@ -2713,6 +2727,387 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(replaceSpy).not.toHaveBeenCalled();
     expect(root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
     expect((Notice as unknown as { messages: string[] }).messages.at(-1)).toContain('目标笔记已切换');
+    await view.onClose();
+  });
+
+  function createRpcHarness(options: {
+    threads?: CliThread[];
+    providers?: ProviderDescriptor[];
+    capabilities?: Partial<BackendCapabilities>;
+    detail?: ThreadDetail;
+    loadOlderThreads?: (input: { before: string; threadId?: string; limit?: number }) => Promise<{ snapshotSequence: number; threads: CliThread[]; counts: Array<{ projectId: string; count: number }> }>;
+    settings?: Partial<Settings>;
+    store?: T3Store;
+  } = {}) {
+    const store = options.store ?? new T3Store();
+    const caps: BackendCapabilities = {
+      mode: 'rpc',
+      supportsLiveCatalog: true,
+      supportsProviderRefresh: true,
+      supportsStreaming: true,
+      supportsStop: true,
+      supportsMidThreadModelSwitch: true,
+      supportsRuntimeModeSwitch: true,
+      supportsInteractionModeSwitch: true,
+      supportsApprovals: true,
+      supportsContextUsage: true,
+      supportsQuotaUsage: true,
+      supportsOlderSettled: true,
+      ...options.capabilities,
+    };
+    const loadOlder = options.loadOlderThreads ? vi.fn(options.loadOlderThreads) : undefined;
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => caps),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => {
+        const providers = options.providers ?? [];
+        store.setProviders(providers);
+        return providers;
+      }),
+      listThreads: vi.fn(async () => {
+        const threads = options.threads ?? [];
+        store.setThreads(threads);
+        return threads;
+      }),
+      openThread: vi.fn(async (_id: string, cb: (ev: BackendEvent) => void) => {
+        if (options.detail) {
+          store.setThreadDetail(options.detail.thread.threadId, options.detail);
+          cb({ type: 'thread.detail', detail: options.detail });
+        }
+        return { unsubscribe: () => undefined };
+      }),
+      sendMessage: vi.fn(async () => ({ threadId: options.threads?.[0]?.threadId ?? 'th-1' })),
+      stopThread: vi.fn(async () => undefined),
+      setModelSelection: vi.fn(async () => undefined),
+      setRuntimeMode: vi.fn(async () => undefined),
+      setInteractionMode: vi.fn(async () => undefined),
+      respondRuntimeRequest: vi.fn(async () => undefined),
+      ...(loadOlder ? { loadOlderThreads: loadOlder } : {}),
+    } as unknown as RpcBackend;
+    let seq = 0;
+    const ctx = setupView(
+      { projectPath: projectDir, backendPreference: 'auto', ...options.settings },
+      p => new T3BackendManager({
+        getSettings: () => p.settings,
+        store,
+        rpcBackend: fakeRpc,
+        randomId: () => `id-${++seq}`,
+      }),
+    );
+    return { ...ctx, store, rpc: fakeRpc, caps, loadOlder };
+  }
+
+  it('refreshes open history popover and wide list when store threads arrive later (#35)', async () => {
+    const h = createRpcHarness({ threads: [] });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    h.root.querySelector('[aria-label="会话历史"]')!.click();
+    await flush();
+    const popover = h.root.querySelector('.t3c-history-popover')!;
+    expect(popover.hidden).toBe(false);
+    expect(popover.textContent).toContain('此项目还没有会话');
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    h.store.setThreads([makeThread({ threadId: 'th-late', title: '后到会话', updatedAt: '2026-12-17T11:55:00Z' })]);
+    await flush();
+    expect(popover.querySelectorAll('.t3c-session-row').map(r => r.textContent).join('|')).toContain('后到会话');
+
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    h.store.setThreads([
+      makeThread({ threadId: 'th-late', title: '后到会话', updatedAt: '2026-12-17T11:55:00Z' }),
+      makeThread({ threadId: 'th-late-2', title: '宽栏新会话', updatedAt: '2026-12-17T11:50:00Z' }),
+    ]);
+    await flush();
+    const wideText = h.root.querySelector('.t3c-wide-list')!.querySelectorAll('.t3c-session-row').map(r => r.textContent).join('|');
+    expect(wideText).toContain('后到会话');
+    expect(wideText).toContain('宽栏新会话');
+    await h.view.onClose();
+  });
+
+  it('loads older settled threads from the sidebar with loading, error, and retry states (#36)', async () => {
+    const olderThread = makeThread({
+      threadId: 'th-old',
+      title: '更早会话',
+      status: 'completed',
+      settled: true,
+      settledAt: '2026-11-20T00:00:00.000Z',
+      updatedAt: '2026-11-21T00:00:00.000Z',
+    });
+    const h = createRpcHarness({
+      threads: [makeThread({ threadId: 'th-recent', title: '最近会话', updatedAt: '2026-12-16T00:00:00Z' })],
+      loadOlderThreads: async () => {
+        const page = { snapshotSequence: 150, threads: [olderThread], counts: [{ projectId: 'proj-1', count: 1 }] };
+        h.store.setThreads([...h.store.getSnapshot().threads, olderThread]);
+        h.store.setOlderSettled({ before: '2026-11-20T00:00:00.000Z', asOfSequence: 150, count: 1 });
+        return page;
+      },
+    });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    h.store.setOlderSettled({ before: '2026-12-07T00:00:00.000Z', asOfSequence: 100, count: 2 });
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    await flush();
+
+    const btn = h.root.querySelector('.t3c-wide-list')!.querySelector('.t3c-load-older-btn')!;
+    expect(btn.textContent).toContain('还有 2 条');
+    btn.click();
+    await waitUntil(() => h.root.querySelector('.t3c-wide-list')!.textContent.includes('更早会话'));
+    await waitUntil(() => h.root.querySelector('.t3c-load-older-btn')?.textContent.includes('还有 1 条') === true);
+    expect(h.loadOlder).toHaveBeenCalledWith({ before: '2026-12-07T00:00:00.000Z', limit: 20 });
+    expect(h.root.querySelector('.t3c-load-older-btn')!.textContent).toContain('还有 1 条');
+
+    h.loadOlder!.mockRejectedValueOnce(new Error('网络错误'));
+    h.root.querySelector('.t3c-load-older-btn')!.click();
+    await waitUntil(() => h.root.querySelector('.t3c-older-error') !== null);
+    expect(h.root.querySelector('.t3c-older-error')!.textContent).toContain('网络错误');
+    expect(h.root.querySelector('.t3c-load-older-btn')!.textContent).toContain('重试加载更早会话');
+    await h.view.onClose();
+  });
+
+  it('marks the selected model, pressed states, and missing-model hint in the popover (#37)', async () => {
+    const providers: ProviderDescriptor[] = [{
+      instanceId: 'codex',
+      driver: 'codex',
+      displayName: 'Codex',
+      enabled: true,
+      installed: true,
+      status: 'ready',
+      reportsContextWindow: true,
+      supportedRuntimeModes: ['approval-required', 'full-access'],
+      showInteractionModeToggle: true,
+      quota: { status: 'unsupported', reason: 'unsupported', windows: [] },
+      models: [{
+        providerId: 'codex',
+        slug: 'gpt-6-astra',
+        name: 'GPT-6 Astra',
+        isDefault: true,
+        reasoningOption: {
+          id: 'reasoningEffort',
+          type: 'select',
+          label: 'Reasoning',
+          options: [{ id: 'high', label: 'High', isDefault: true }],
+        },
+        extraOptions: [],
+      }],
+    }];
+    const h = createRpcHarness({ providers, settings: { model: 'gpt-6-astra', modelPresets: 'codex | gpt-6-astra' } });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    FakeResizeObserver.instances.at(-1)!.trigger(280);
+    h.root.querySelector('.t3c-model-chip')!.click();
+
+    const rows = h.root.querySelectorAll('.t3c-mp-model-row');
+    expect(rows[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(rows[0]!.hasClass('is-selected')).toBe(true);
+    expect(rows[0]!.querySelector('.t3c-mp-check')?.textContent).toBe('✓');
+    expect(h.root.querySelectorAll('.t3c-mp-effort-row').every(b => b.getAttribute('aria-pressed') !== null)).toBe(true);
+    expect(h.root.querySelector('.t3c-mp-missing')).toBeNull();
+    await h.view.onClose();
+
+    const missing = createRpcHarness({ providers, settings: { model: 'ghost-model', modelPresets: 'codex | ghost-model' } });
+    await missing.view.onOpen();
+    await waitReady(missing.view);
+    missing.root.querySelector('.t3c-model-chip')!.click();
+    expect(missing.root.querySelector('.t3c-mp-missing')?.textContent).toContain('ghost-model');
+    expect(missing.root.querySelector('.t3c-mp-missing')?.textContent).toContain('未在目录中找到');
+    await missing.view.onClose();
+  });
+
+  it('gives the permission chip an accessible name and explains the new-session default permission (#38)', async () => {
+    const thread = makeThread({ threadId: 'th-perm', runtimeMode: 'approval-required' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({ thread, messages: [] });
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    FakeResizeObserver.instances.at(-1)!.trigger(280);
+
+    const chip = root.querySelector('.t3c-perm-chip')!;
+    expect(chip.getAttribute('aria-label')).toContain('运行权限');
+    expect(chip.getAttribute('aria-label')).toContain('项目默认权限');
+    expect(chip.title).toBe(chip.getAttribute('aria-label'));
+    chip.click();
+    const popover = root.querySelector('.t3c-perm-popover')!;
+    expect(popover.textContent).toContain('项目默认权限由 T3 Code 项目设置控制');
+    expect(popover.textContent).toContain('当前连接未提供项目默认值');
+
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+    const activeChip = root.querySelector('.t3c-perm-chip')!;
+    expect(activeChip.getAttribute('aria-label')).toBe('运行权限：需要审批');
+    activeChip.click();
+    expect(root.querySelector('.t3c-perm-popover')!.textContent).toContain('当前生效');
+    await view.onClose();
+  });
+
+  it('opens an inline @ mention popover with filtering, keyboard selection, dedupe and draft cleanup (#40)', async () => {
+    const { view, root, doc, app } = setupView();
+    const currentFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
+    const otherFile = { path: 'Other.md', name: 'Other.md', basename: 'Other' };
+    const zetaFile = { path: 'Zeta.md', name: 'Zeta.md', basename: 'Zeta' };
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [zetaFile, otherFile, currentFile];
+    await view.onOpen();
+    await waitReady(view);
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    const popover = root.querySelector('.t3c-mention-popover')!;
+    const openAtStart = () => {
+      draft.value = '';
+      draft.selectionStart = 0;
+      draft.selectionEnd = 0;
+      draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+      draft.value = '@';
+      draft.selectionStart = 1;
+      draft.selectionEnd = 1;
+      draft.dispatchEvent(new FakeEvent('input'));
+    };
+    openAtStart();
+    expect(popover.hidden).toBe(false);
+    expect(draft.getAttribute('aria-expanded')).toBe('true');
+    expect(draft.getAttribute('aria-activedescendant')).toBe('t3c-mention-opt-0');
+    let items = root.querySelectorAll('.t3c-mention-item');
+    expect(items).toHaveLength(3);
+    expect(items[0]!.getAttribute('id')).toBe('t3c-mention-opt-0');
+    expect(items[0]!.getAttribute('data-path')).toBe('00-Inbox/note.md');
+    expect(items[0]!.textContent).toContain('当前笔记');
+    expect(items[0]!.getAttribute('aria-selected')).toBe('true');
+
+    draft.value = '@oth';
+    draft.selectionStart = 4;
+    draft.selectionEnd = 4;
+    draft.dispatchEvent(new FakeEvent('input'));
+    items = root.querySelectorAll('.t3c-mention-item');
+    expect(items).toHaveLength(1);
+    expect(items[0]!.getAttribute('data-path')).toBe('Other.md');
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    expect(popover.hidden).toBe(true);
+    expect(draft.value).toBe('');
+    expect(doc.activeElement).toBe(draft);
+    expect(root.querySelectorAll('.t3c-context-chip').map(chip => chip.textContent)).toEqual(['Other ×']);
+
+    // Duplicate attachment excluded; arrow navigation wraps and Escape closes while keeping text.
+    openAtStart();
+    items = root.querySelectorAll('.t3c-mention-item');
+    expect(items).toHaveLength(2);
+    expect(items.some(item => item.getAttribute('data-path') === 'Other.md')).toBe(false);
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowDown' }));
+    items = root.querySelectorAll('.t3c-mention-item');
+    expect(items[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(draft.getAttribute('aria-activedescendant')).toBe('t3c-mention-opt-1');
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowUp' }));
+    items = root.querySelectorAll('.t3c-mention-item');
+    expect(items[0]!.getAttribute('aria-selected')).toBe('true');
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(popover.hidden).toBe(true);
+    expect(draft.getAttribute('aria-expanded')).toBe('false');
+    expect(draft.getAttribute('aria-activedescendant')).toBeNull();
+    expect(draft.value).toBe('@');
+
+    // Moving the caret before '@' (keyup/click) closes the stale mention list.
+    openAtStart();
+    expect(popover.hidden).toBe(false);
+    draft.selectionStart = 0;
+    draft.selectionEnd = 0;
+    draft.dispatchEvent(new FakeEvent('keyup'));
+    expect(popover.hidden).toBe(true);
+
+    // No match: Enter dismisses the popover without clearing the draft or sending.
+    openAtStart();
+    draft.value = '@zzz';
+    draft.selectionStart = 4;
+    draft.selectionEnd = 4;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(root.querySelectorAll('.t3c-mention-item')).toHaveLength(0);
+    expect(draft.getAttribute('aria-activedescendant')).toBeNull();
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    expect(popover.hidden).toBe(true);
+    expect(draft.value).toBe('@zzz');
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+
+    // Whitespace ends the mention token.
+    draft.value = '@ ';
+    draft.selectionStart = 2;
+    draft.selectionEnd = 2;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(popover.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('groups consecutive assistant paragraphs into whole-reply actions and expands turn item details (#41)', async () => {
+    const thread = makeThread({ threadId: 'th-multi', title: '多段回复' });
+    const detail: ThreadDetail = {
+      thread,
+      messages: [
+        { id: 'u1', role: 'user', text: '问题', streaming: false },
+        { id: 'a1', role: 'assistant', text: '第一段', streaming: false },
+        { id: 'a2', role: 'assistant', text: '第二段', streaming: false },
+      ],
+      turnItems: [
+        { id: 'ti-1', type: 'reasoning', title: 'Thinking', status: 'completed', body: '考虑中' },
+        { id: 'ti-2', type: 'command_execution', title: 'Run tests', status: 'completed', detail: 'npm test', body: 'all green' },
+      ],
+      runtimeRequests: [],
+      contextUsage: { status: 'unknown' },
+      runIds: ['run-1'],
+      lastSequence: 5,
+      synchronized: true,
+    };
+    const h = createRpcHarness({ threads: [thread], detail });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => h.root.querySelectorAll('.t3c-msg').length === 3);
+    await flush();
+
+    const rows = h.root.querySelectorAll('.t3c-msg');
+    expect(rows[1]!.querySelector('.t3c-msg-actions')).toBeNull();
+    const actions = rows[2]!.querySelector('.t3c-msg-actions');
+    expect(actions).not.toBeNull();
+
+    const editor = (h.app.workspace.getMostRecentLeaf(h.app.workspace.rootSplit)!.view as unknown as MarkdownView).editor;
+    const replaceSpy = vi.spyOn(editor, 'replaceRange');
+    actions!.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledWith('第一段\n\n第二段', expect.anything());
+
+    let pills = h.root.querySelectorAll('.t3c-turn-pill');
+    expect(pills).toHaveLength(2);
+    expect(pills[0]!.tagName).toBe('BUTTON');
+    expect(pills[0]!.getAttribute('aria-expanded')).toBe('false');
+    expect(h.root.querySelectorAll('.t3c-turn-detail')[0]!.hidden).toBe(true);
+    pills[0]!.focus();
+    pills[0]!.click();
+    pills = h.root.querySelectorAll('.t3c-turn-pill');
+    expect(pills[0]!.getAttribute('aria-expanded')).toBe('true');
+    expect(h.doc.activeElement?.getAttribute('data-item-id')).toBe('ti-1');
+    const details = h.root.querySelectorAll('.t3c-turn-detail');
+    expect(details[0]!.hidden).toBe(false);
+    expect(details[0]!.textContent).toContain('考虑中');
+    pills[1]!.click();
+    const nextDetails = h.root.querySelectorAll('.t3c-turn-detail');
+    expect(nextDetails[1]!.hidden).toBe(false);
+    expect(nextDetails[1]!.textContent).toContain('npm test');
+    expect(nextDetails[1]!.textContent).toContain('all green');
+    await h.view.onClose();
+  });
+
+  it('switches composer placeholder by layout and keeps shortcut hints readable (#43)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    const ro = FakeResizeObserver.instances.at(-1)!;
+    ro.trigger(280);
+    expect(draft.placeholder).toBe('输入消息（Enter 发送）');
+    expect(draft.title).toContain('Alt+K');
+    ro.trigger(720);
+    expect(draft.placeholder).toContain('Enter 发送');
+    expect(draft.placeholder).toContain('Shift+Enter 换行');
+    expect(draft.placeholder).toContain('@ 引用笔记');
+    const replySearch = root.querySelector('.t3c-rp-search')!;
+    expect(replySearch.getAttribute('placeholder')).toBe('搜索历史回复…');
+    expect(replySearch.getAttribute('aria-label')).toBe('搜索历史回复（正文、会话标题或模型）');
     await view.onClose();
   });
 });

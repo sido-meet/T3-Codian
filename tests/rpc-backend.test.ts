@@ -31,6 +31,7 @@ function createHarness(options: {
   socketResponder?: (socket: MockRpcSocket, req: Record<string, unknown>, connIndex: number) => void;
   boundedOverride?: () => Record<string, unknown>;
   onTicketAttempt?: (url: string, count: number) => Response | null;
+  shellHttp?: (url: string, call: number) => Record<string, unknown> | null;
 } = {}) {
   const sockets: MockRpcSocket[] = [];
   const store = new T3Store();
@@ -50,6 +51,8 @@ function createHarness(options: {
     }
     if (url.includes('/api/orchestration/shell')) {
       httpShellCalls++;
+      const customShell = options.shellHttp?.(url, httpShellCalls);
+      if (customShell) return new Response(JSON.stringify(customShell), { status: 200 });
       if (url.includes('resumeFrom=')) {
         return new Response(JSON.stringify({ resumable: true }), { status: 200 });
       }
@@ -216,6 +219,252 @@ describe('RpcBackend', () => {
     sub.unsubscribe();
     await harness.backend.disconnect();
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
+  });
+
+
+  it('merges resumed shell snapshots instead of overwriting cached projects and never clears threads during reconnect (#34)', async () => {
+    const fullSnapshot = {
+      snapshotSequence: 100,
+      projects: [
+        { id: 'proj-1', title: 'VaultRepo', workspaceRoot: 'E:\\Repo' },
+        { id: 'proj-2', title: 'Other', workspaceRoot: 'E:\\Other' },
+      ],
+      threads: [{ id: 'th-1', title: 'First Thread', projectId: 'proj-1', status: 'idle', runtimeMode: 'approval-required' }],
+      olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 100, counts: [{ projectId: 'proj-1', count: 2 }] },
+    };
+    const deltaSnapshot = {
+      snapshotSequence: 120,
+      projects: [{ id: 'proj-2', title: 'Other', workspaceRoot: 'E:\\Other' }],
+      threads: [{ id: 'th-other', title: 'Other Thread', projectId: 'proj-2', status: 'idle' }],
+      olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 120, counts: [{ projectId: 'proj-1', count: 2 }] },
+    };
+    let resumedCalls = 0;
+    let latestSocket: MockRpcSocket | undefined;
+    const shellSubPayloads: Array<Record<string, unknown>> = [];
+    const totalSnapshot = {
+      ...fullSnapshot,
+      threads: [...fullSnapshot.threads, { id: 'th-del', title: 'Deleted Thread', projectId: 'proj-1', status: 'idle' }],
+    };
+    const harness = createHarness({
+      serverCapabilities: { threadStop: true, shellOlderSettled: true },
+      shellHttp: url => {
+        if (url.includes('resumeFrom=')) {
+          resumedCalls++;
+          return { resumable: true };
+        }
+        return totalSnapshot;
+      },
+      socketResponder: (socket, frame, connIndex) => {
+        latestSocket = socket;
+        queueMicrotask(() => {
+          if (frame.tag === 'server.getConfig') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+          } else if (frame.tag === 'orchestration.subscribeShell' && connIndex === 0) {
+            shellSubPayloads.push(frame.payload as Record<string, unknown>);
+            const enrichment = {
+              snapshotSequence: 100,
+              projects: [{ id: 'proj-2', title: 'Other', workspaceRoot: 'E:\\Other' }],
+              threads: [],
+            };
+            socket.receive({
+              _tag: 'Chunk',
+              requestId: frame.id,
+              values: [
+                { kind: 'snapshot', snapshot: totalSnapshot },
+                { kind: 'snapshot', snapshot: enrichment, resolvedRepositoryIdentityRoots: ['E:\\Other'] },
+                { kind: 'synchronized' },
+              ],
+            });
+          } else if (frame.tag === 'orchestration.subscribeShell' && connIndex > 0) {
+            shellSubPayloads.push(frame.payload as Record<string, unknown>);
+            const resumeEnrichment = {
+              snapshotSequence: 130,
+              projects: [{ id: 'proj-2', title: 'Other', workspaceRoot: 'E:\\Other' }],
+              threads: [],
+              archivedThreads: [],
+            };
+            socket.receive({
+              _tag: 'Chunk',
+              requestId: frame.id,
+              values: [
+                { kind: 'snapshot', snapshot: resumeEnrichment, resolvedRepositoryIdentityRoots: ['E:\\Other'] },
+                { kind: 'synchronized' },
+                { kind: 'thread.updated', sequence: 131, location: 'active', thread: { id: 'th-other-3', projectId: 'proj-2', title: 'Other Live', status: 'idle' } },
+              ],
+            });
+          }
+        });
+      },
+    });
+    const observedThreadCounts: number[] = [];
+    harness.store.subscribe(state => {
+      if (state.connectionPhase === 'connected-rpc') observedThreadCounts.push(state.threads.length);
+    });
+
+    await harness.backend.connect('E:\\Repo', '');
+    expect((await harness.backend.listThreads('')).map(t => t.threadId)).toEqual(['th-1', 'th-del']);
+    expect(harness.store.getSnapshot().olderSettled).toEqual({ before: '2026-12-07T00:00:00.000Z', asOfSequence: 100, count: 2 });
+    expect(shellSubPayloads[0]).toMatchObject({ omitOlderSettled: true });
+    expect(shellSubPayloads[0]).not.toHaveProperty('omitIdleSubagents');
+
+    vi.useFakeTimers();
+    try {
+      harness.sockets[0]!.close();
+      await vi.advanceTimersByTimeAsync(1500);
+      await vi.waitFor(() => expect(harness.sockets).toHaveLength(2));
+      await vi.waitFor(() => expect(latestSocket?.sent.some(f => f.tag === 'orchestration.subscribeShell')).toBe(true));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(resumedCalls).toBe(1);
+    // Resumed WS enrichment snapshot omits proj-1; cached project and threads must survive.
+    expect((await harness.backend.listThreads('')).map(t => t.threadId)).toEqual(['th-1', 'th-del']);
+    expect(harness.store.getSnapshot().threads.map(t => t.threadId)).toEqual(['th-1', 'th-del']);
+    expect(observedThreadCounts.every(count => count >= 2)).toBe(true);
+    expect(shellSubPayloads[1]).toMatchObject({ afterSequence: 100, omitOlderSettled: true });
+    await harness.backend.disconnect();
+  });
+
+  it('replaces stale threads when resumeFrom answers with a full snapshot, clears older cursor, and recovers a missing project (#34)', async () => {
+    const fullA = {
+      snapshotSequence: 100,
+      projects: [{ id: 'proj-1', title: 'VaultRepo', workspaceRoot: 'E:\\Repo' }],
+      threads: [
+        { id: 'th-1', title: 'Keep', projectId: 'proj-1', status: 'idle' },
+        { id: 'th-stale', title: 'Deleted Offline', projectId: 'proj-1', status: 'idle' },
+      ],
+      olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 100, counts: [{ projectId: 'proj-1', count: 3 }] },
+    };
+    const fullB = {
+      snapshotSequence: 140,
+      projects: [{ id: 'proj-1', title: 'VaultRepo', workspaceRoot: 'E:\\Repo' }],
+      threads: [
+        { id: 'th-1', title: 'Keep', projectId: 'proj-1', status: 'idle' },
+        { id: 'th-new', title: 'New', projectId: 'proj-1', status: 'idle' },
+      ],
+    };
+    let resumeAttempts = 0;
+    const harness = createHarness({
+      serverCapabilities: { threadStop: true, shellOlderSettled: true },
+      shellHttp: url => {
+        if (url.includes('resumeFrom=')) {
+          resumeAttempts++;
+          return fullB;
+        }
+        return fullA;
+      },
+      socketResponder: (socket, frame) => {
+        queueMicrotask(() => {
+          if (frame.tag === 'server.getConfig') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+          } else if (frame.tag === 'orchestration.subscribeShell') {
+            socket.receive({ _tag: 'Chunk', requestId: frame.id, values: [{ kind: 'synchronized' }] });
+          }
+        });
+      },
+    });
+    await harness.backend.connect('E:\\Repo', '');
+    expect((await harness.backend.listThreads('')).map(t => t.threadId)).toEqual(['th-1', 'th-stale']);
+    expect(harness.store.getSnapshot().olderSettled?.count).toBe(3);
+
+    vi.useFakeTimers();
+    try {
+      harness.sockets[0]!.close();
+      await vi.advanceTimersByTimeAsync(1500);
+      await vi.waitFor(() => expect(harness.sockets).toHaveLength(2));
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(async () => {
+      expect((await harness.backend.listThreads('')).map(t => t.threadId)).toEqual(['th-1', 'th-new']);
+    });
+    expect(resumeAttempts).toBe(1);
+    expect(harness.store.getSnapshot().threads.map(t => t.threadId)).toEqual(['th-1', 'th-new']);
+    expect(harness.store.getSnapshot().olderSettled).toBeUndefined();
+    await harness.backend.disconnect();
+
+    // Recovery: a snapshot missing the workspace project triggers one full re-read before publishing.
+    let nonResumeCalls = 0;
+    const recovery = createHarness({
+      shellHttp: url => {
+        if (url.includes('resumeFrom=')) return { resumable: true };
+        nonResumeCalls++;
+        if (nonResumeCalls === 1) {
+          return { snapshotSequence: 10, projects: [], threads: [] };
+        }
+        return { snapshotSequence: 11, projects: [{ id: 'proj-1', title: 'VaultRepo', workspaceRoot: 'E:\\Repo' }], threads: [{ id: 'th-r', title: 'Recovered', projectId: 'proj-1', status: 'idle' }] };
+      },
+    });
+    await recovery.backend.connect('E:\\Repo', '');
+    expect(nonResumeCalls).toBe(2);
+    expect((await recovery.backend.listThreads('')).map(t => t.threadId)).toEqual(['th-r']);
+    await recovery.backend.disconnect();
+  });
+
+  it('loads older settled threads over orchestration.getOlderSettledThreads, advances the cursor with tie-breaker, and refreshes counts (#36)', async () => {
+    const requested: Array<Record<string, unknown>> = [];
+    const shellSubPayloads: Array<Record<string, unknown>> = [];
+    const harness = createHarness({
+      serverCapabilities: { threadStop: true, shellOlderSettled: true, shellThreadFamilies: true },
+      shellHttp: () => ({
+        snapshotSequence: 100,
+        projects: [{ id: 'proj-1', title: 'VaultRepo', workspaceRoot: 'E:\\Repo' }],
+        threads: [{ id: 'th-1', title: 'Recent', projectId: 'proj-1', status: 'idle', runtimeMode: 'approval-required' }],
+        olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 100, counts: [{ projectId: 'proj-1', count: 2 }] },
+      }),
+      socketResponder: (socket, frame) => {
+        queueMicrotask(() => {
+          if (frame.tag === 'server.getConfig') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+          } else if (frame.tag === 'orchestration.subscribeShell') {
+            shellSubPayloads.push(frame.payload as Record<string, unknown>);
+          } else if (frame.tag === 'orchestration.getOlderSettledThreads') {
+            const payload = frame.payload as Record<string, unknown>;
+            requested.push(payload);
+            const isCountRead = payload.limit === 0;
+            socket.receive({
+              _tag: 'Exit',
+              requestId: frame.id,
+              exit: {
+                _tag: 'Success',
+                value: isCountRead
+                  ? { snapshotSequence: 151, threads: [], counts: [{ projectId: 'proj-1', count: 1 }] }
+                  : {
+                    snapshotSequence: 150,
+                    threads: [{ id: 'th-old', title: 'Older Thread', projectId: 'proj-1', status: 'completed', settledAt: '2026-11-20T00:00:00.000Z', updatedAt: '2026-11-21T00:00:00.000Z' }],
+                    counts: [],
+                  },
+              },
+            });
+          }
+        });
+      },
+    });
+
+    const caps = await harness.backend.connect('E:\\Repo', '');
+    expect(caps.supportsOlderSettled).toBe(true);
+    expect(shellSubPayloads[0]).toMatchObject({ omitOlderSettled: true, omitIdleSubagents: true });
+    const page = await harness.backend.loadOlderThreads({ before: '2026-12-07T00:00:00.000Z', threadId: undefined, limit: 10 });
+    expect(requested[0]).toEqual({
+      before: { settledAt: '2026-12-07T00:00:00.000Z' },
+      projectIds: ['proj-1'],
+      limit: 10,
+    });
+    expect(requested[1]).toEqual({
+      before: { settledAt: '2026-11-20T00:00:00.000Z', threadId: 'th-old' },
+      projectIds: ['proj-1'],
+      limit: 0,
+    });
+    expect(page.threads.map(t => t.threadId)).toEqual(['th-old']);
+    expect((await harness.backend.listThreads('')).map(t => t.threadId)).toEqual(['th-1', 'th-old']);
+    expect(harness.store.getSnapshot().olderSettled).toEqual({
+      before: '2026-11-20T00:00:00.000Z',
+      threadId: 'th-old',
+      asOfSequence: 151,
+      count: 1,
+    });
+    await harness.backend.disconnect();
   });
 
   it('dispatches deterministic thread.create + message.dispatch, throws UncertainWriteError on transport drop, and enforces stop/feedback guards', async () => {

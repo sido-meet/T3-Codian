@@ -92,6 +92,7 @@ export interface CliThread {
   interactionMode?: string;
   link?: string;
   settled?: boolean;
+  settledAt?: string;
   pinned?: boolean;
   snoozed?: boolean;
   archived?: boolean;
