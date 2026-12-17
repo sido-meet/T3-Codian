@@ -43,6 +43,7 @@ describe('T3-Codian plugin', () => {
     expect(normalizeSettings(null)).toMatchObject({
       serverUrl: '',
       backendPreference: 'auto',
+      allowVaultNonApproval: false,
     });
     expect(normalizeSettings({ serverUrl: ' http://127.0.0.1:3773 ', backendPreference: 'cli' })).toMatchObject({
       serverUrl: 'http://127.0.0.1:3773',

@@ -101,6 +101,7 @@ interface SidebarTab {
   turnItems: TurnItemSummary[];
   runtimeRequests: RuntimeRequestItem[];
   contextUsage?: ContextUsageSnapshot;
+  pendingRuntimeMode?: string;
   activeRunId?: string;
   uncertainCommandId?: string;
   uncertainDraft?: string;
@@ -380,6 +381,18 @@ export default class ObsidianT3CodeView extends ItemView {
     for (const entry of this.rows.values()) this.disposeRow(entry);
     this.rows.clear();
     await this.backendManager?.dispose();
+  }
+
+  /** Refresh permission affordances after the Vault safety opt-in changes. */
+  permissionsChanged(): void {
+    if (!this.visible) return;
+    if (this.plugin.settings.allowVaultNonApproval !== true) {
+      for (const tab of this.tabs) {
+        if (!tab.threadId) tab.pendingRuntimeMode = undefined;
+      }
+    }
+    this.refreshControls();
+    if (this.openPopover === 'perm') this.renderPermPopover();
   }
 
   /** Command entry point for session search (registered as an Obsidian command, default Alt+K). */
@@ -1249,6 +1262,7 @@ export default class ObsidianT3CodeView extends ItemView {
         tab.turnItems = [];
         tab.runtimeRequests = [];
         tab.contextUsage = undefined;
+        tab.pendingRuntimeMode = undefined;
         tab.activeRunId = undefined;
         tab.uncertainCommandId = undefined;
         tab.uncertainDraft = undefined;
@@ -1703,6 +1717,7 @@ export default class ObsidianT3CodeView extends ItemView {
     tab.turnItems = [];
     tab.runtimeRequests = [];
     tab.contextUsage = undefined;
+    tab.pendingRuntimeMode = undefined;
     tab.activeRunId = undefined;
     tab.uncertainCommandId = undefined;
     tab.uncertainDraft = undefined;
@@ -1997,7 +2012,8 @@ export default class ObsidianT3CodeView extends ItemView {
     const tab = this.activeTab;
     const caps = this.storeState.capabilities;
     const isOverlapping = this.vaultOverlapCache?.overlaps === true;
-    const currentMode = tab.thread?.runtimeMode ?? (isOverlapping ? 'approval-required' : undefined);
+    const allowVaultNonApproval = this.plugin.settings.allowVaultNonApproval === true;
+    const currentMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
     const activeProvider = this.storeState.providers.find(
       p => p.instanceId === (tab.thread?.providerInstanceId ?? tab.selection?.provider),
     );
@@ -2006,21 +2022,25 @@ export default class ObsidianT3CodeView extends ItemView {
       : undefined;
 
     panel.createEl('strong', { text: '运行权限' });
-    const canSwitch = caps.supportsRuntimeModeSwitch && Boolean(tab.threadId);
+    const canSwitchExisting = caps.supportsRuntimeModeSwitch && Boolean(tab.threadId);
+    const canPreselectNew = caps.supportsRuntimeModeSwitch && !tab.threadId;
 
     for (const mode of RUNTIME_MODES) {
       if (allowedModes && !allowedModes.has(mode.id)) continue;
-      const lockedByVault = isOverlapping && mode.id !== 'approval-required';
+      const lockedByVault = isOverlapping && mode.id !== 'approval-required' && !allowVaultNonApproval;
       const isCurrent = mode.id === currentMode;
 
-      if (canSwitch) {
+      if (canSwitchExisting || canPreselectNew) {
         const rev = this.backendRevision;
         const selectionRevision = tab.selectionRevision;
         const btn = this.button(panel, '', async () => {
-          if (!tab.threadId) return;
-          await this.ensureManager().setRuntimeMode(tab.threadId, mode.id);
-          if (this.isStaleTab(tab, rev, selectionRevision)) return;
-          if (tab.thread) tab.thread = { ...tab.thread, runtimeMode: mode.id };
+          if (tab.threadId) {
+            await this.ensureManager().setRuntimeMode(tab.threadId, mode.id);
+            if (this.isStaleTab(tab, rev, selectionRevision)) return;
+            if (tab.thread) tab.thread = { ...tab.thread, runtimeMode: mode.id };
+          } else {
+            tab.pendingRuntimeMode = mode.id;
+          }
           this.renderPermPopover();
           this.refreshControls();
         });
@@ -2031,7 +2051,7 @@ export default class ObsidianT3CodeView extends ItemView {
         setIcon(btn.createSpan({ cls: 't3c-perm-row-ico' }), mode.icon);
         const copy = btn.createDiv({ cls: 't3c-perm-row-copy' });
         const head = copy.createDiv({ cls: 't3c-perm-row-title', text: mode.label });
-        if (isCurrent) head.createSpan({ cls: 't3c-perm-badge', text: '当前生效' });
+        if (isCurrent) head.createSpan({ cls: 't3c-perm-badge', text: tab.threadId ? '当前生效' : '新会话使用' });
         if (lockedByVault) head.createSpan({ cls: 't3c-perm-badge', text: '知识库锁定' });
         copy.createDiv({ cls: 't3c-perm-row-desc', text: mode.description });
       } else {
@@ -2045,17 +2065,23 @@ export default class ObsidianT3CodeView extends ItemView {
       }
     }
 
-    const isNewSession = !tab.threadId;
-    panel.createEl('p', {
-      cls: 't3c-muted-note',
-      text: canSwitch
-        ? (isOverlapping ? '当前绑定知识库目录，已锁定仅允许「需要审批」。' : '点击可即时切换当前会话运行权限。')
-        : isNewSession
-          ? (isOverlapping
-            ? '当前绑定知识库目录，新会话将锁定「需要审批」。'
-            : '当前为新会话：项目默认权限由 T3 Code 项目设置控制，当前连接未提供项目默认值，创建会话后在此显示实测状态。')
-          : '权限由 T3 Code 项目设置控制，侧栏仅显示实测状态。',
-    });
+    let note: string;
+    if (isOverlapping && allowVaultNonApproval) {
+      note = '已解锁知识库目录权限：Agent 可能未经逐项确认直接修改笔记（高风险）。建议仅在独立代码目录使用非审批权限。';
+    } else if (isOverlapping) {
+      note = canPreselectNew
+        ? '当前绑定知识库目录，新会话将锁定「需要审批」；可在设置中显式开启高风险权限选择。'
+        : '当前绑定知识库目录，已锁定仅允许「需要审批」。';
+    } else if (canPreselectNew) {
+      note = '选择将用于即将创建的新会话；未选择时继承 T3 Code 项目默认设置。';
+    } else if (canSwitchExisting) {
+      note = '点击可即时切换当前会话运行权限。';
+    } else if (!tab.threadId) {
+      note = '当前为新会话：项目默认权限由 T3 Code 项目设置控制，当前连接未提供项目默认值，创建会话后在此显示实测状态。';
+    } else {
+      note = '权限由 T3 Code 项目设置控制，侧栏仅显示实测状态。';
+    }
+    panel.createEl('p', { cls: 't3c-muted-note', text: note });
     const link = this.safeThreadLink(tab.thread);
     if (link) {
       panel.createEl('a', { text: '在 T3 Code 中调整权限 ↗', href: link, attr: { target: '_blank', rel: 'noopener noreferrer' } });
@@ -2679,7 +2705,7 @@ export default class ObsidianT3CodeView extends ItemView {
         : undefined;
       const runtimeMode = tab.threadId
         ? tab.thread?.runtimeMode
-        : (this.vaultOverlapCache?.overlaps ? 'approval-required' : undefined);
+        : this.newSessionRuntimeMode(tab);
       const result = await manager.sendMessage({
         commandId,
         projectId: this.plugin.settings.projectId,
@@ -2875,6 +2901,14 @@ export default class ObsidianT3CodeView extends ItemView {
     this.runIndicatorEl.setText(formatElapsedMs(elapsed));
   }
 
+  private newSessionRuntimeMode(tab = this.activeTab): string | undefined {
+    if (tab.threadId) return tab.thread?.runtimeMode;
+    const overlap = this.vaultOverlapCache?.overlaps === true;
+    const allow = this.plugin.settings.allowVaultNonApproval === true;
+    if (overlap) return allow ? (tab.pendingRuntimeMode ?? 'approval-required') : 'approval-required';
+    return tab.pendingRuntimeMode;
+  }
+
   private threadBlocksSending(tab = this.activeTab): boolean {
     if (!tab.thread) return false;
     const adapter = this.app.vault.adapter;
@@ -2885,7 +2919,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const isVault = this.vaultOverlapCache?.vaultPath === vaultPath && this.vaultOverlapCache?.projectPath === path
       ? this.vaultOverlapCache.overlaps
       : workspacesOverlap(resolveWorkspacePath(path, vaultPath), vaultPath);
-    return isVault && tab.thread.runtimeMode !== 'approval-required';
+    return isVault && tab.thread.runtimeMode !== 'approval-required' && this.plugin.settings.allowVaultNonApproval !== true;
   }
 
   private renderTabBadges(): void {
@@ -3094,7 +3128,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const activeProvider = (tab.thread?.providerInstanceId ?? tab.selection?.provider ?? '').toLowerCase();
     setIcon(this.modelIconEl, activeProvider.includes('claude') ? 'sparkles' : 'cpu');
 
-    const previewMode = tab.thread?.runtimeMode ?? (this.vaultOverlapCache?.overlaps ? 'approval-required' : undefined);
+    const previewMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
     const modeMeta = RUNTIME_MODES.find(m => m.id === previewMode);
     setIcon(this.permIconEl, modeMeta?.icon ?? 'lock');
     this.permLabelEl.setText(modeMeta?.shortLabel ?? (previewMode ? '权限未知' : '权限'));
