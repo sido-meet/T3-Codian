@@ -237,3 +237,5 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
   - `npm run test:coverage`：**`27` 个测试文件 / `170` 条测试全过**（总覆盖率 `92.21%` Stmts / `83.37%` Branch / `94.48%` Funcs；`history-replies.ts`、`sidebar-model.ts` 100% Stmts，`session-snapshot.ts` 99.21% Stmts，`ObsidianT3CodeView.ts` 92%+ Stmts）
   - `npm run build` + `verify-bundle.mjs`：`main.js` **`182,004` 字节**（`< 204,800` 字节上限）
+
+- **发布准备（2026-12-17）**：经用户确认，版本号升至 `0.2.0`（`package.json`、`manifest.json`、`package-lock.json`，提交 `35005ca`，门禁全绿）；已推送分支 `feat/ui-interaction-ux` 并创建 PR [#33](https://github.com/sido-meet/T3-Codian/pull/33)（关联 `#28`–`#32`）。合并权限归用户；合并后推送 `0.2.0` 标签将由 `.github/workflows/release.yml` 自动构建并创建 GitHub Release。
