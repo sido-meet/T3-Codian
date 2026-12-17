@@ -23,6 +23,7 @@ export interface BackendCapabilities {
   supportsApprovals: boolean;
   supportsContextUsage: boolean;
   supportsQuotaUsage: boolean;
+  supportsOlderSettled?: boolean;
 }
 
 export const CLI_BACKEND_CAPABILITIES: BackendCapabilities = {
@@ -115,6 +116,26 @@ export interface TurnItemSummary {
   title?: string;
   status?: string;
   detail?: string;
+  /** Expanded reasoning text or tool/command output (already length-capped). */
+  body?: string;
+}
+
+export interface OlderSettledCount {
+  projectId: string;
+  count: number;
+}
+
+export interface OlderSettledInfo {
+  before: string;
+  threadId?: string;
+  asOfSequence: number;
+  counts: OlderSettledCount[];
+}
+
+export interface OlderSettledPage {
+  snapshotSequence: number;
+  threads: CliThread[];
+  counts: OlderSettledCount[];
 }
 
 export interface RuntimeRequestItem {
@@ -189,6 +210,7 @@ export interface T3Backend {
   setRuntimeMode(threadId: string, commandId: string, runtimeMode: string): Promise<void>;
   setInteractionMode(threadId: string, commandId: string, mode: 'default' | 'plan'): Promise<void>;
   respondRuntimeRequest(input: ApprovalResponseInput): Promise<void>;
+  loadOlderThreads?(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage>;
 }
 
 export type { CliThread, Message };
