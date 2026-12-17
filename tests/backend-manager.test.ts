@@ -141,6 +141,22 @@ describe('T3BackendManager', () => {
     await mgr.connect('E:\\MyVault', '', 'proj-vault');
     await expect(mgr.sendMessage({ projectId: 'proj-vault', threadId: 'th-1', text: 'hi' })).rejects.toThrow('approval-required');
     expect(cliSend).not.toHaveBeenCalled();
+
+    // Explicit high-risk opt-in allows non-approval modes in the Vault.
+    preference = 'auto';
+    rpcSend.mockClear();
+    rpcSetMode.mockClear();
+    const optIn = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: preference, allowVaultNonApproval: true }),
+      store: new T3Store(),
+      rpcBackend,
+      cliBackend,
+    });
+    await optIn.connect('E:\\MyVault', '', 'proj-vault');
+    await optIn.sendMessage({ projectId: 'proj-vault', threadId: 'th-1', text: 'hi' });
+    expect(rpcSend).toHaveBeenCalled();
+    await optIn.setRuntimeMode('th-1', 'full-access');
+    expect(rpcSetMode).toHaveBeenCalledWith('th-1', expect.any(String), 'full-access');
   });
 
   it('never replays an uncertain RPC write via CLI and deduplicates committed writes on retry', async () => {
