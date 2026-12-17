@@ -1,6 +1,7 @@
 /* T3-Codian V2 — Claudian 双形态 × T3 Code 交互样式 */
 
 .obsidian-t3-code {
+  position: relative;
   display: flex;
   flex-direction: row;
   height: 100%;
@@ -59,6 +60,33 @@
   border-radius: 10px;
   color: var(--text-muted);
 }
+.t3c-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 14px;
+  max-width: 340px;
+}
+.obsidian-t3-code .t3c-starter-chip {
+  height: auto;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: var(--background-secondary);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: normal;
+  text-align: left;
+  cursor: pointer;
+}
+.obsidian-t3-code .t3c-starter-chip:hover {
+  color: var(--text-normal);
+  border-color: var(--background-modifier-border-hover);
+  background: var(--background-modifier-hover);
+}
 
 .t3c-messages {
   flex: 1 1 auto;
@@ -116,6 +144,25 @@
   align-items: center;
   gap: 4px;
   margin-top: 4px;
+  transition: opacity 0.12s ease;
+}
+@media (hover: hover) {
+  .t3c-msg.is-assistant .t3c-msg-actions { opacity: 0; }
+  .t3c-msg.is-assistant:hover .t3c-msg-actions,
+  .t3c-msg.is-assistant:focus-within .t3c-msg-actions { opacity: 1; }
+}
+.t3c-msg.is-assistant.is-streaming .t3c-markdown::after {
+  content: '▍';
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--interactive-accent);
+  animation: t3c-caret-blink 1s steps(2, start) infinite;
+}
+@keyframes t3c-caret-blink {
+  to { visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t3c-msg.is-assistant.is-streaming .t3c-markdown::after { animation: none; }
 }
 
 .obsidian-t3-code .t3c-icon-btn {
@@ -138,6 +185,10 @@
 .obsidian-t3-code .t3c-icon-btn.is-active {
   color: var(--text-normal);
   background: var(--background-modifier-hover);
+}
+.obsidian-t3-code .t3c-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .t3c-icon-btn:focus-visible,
 .t3c-chip:focus-visible,
@@ -295,6 +346,39 @@
 
 .t3c-nav-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
+/* 恢复提示与暂存草稿提示条 */
+.t3c-restore-notice {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--background-modifier-border-hover);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.t3c-draft-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.t3c-draft-hint-ico { display: inline-flex; flex-shrink: 0; }
+.t3c-draft-hint-ico svg { width: 13px; height: 13px; }
+.t3c-draft-hint-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.obsidian-t3-code .t3c-draft-return {
+  flex: 0 0 auto;
+  height: auto;
+  padding: 2px 8px;
+  box-shadow: none;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-accent);
+}
+.obsidian-t3-code .t3c-draft-dismiss { width: 20px; height: 20px; min-width: 20px; }
+
 /* 异常专用横幅 */
 .t3c-banner {
   display: flex;
@@ -355,7 +439,8 @@
   min-height: 44px;
   max-height: 180px;
   padding: 0;
-  resize: vertical;
+  resize: none;
+  overflow-y: hidden;
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -682,7 +767,11 @@
 .t3c-history-list { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .t3c-group-label { padding: 6px 6px 2px; color: var(--text-faint); font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); }
 .obsidian-t3-code .t3c-session-row {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 2px;
   width: 100%;
   height: auto;
   padding: 5px 7px;
@@ -691,14 +780,45 @@
   background: transparent;
   box-shadow: none;
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
   color: var(--text-muted);
   cursor: pointer;
 }
 .obsidian-t3-code .t3c-session-row:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
-.obsidian-t3-code .t3c-session-row[aria-current="true"] { background: var(--background-modifier-hover); color: var(--text-accent); font-weight: var(--font-semibold); }
+.obsidian-t3-code .t3c-session-row[aria-current="true"] { background: var(--background-modifier-hover); color: var(--text-accent); }
+.t3c-session-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.t3c-session-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--font-medium);
+}
+.obsidian-t3-code .t3c-session-row[aria-current="true"] .t3c-session-title { font-weight: var(--font-semibold); }
+.t3c-session-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+.t3c-session-dot[data-status="running"] { background: var(--text-accent); }
+.t3c-session-dot[data-status="action"] { background: var(--text-warning); }
+.t3c-session-dot[data-status="error"] { background: var(--text-error); }
+.t3c-session-dot[data-status="done"] { background: var(--color-green); }
+.t3c-session-meta {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .t3c-usage-popover,
 .t3c-perm-popover {
@@ -756,7 +876,8 @@
   text-align: left;
   cursor: pointer;
 }
-.obsidian-t3-code .t3c-wide-nav-btn:hover { background: var(--background-modifier-hover); }
+.obsidian-t3-code .t3c-wide-nav-btn:hover:not(:disabled) { background: var(--background-modifier-hover); }
+.obsidian-t3-code .t3c-wide-nav-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .t3c-wide-nav-ico { display: inline-flex; color: var(--text-muted); }
 .t3c-wide-nav-ico svg { width: 14px; height: 14px; }
 .obsidian-t3-code .t3c-wide-search input { width: 100%; }
@@ -868,3 +989,127 @@
 }
 .obsidian-t3-code .t3c-mp-extra-btn:hover,
 .obsidian-t3-code .t3c-mp-extra-btn.is-selected { background: var(--background-modifier-hover); color: var(--text-normal); }
+
+/* 历史回复命令面板（搜索 · 预览 · 插入） */
+.t3c-reply-palette {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+.t3c-reply-palette [hidden] { display: none !important; }
+.t3c-rp-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+}
+.t3c-rp-head-ico { display: inline-flex; color: var(--text-muted); }
+.t3c-rp-head-ico svg { width: 14px; height: 14px; }
+.obsidian-t3-code input.t3c-rp-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+.obsidian-t3-code input.t3c-rp-search:focus { outline: none; box-shadow: none; }
+.t3c-rp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.t3c-rp-list {
+  flex: 0 1 auto;
+  max-height: 42%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+.obsidian-t3-code .t3c-rp-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+.obsidian-t3-code .t3c-rp-item:hover { background: var(--background-modifier-hover); }
+.obsidian-t3-code .t3c-rp-item.is-selected {
+  background: var(--background-modifier-hover);
+  border-color: var(--interactive-accent);
+}
+.t3c-rp-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.t3c-rp-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--font-medium);
+  color: var(--text-normal);
+}
+.t3c-rp-item-time { flex: 0 0 auto; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.t3c-rp-item-excerpt {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3c-rp-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  overflow: hidden;
+}
+.t3c-rp-preview-meta {
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3c-rp-markdown {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.t3c-rp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.obsidian-t3-code .t3c-solid-btn.t3c-rp-insert { align-self: auto; }
+.t3c-rp-foot { margin-left: auto; color: var(--text-faint); font-size: var(--font-ui-smaller); }
