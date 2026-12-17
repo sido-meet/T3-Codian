@@ -4,17 +4,22 @@ import { normalizeSettings } from './settings';
 import type { Settings } from './settings';
 import { SettingsTab } from './settings-tab';
 import ObsidianT3CodeView, { VIEW_TYPE_OBSIDIAN_T3_CODE } from './ui/ObsidianT3CodeView';
+import { sanitizeSessionSnapshot, sanitizeSnapshotMap, type SessionSnapshot } from './ui/session-snapshot';
 
 export default class ObsidianT3CodePlugin extends Plugin {
   settings = normalizeSettings(null);
+  private sessionSnapshots: Record<string, SessionSnapshot> = {};
   private saving = Promise.resolve();
   private opening?: Promise<WorkspaceLeaf>;
   private unloaded = false;
 
+  private persistData(settings: Settings): Promise<void> {
+    return this.saveData({ ...settings, sessionSnapshots: this.sessionSnapshots });
+  }
+
   async updateSettings(patch: Partial<Settings>): Promise<void> {
     const write = this.saving.then(async () => {
       const settings = normalizeSettings({ ...this.settings, ...patch });
-      await this.saveData(settings);
       const changedBackend = settings.cliPath !== this.settings.cliPath
         || settings.projectPath !== this.settings.projectPath
         || settings.projectId !== this.settings.projectId
@@ -22,14 +27,44 @@ export default class ObsidianT3CodePlugin extends Plugin {
         || settings.backendPreference !== this.settings.backendPreference;
       const changedModels = settings.provider !== this.settings.provider || settings.model !== this.settings.model ||
         settings.modelPresets !== this.settings.modelPresets;
+      const views = this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
+        .map(leaf => (leaf as WorkspaceLeaf & { view?: unknown }).view)
+        .filter((view): view is ObsidianT3CodeView => view instanceof ObsidianT3CodeView);
+      // Capture snapshots under the previous project key before settings change (no queued save here).
+      if (changedBackend) {
+        const merged = { ...this.sessionSnapshots };
+        for (const view of views) {
+          const snapshot = view.captureSessionSnapshot();
+          if (snapshot) merged[snapshot.key] = snapshot;
+        }
+        this.sessionSnapshots = sanitizeSnapshotMap(merged);
+      }
+      await this.persistData(settings);
       this.settings = settings;
       if (changedBackend || changedModels) {
-        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)) {
-          if (!(leaf.view instanceof ObsidianT3CodeView)) continue;
-          if (changedBackend) leaf.view.backendChanged();
-          else leaf.view.modelsChanged();
+        for (const view of views) {
+          if (changedBackend) view.backendChanged();
+          else view.modelsChanged();
         }
       }
+    });
+    this.saving = write.catch(() => undefined);
+    return write;
+  }
+
+  /** Returns the sanitized tab/draft snapshot for a Vault + T3 project key, if any. */
+  getSessionSnapshot(key: string): SessionSnapshot | undefined {
+    return this.sessionSnapshots[key];
+  }
+
+  /** Validates and persists the tab/draft snapshot together with current plugin settings. */
+  async saveSessionSnapshot(key: string, raw: unknown): Promise<void> {
+    // The save path keeps the full user draft; only untrusted loads are length-capped.
+    const snapshot = sanitizeSessionSnapshot(raw, key, { maxDraftChars: Number.POSITIVE_INFINITY });
+    if (!snapshot) return;
+    const write = this.saving.then(async () => {
+      this.sessionSnapshots = sanitizeSnapshotMap({ ...this.sessionSnapshots, [snapshot.key]: snapshot });
+      await this.persistData(this.settings);
     });
     this.saving = write.catch(() => undefined);
     return write;
@@ -38,7 +73,9 @@ export default class ObsidianT3CodePlugin extends Plugin {
   constructor(app: App, manifest: PluginManifest) { super(app, manifest); }
 
   async onload(): Promise<void> {
-    this.settings = normalizeSettings(await this.loadData());
+    const data = await this.loadData() as (Partial<Settings> & { sessionSnapshots?: unknown }) | null;
+    this.settings = normalizeSettings(data);
+    this.sessionSnapshots = sanitizeSnapshotMap(data?.sessionSnapshots);
     this.addSettingTab(new SettingsTab(this.app, this));
     this.registerView(VIEW_TYPE_OBSIDIAN_T3_CODE, leaf => new ObsidianT3CodeView(leaf, this));
     this.addRibbonIcon('message-square', 'T3-Codian', () => this.openChatView());
@@ -46,6 +83,11 @@ export default class ObsidianT3CodePlugin extends Plugin {
       id: 'open-chat',
       name: '打开 T3-Codian 聊天面板',
       callback: () => this.openChatView(),
+    });
+    this.addCommand({
+      id: 'insert-history-reply',
+      name: '搜索并插入 T3-Codian 历史回复到当前笔记',
+      callback: () => { void this.insertHistoryReplyFromCommand(); },
     });
   }
 
@@ -55,32 +97,52 @@ export default class ObsidianT3CodePlugin extends Plugin {
     super.onunload();
   }
 
-  async pairWithCode(code: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
-    const view = this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
+  private findChatView(): ObsidianT3CodeView | undefined {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
       .map(leaf => (leaf as WorkspaceLeaf & { view?: unknown }).view)
       .find((candidate): candidate is ObsidianT3CodeView => candidate instanceof ObsidianT3CodeView);
+  }
+
+  async pairWithCode(code: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+    const view = this.findChatView();
     if (!view) {
       throw new Error('请先在右侧栏打开 T3-Codian 面板后再执行配对连接。');
     }
     return view.pairWithCode(code);
   }
 
-  private openChatView(): void {
+  async insertHistoryReplyFromCommand(): Promise<void> {
+    const view = await this.openChatView();
+    if (!view) return;
+    try {
+      await view.openHistoryReplyPicker();
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '无法打开历史回复选择器。');
+    }
+  }
+
+  private async openChatView(): Promise<ObsidianT3CodeView | undefined> {
     const workspace = this.app.workspace;
     if (!this.opening) {
       const existing = workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)[0];
       if (existing) {
-        void Promise.resolve(workspace.revealLeaf(existing))
-          .catch(() => new Notice('无法显示 T3-Codian 侧栏。'));
-        return;
+        await Promise.resolve(workspace.revealLeaf(existing)).catch(() => {
+          new Notice('无法显示 T3-Codian 侧栏。');
+        });
+        return this.findChatView();
       }
       const leaf = workspace.getRightLeaf(false);
-      if (!leaf) return;
+      if (!leaf) return undefined;
       this.opening = leaf.setViewState({ type: VIEW_TYPE_OBSIDIAN_T3_CODE, active: true })
         .then(() => leaf).finally(() => { this.opening = undefined; });
     }
-    void this.opening.then(leaf => {
-      if (!this.unloaded) return workspace.revealLeaf(leaf);
-    }).catch(() => new Notice('无法显示 T3-Codian 侧栏。'));
+    try {
+      const leaf = await this.opening;
+      if (!this.unloaded) await workspace.revealLeaf(leaf);
+    } catch {
+      new Notice('无法显示 T3-Codian 侧栏。');
+      return undefined;
+    }
+    return this.findChatView();
   }
 }
