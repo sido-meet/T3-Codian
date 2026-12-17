@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">How T3-Codian connects Obsidian, T3 Code, and local agents</title>
+  <desc id="arch-desc">Architecture illustration: Obsidian sends read-only note context through the T3-Codian bridge to a local T3 Code server, which drives coding agents; replies stream back into the sidebar or the editor.</desc>
+  <defs>
+    <marker id="arch-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10Z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <g font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+    <text x="48" y="52" font-size="23" font-weight="700" fill="#0F172A">How T3-Codian works</text>
+    <text x="48" y="78" font-size="13" fill="#64748B">One local bridge between your vault and the agents you already run in T3 Code.</text>
+
+    <rect x="48" y="104" width="212" height="292" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <circle cx="76" cy="136" r="10" fill="#EEF2FF"/>
+    <text x="94" y="141" font-size="14.5" font-weight="700" fill="#0F172A">Obsidian</text>
+    <circle cx="80" cy="178" r="3.5" fill="#6366F1"/>
+    <text x="94" y="182" font-size="12" fill="#475569">Notes and selections</text>
+    <circle cx="80" cy="212" r="3.5" fill="#6366F1"/>
+    <text x="94" y="216" font-size="12" fill="#475569">Editor cursor</text>
+    <circle cx="80" cy="246" r="3.5" fill="#6366F1"/>
+    <text x="94" y="250" font-size="12" fill="#475569">Command palette</text>
+    <circle cx="80" cy="280" r="3.5" fill="#6366F1"/>
+    <text x="94" y="284" font-size="12" fill="#475569">Vault file list</text>
+    <rect x="72" y="318" width="74" height="22" rx="11" fill="#F1F5F9"/>
+    <text x="109" y="333" font-size="10.5" fill="#475569" text-anchor="middle">read-only</text>
+
+    <rect x="316" y="104" width="252" height="292" rx="16" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="2"/>
+    <circle cx="344" cy="136" r="10" fill="#8B5CF6"/>
+    <text x="362" y="141" font-size="14.5" font-weight="700" fill="#4C1D95">T3-Codian bridge</text>
+    <circle cx="348" cy="178" r="3.5" fill="#8B5CF6"/>
+    <text x="362" y="182" font-size="12" fill="#4C1D95">Backend manager</text>
+    <circle cx="348" cy="212" r="3.5" fill="#8B5CF6"/>
+    <text x="362" y="216" font-size="12" fill="#4C1D95">RPC first · CLI fallback</text>
+    <circle cx="348" cy="246" r="3.5" fill="#8B5CF6"/>
+    <text x="362" y="250" font-size="12" fill="#4C1D95">Vault safety guard</text>
+    <circle cx="348" cy="280" r="3.5" fill="#8B5CF6"/>
+    <text x="362" y="284" font-size="12" fill="#4C1D95">In-memory session auth</text>
+    <circle cx="348" cy="314" r="3.5" fill="#8B5CF6"/>
+    <text x="362" y="318" font-size="12" fill="#4C1D95">Session and draft store</text>
+
+    <rect x="624" y="104" width="212" height="292" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <circle cx="652" cy="136" r="10" fill="#E0F2FE"/>
+    <text x="670" y="141" font-size="14.5" font-weight="700" fill="#0F172A">T3 Code</text>
+    <circle cx="656" cy="178" r="3.5" fill="#0EA5E9"/>
+    <text x="670" y="182" font-size="12" fill="#475569">Orchestrator v2</text>
+    <circle cx="656" cy="212" r="3.5" fill="#0EA5E9"/>
+    <text x="670" y="216" font-size="12" fill="#475569">Projects and threads</text>
+    <circle cx="656" cy="246" r="3.5" fill="#0EA5E9"/>
+    <text x="670" y="250" font-size="12" fill="#475569">Runtime approvals</text>
+    <circle cx="656" cy="280" r="3.5" fill="#0EA5E9"/>
+    <text x="670" y="284" font-size="12" fill="#475569">Model switching</text>
+    <rect x="648" y="318" width="64" height="22" rx="11" fill="#F1F5F9"/>
+    <text x="680" y="333" font-size="10.5" fill="#475569" text-anchor="middle">local</text>
+
+    <rect x="892" y="104" width="260" height="292" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <circle cx="920" cy="136" r="10" fill="#DCFCE7"/>
+    <text x="938" y="141" font-size="14.5" font-weight="700" fill="#0F172A">Agents</text>
+    <circle cx="924" cy="178" r="3.5" fill="#10B981"/>
+    <text x="938" y="182" font-size="12" fill="#475569">Codex</text>
+    <circle cx="924" cy="212" r="3.5" fill="#10B981"/>
+    <text x="938" y="216" font-size="12" fill="#475569">Claude Agent</text>
+    <circle cx="924" cy="246" r="3.5" fill="#10B981"/>
+    <text x="938" y="250" font-size="12" fill="#475569">Antigravity</text>
+    <circle cx="924" cy="280" r="3.5" fill="#10B981"/>
+    <text x="938" y="284" font-size="12" fill="#475569">Any ACP agent</text>
+    <text x="920" y="333" font-size="10.5" fill="#64748B">Already signed in to T3 Code</text>
+
+    <path d="M260 250H316" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+    <text x="288" y="240" font-size="9" fill="#64748B" text-anchor="middle">context</text>
+    <path d="M568 250H624" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+    <text x="596" y="240" font-size="9" fill="#64748B" text-anchor="middle">RPC / CLI</text>
+    <path d="M836 250H892" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+    <text x="864" y="240" font-size="9" fill="#64748B" text-anchor="middle">ACP</text>
+
+    <path d="M1022 396V436H370V400" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-dasharray="6 5" marker-end="url(#arch-arrow)"/>
+    <text x="600" y="428" font-size="11.5" fill="#64748B" text-anchor="middle">streamed replies · approval requests · insert at cursor (undoable)</text>
+
+    <rect x="48" y="456" width="1104" height="64" rx="14" fill="#F0FDF4" stroke="#BBF7D0" stroke-width="1.5"/>
+    <text x="72" y="482" font-size="12.5" font-weight="700" fill="#166534">Vault safety by default</text>
+    <text x="72" y="504" font-size="11.5" fill="#15803D">Overlapping projects stay approval-required; note access is read-only; pairing codes and session tickets never touch disk.</text>
+
+    <text x="48" y="548" font-size="11" fill="#94A3B8">Illustration — not a screenshot. See docs/ARCHITECTURE.md for the implementation.</text>
+  </g>
+</svg>
