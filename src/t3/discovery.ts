@@ -62,7 +62,9 @@ export function discoverCliPath(configuredPath?: string, deps: DiscoveryDeps = {
   const trimmed = configuredPath?.trim();
   const exists = deps.existsFn ?? existsSync;
   const platform = deps.platform ?? process.platform;
-  const pathJoin = platform === 'win32' ? win32.join : posix.join;
+  const pathJoin = platform === 'win32'
+    ? (...segments: string[]) => win32.join(...segments)
+    : (...segments: string[]) => posix.join(...segments);
   const home = deps.homeDir ?? homedir();
   const env = deps.env ?? process.env;
 
@@ -223,7 +225,7 @@ export async function discoverLocalServer(
   const exists = deps.existsFn ?? existsSync;
   const readFn = deps.readFileFn ?? (p => readFileSync(p, 'utf8'));
   const isAlive = deps.isAliveFn ?? isProcessAlive;
-  const fetcher = deps.fetcher ?? ((input: URL | string, init?: RequestInit) => globalThis.fetch(input, init));
+  const fetcher = deps.fetcher ?? ((input: URL | string, init?: RequestInit) => window.fetch(input, init));
 
   let origin: string;
   let expectedServerVersion: string | undefined;

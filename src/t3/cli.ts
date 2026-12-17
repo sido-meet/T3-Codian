@@ -46,9 +46,9 @@ export function cliRunner(executable: string, signal: AbortSignal, baseDir?: str
       reject(new Error(message));
     };
     const cancel = () => stop('T3 CLI 请求已取消。');
-    const timeout = setTimeout(() => stop('T3 CLI 响应超时。请在 T3 Code 中核对任务状态后重试。'), 20000);
+    const timeout = window.setTimeout(() => stop('T3 CLI 响应超时。请在 T3 Code 中核对任务状态后重试。'), 20000);
     const cleanup = () => {
-      clearTimeout(timeout);
+      window.clearTimeout(timeout);
       signal.removeEventListener('abort', cancel);
     };
     signal.addEventListener('abort', cancel, { once: true });

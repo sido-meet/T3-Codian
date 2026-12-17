@@ -70,7 +70,7 @@ describe('auth', () => {
     expect(runCli).toHaveBeenCalledTimes(1);
     expect(runCli).toHaveBeenCalledWith(
       'C:\\T3\\T3 Code (Nightly).exe',
-      ['C:\\T3\\bin.mjs', 'auth', 'session', 'issue', '--base-dir', 'C:\\home', '--ttl', '30m', '--scope', 'orchestration:read', '--scope', 'orchestration:operate', '--label', 't3-codian', '--json'],
+      ['C:\\T3\\bin.mjs', 'auth', 'session', 'issue', '--base-dir', 'C:\\home', '--ttl', '30m', '--scope', 'orchestration:read', '--scope', 'orchestration:operate', '--label', 't-three-codian', '--json'],
       expect.objectContaining({ ELECTRON_RUN_AS_NODE: '1', T3CODE_HOME: 'C:\\Users\\Alice\\.t3' }),
       undefined,
     );

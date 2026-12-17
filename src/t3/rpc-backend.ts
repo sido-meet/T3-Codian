@@ -57,8 +57,8 @@ export interface RpcBackendOptions {
   createRpc?: (socket: RpcSocketLike) => T3Rpc;
   randomId?: () => string;
   randomFn?: () => number;
-  setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void;
+  setTimeoutFn?: (fn: () => void, ms: number) => number;
+  clearTimeoutFn?: (id: number) => void;
   onReconnectExhausted?: (reason: string) => void;
 }
 
@@ -118,8 +118,8 @@ export class RpcBackend implements T3Backend {
   private readonly fetcher: typeof fetch;
   private readonly randomId: () => string;
   private readonly randomFn: () => number;
-  private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  private readonly clearTimer: (id: ReturnType<typeof setTimeout>) => void;
+  private readonly setTimer: (fn: () => void, ms: number) => number;
+  private readonly clearTimer: (id: number) => void;
 
   private server?: DiscoveredServer;
   private capabilities: BackendCapabilities = toBackendCapabilities({});
@@ -143,18 +143,18 @@ export class RpcBackend implements T3Backend {
 
   private readonly threadSubs = new Map<string, ThreadSubscriptionState>();
   private readonly pendingCreateThreads = new Map<string, string>();
-  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private reconnectTimer?: number;
   private intentionalClose = true;
   private explicitDisconnect = false;
   private connectEpoch = 0;
 
   constructor(private readonly options: RpcBackendOptions) {
     this.auth = options.auth ?? new T3AuthManager({ fetcher: options.fetcher });
-    this.fetcher = options.fetcher ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    this.fetcher = options.fetcher ?? ((input: RequestInfo | URL, init?: RequestInit) => window.fetch(input, init));
     this.randomId = options.randomId ?? (() => randomUUID());
     this.randomFn = options.randomFn ?? Math.random;
-    this.setTimer = options.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
-    this.clearTimer = options.clearTimeoutFn ?? (id => globalThis.clearTimeout(id));
+    this.setTimer = options.setTimeoutFn ?? ((fn, ms) => window.setTimeout(fn, ms));
+    this.clearTimer = options.clearTimeoutFn ?? (id => window.clearTimeout(id));
   }
 
   private getCliContext(): { cliPath?: string; t3Home?: string } {
@@ -254,7 +254,7 @@ export class RpcBackend implements T3Backend {
     wsUrl.searchParams.set('orchestrationProtocol', '2');
     wsUrl.searchParams.set('wsTicket', ticket);
 
-    const socketFactory = this.options.createWebSocket ?? ((url: string) => new WebSocket(url) as unknown as RpcSocketLike);
+    const socketFactory = this.options.createWebSocket ?? ((url: string) => new WebSocket(url));
     const socket = socketFactory(wsUrl.toString());
 
     await new Promise<void>((resolveReady, rejectReady) => {

@@ -32,6 +32,8 @@ jobs:
         run: npm run typecheck
       - name: Lint
         run: npm run lint
+      - name: Obsidian plugin lint
+        run: npm run lint:obsidian
       - name: Unit & Integration Tests
         run: npm run test:coverage
       - name: Build plugin artifact

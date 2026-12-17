@@ -2,6 +2,7 @@
 param(
   [string]$VaultPath = 'E:\Documents\Obsidian-Vault',
   [string]$BackupRoot = (Join-Path $env:LOCALAPPDATA 'T3-Codian\backups'),
+  [switch]$MigrateLegacy,
   [switch]$DryRun
 )
 
@@ -9,7 +10,8 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Artifacts = @('main.js', 'manifest.json', 'styles.css')
-$TargetPluginDir = Join-Path $VaultPath '.obsidian\plugins\t3-codian'
+$TargetPluginDir = Join-Path $VaultPath '.obsidian\plugins\t-three-codian'
+$LegacyPluginDir = Join-Path $VaultPath '.obsidian\plugins\t3-codian'
 
 if (-not (Test-Path -LiteralPath $VaultPath -PathType Container)) {
   throw "Vault directory does not exist: $VaultPath"
@@ -26,14 +28,23 @@ foreach ($file in $Artifacts) {
 }
 
 $Manifest = Get-Content -LiteralPath (Join-Path $RepoRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($Manifest.id -ne 't3-codian') {
-  throw "Unexpected manifest.id '$($Manifest.id)' (expected 't3-codian')."
+if ($Manifest.id -ne 't-three-codian') {
+  throw "Unexpected manifest.id '$($Manifest.id)' (expected 't-three-codian')."
 }
 
 $DataPath = Join-Path $TargetPluginDir 'data.json'
 $LegacySummary = @{
   present = $false
   keys = @()
+}
+
+$LegacyPlugin = @{
+  present = $false
+  dataJson = $false
+}
+if (Test-Path -LiteralPath $LegacyPluginDir -PathType Container) {
+  $LegacyPlugin.present = $true
+  $LegacyPlugin.dataJson = Test-Path -LiteralPath (Join-Path $LegacyPluginDir 'data.json') -PathType Leaf
 }
 
 if (Test-Path -LiteralPath $DataPath -PathType Leaf) {
@@ -55,10 +66,10 @@ foreach ($file in $Artifacts) {
 }
 
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-$BackupDir = Join-Path $BackupRoot "t3-codian-$Timestamp"
+$BackupDir = Join-Path $BackupRoot "t-three-codian-$Timestamp"
 $Suffix = 1
 while (Test-Path -LiteralPath $BackupDir) {
-  $BackupDir = Join-Path $BackupRoot "t3-codian-$Timestamp-$Suffix"
+  $BackupDir = Join-Path $BackupRoot "t-three-codian-$Timestamp-$Suffix"
   $Suffix++
 }
 
@@ -68,11 +79,17 @@ if ($DryRun) {
   Write-Output "  Target plugin dir: $TargetPluginDir"
   Write-Output "  Planned backup   : $BackupDir"
   Write-Output "  data.json present: $($LegacySummary.present) (keys: $($LegacySummary.keys -join ', '))"
+  Write-Output "  Legacy plugin dir: $($LegacyPlugin.present) ($LegacyPluginDir)"
+  Write-Output "  Migrate legacy   : $([bool]$MigrateLegacy)"
   foreach ($file in $Artifacts) {
     $info = $SourceHashes[$file]
     Write-Output "  Artifact $file : $($info.bytes) bytes | SHA256=$($info.sha256)"
   }
   exit 0
+}
+
+if ($LegacyPlugin.present -and -not $MigrateLegacy) {
+  throw "Detected the legacy plugin folder '$LegacyPluginDir'. Obsidian would load both plugins and ignore the old data.json. Re-run with -MigrateLegacy to back the old folder up outside the vault, carry data.json into '$TargetPluginDir', and remove the old folder; or disable and remove it in Obsidian first."
 }
 
 $BackedUpFiles = @()
@@ -147,4 +164,17 @@ Write-Output "  Backup : $(if ($BackedUpFiles.Count -gt 0) { $BackupDir } else {
 foreach ($file in $Artifacts) {
   $info = $SourceHashes[$file]
   Write-Output "  Verified $file : $($info.bytes) bytes | SHA256=$($info.sha256)"
+}
+
+if ($LegacyPlugin.present) {
+  $LegacyBackupDir = Join-Path $BackupRoot "t3-codian-legacy-$Timestamp"
+  New-Item -ItemType Directory -Force -Path $LegacyBackupDir | Out-Null
+  Copy-Item -Path (Join-Path $LegacyPluginDir '*') -Destination $LegacyBackupDir -Recurse -Force
+  $LegacyDataPath = Join-Path $LegacyPluginDir 'data.json'
+  if ($LegacyPlugin.dataJson -and -not (Test-Path -LiteralPath (Join-Path $TargetPluginDir 'data.json') -PathType Leaf)) {
+    Copy-Item -LiteralPath $LegacyDataPath -Destination (Join-Path $TargetPluginDir 'data.json') -Force
+    Write-Output '  Legacy : copied data.json from the old plugin folder'
+  }
+  Remove-Item -LiteralPath $LegacyPluginDir -Recurse -Force
+  Write-Output "  Legacy : old plugin folder removed (backup: $LegacyBackupDir)"
 }

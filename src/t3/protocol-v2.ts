@@ -511,7 +511,7 @@ export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
     const parsed = parseV2Message(m);
     return parsed ? [parsed] : [];
   });
-  const runs = Array.isArray(rawProjection.runs) ? rawProjection.runs : [];
+  const runs: unknown[] = Array.isArray(rawProjection.runs) ? rawProjection.runs : [];
   const runStatuses = new Map<string, string>();
   const runIds = runs.flatMap(r => {
     const rr = record(r);

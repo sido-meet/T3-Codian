@@ -1,6 +1,5 @@
 import { App, Notice, PluginSettingTab, Setting } from 'obsidian';
 import type ObsidianT3CodePlugin from './main';
-import type { BackendPreference } from './settings';
 import { redactSensitiveText } from './t3/auth';
 
 export class SettingsTab extends PluginSettingTab {
@@ -29,7 +28,7 @@ export class SettingsTab extends PluginSettingTab {
         .addOption('cli', '仅使用 CLI 模式')
         .setValue(backendPreference)
         .onChange(value => {
-          backendPreference = (value === 'cli' ? 'cli' : 'auto') as BackendPreference;
+          backendPreference = value === 'cli' ? 'cli' : 'auto';
         }));
     new Setting(this.containerEl)
       .setName('T3 服务地址（可选）')

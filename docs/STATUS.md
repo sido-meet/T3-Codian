@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-- GitHub 仓库已更名为 [sido-meet/T3-Codian](https://github.com/sido-meet/T3-Codian)。本地 `origin` 已更新，并已验证可以读取远程 `main`。Obsidian 插件 ID 为 `t3-codian`。
+- GitHub 仓库已更名为 [sido-meet/T3-Codian](https://github.com/sido-meet/T3-Codian)。本地 `origin` 已更新，并已验证可以读取远程 `main`。Obsidian 插件 ID 为 `t-three-codian`（原 `t3-codian`；社区目录插件 ID 只允许小写字母与连字符，见 2026-12-17 合规修复记录）。
 - MVP 分支为 `feat/2-mvp-v0.1`，基于 Issue #1 脚手架分支。安装步骤见 [README](../README.md)，本次实施顺序见 [执行计划](superpowers/plans/2026-11-26-mvp-execution.md)，脚手架审查见 [Issue #1 审查记录](reviews/2026-11-18-issue-1-review.md)。
 
 ## 验证记录
@@ -283,7 +283,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - [src/ui/ObsidianT3CodeView.ts](../src/ui/ObsidianT3CodeView.ts)：新会话支持在权限弹层预选模式（`pendingRuntimeMode`，创建线程时传给 `thread.create`）；关闭开关时立即清除待选模式并重新锁定为需要审批；开启时显示高风险提示，其它模式行可交互。
 - **验证结果**：
   - `npm run typecheck` / `npm run lint`：退出码 `0`
-  - `npm run test:coverage`：`27` 个测试文件 / `185` 条测试全过（总覆盖率 `92.67%` Stmts / `83.37%` Branch / `94.62%` Funcs）
+  - `npm run test:coverage`：`27` 个测试文件 / `186` 条测试全过（总覆盖率 `92.67%` Stmts / `83.37%` Branch / `94.62%` Funcs）
   - `npm run build` + `verify-bundle.mjs`：`main.js` `199,931` 字节（`< 204,800` 字节上限）
   - 隔离 overlap test-vault + agent-browser 实测：默认态权限 Chip 为「需要审批」；开启设置后非审批行可交互并显示「已解锁知识库目录权限…（高风险）」、选择「自动」后 Chip/aria 为「运行权限：自动」且标注「新会话使用」；关闭设置后立即恢复「知识库锁定」并清空待选模式。
 - **本地部署（2026-12-17 20:24）**：已重新部署至 `E:\Documents\Obsidian-Vault\.obsidian\plugins\t3-codian`（`main.js` `199,931` B / `SHA256=DF90F7F4…`、`styles.css` `37,245` B、`manifest.json` `296` B），备份 `C:\Users\Administrator\AppData\Local\T3-Codian\backups\t3-codian-20261217-202426-763`，`data.json` 原样保留。
@@ -319,3 +319,28 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **发布**：在合并提交 `d6d784a` 上创建并推送 lightweight tag `0.2.1`；`.github/workflows/release.yml` 运行 `50049677737` 成功，已自动创建 GitHub Release [0.2.1](https://github.com/sido-meet/T3-Codian/releases/tag/0.2.1)，包含 `main.js`、`manifest.json`、`styles.css`。
 - **安装口径**：BRAT 与手动下载现在获取的均为包含 #44/#45/#46 修复、双语 README 与知识库权限开关的 `0.2.1`。
 - **未触碰**：本阶段未修改 `src/`、未改写用户 Vault；仓库 About 描述与 topics 已于此前按用户确认设置。
+
+---
+
+## 2026-12-17 — Obsidian 社区插件市场提交前合规修复（分支 `chore/community-plugin-submission`，基于 `main` `88670bc`）
+
+- **插件 ID 变更**：社区目录提交校验拒绝 `t3-codian`（ID 只允许小写字母与连字符，数字不合法）。经用户确认，插件 ID 改为 `t-three-codian`（显示名仍为 `T3-Codian`）；同步更新 [manifest.json](../manifest.json)、`package.json` / `package-lock.json`、认证 session 标签（`--label t-three-codian`）、[scripts/deploy-obsidian.ps1](../scripts/deploy-obsidian.ps1) / [scripts/rollback-obsidian.ps1](../scripts/rollback-obsidian.ps1) 的插件目录与校验、测试夹具与双语 README 的安装路径。旧本地部署目录 `.obsidian/plugins/t3-codian` 不会被自动迁移：[scripts/deploy-obsidian.ps1](../scripts/deploy-obsidian.ps1) 在检测到旧目录时会拒绝部署，需显式加 `-MigrateLegacy`，将旧目录备份到 Vault 之外、把 `data.json` 复制到新目录并移除旧目录（已用临时 Vault 验证三种路径）。
+- **目标**：按 Obsidian 官方文档（Submit your plugin / Developer policies / Submission requirements / Plugin guidelines）与社区插件扫描器同口径的 `eslint-plugin-obsidianmd@0.6.0` 推荐配置，清理上架社区插件目录前的合规问题；**未提交表单、未推送远端、未打 tag**。
+- **代码与清单改动**：
+  - [manifest.json](../manifest.json) / [versions.json](../versions.json)：`minAppVersion` 由 `1.5.0` 提升为 `1.7.2`（`Workspace.revealLeaf` 的最低要求，`no-unsupported-api`），并新增 `versions.json`（`0.2.2` → `1.7.2`）。
+  - [src/main.ts](../src/main.ts)：命令名移除 `T3-Codian` 前缀（`打开聊天面板`、`搜索并插入历史回复到当前笔记`、`搜索会话历史`）；移除 `search-sessions` 的默认 `Alt+K` 快捷键；`onunload()` 不再调用 `detachLeavesOfType`。
+  - `prefer-window-timers` / `no-global-this`：`src/t3/*` 与 [src/ui/ObsidianT3CodeView.ts](../src/ui/ObsidianT3CodeView.ts) 的定时器统一改为 `window.setTimeout` / `window.setInterval` / `window.clear*`，默认真实 `fetch` 改为 `window.fetch`；相关定时器字段类型改为 `number`。
+  - [src/ui/ObsidianT3CodeView.ts](../src/ui/ObsidianT3CodeView.ts)：组合器自动增高改用 `.t3c-textarea.is-measuring` 类（[styles.css](../styles.css)）与 `setCssProps()`，不再直接写 `style.height` / `style.overflowY`；清理不必要的类型断言与 `no-misused-promises`；输入框 tooltip 不再提示 `Alt+K`。
+  - [src/t3/discovery.ts](../src/t3/discovery.ts)（`pathJoin` 改箭头函数）、[src/t3/protocol-v2.ts](../src/t3/protocol-v2.ts)（`runs: unknown[]`）、[src/settings-tab.ts](../src/settings-tab.ts)（移除多余断言与未使用类型导入）、[src/ui/history-replies.ts](../src/ui/history-replies.ts)、[src/ui/markdown.ts](../src/ui/markdown.ts) 清理类型检查报错。
+  - 测试：[tests/setup.ts](../tests/setup.ts) + [vitest.config.mts](../vitest.config.mts) 在 Node 测试环境中将 `window` 别名为 `globalThis`；[tests/sidebar-view.test.ts](../tests/sidebar-view.test.ts) 的 `FakeElement` 增加 `setCssProps`；[tests/smoke.test.ts](../tests/smoke.test.ts)、[tests/manifest.test.ts](../tests/manifest.test.ts)、[tests/settings-tab.test.ts](../tests/settings-tab.test.ts) 同步命令名、默认快捷键、`onunload` 行为与 `minAppVersion` 断言。
+- **文档与工具链**：
+  - [README.md](../README.md) / [README.zh-CN.md](../README.zh-CN.md)：需求版本与徽章改为 Obsidian 1.7.2+，命令名与快捷键说明同步；在「隐私与安全」新增 **Network access / 网络访问** 与 **Files outside the vault / 知识库以外的文件** 披露条目（列出回环端点、T3 CLI 启动与读取的运行时文件）。
+  - 新增 [eslint.obsidian.config.mjs](../eslint.obsidian.config.mjs)（按社区插件扫描器口径仅检查插件源码，忽略 tests/scripts/docs/工具配置），`package.json` 新增 `lint:obsidian` 脚本与 `eslint-plugin-obsidianmd@^0.6.0` devDependency，[.github/workflows/ci.yml](../.github/workflows/ci.yml) 增加 `Obsidian plugin lint` 步骤。
+  - 版本号升至 `0.2.2`（`package.json`、`package-lock.json`、`manifest.json`）；[CHANGELOG.md](../CHANGELOG.md) 新增 `[0.2.2] - Unreleased`。
+- **验证结果（最终改动后实跑）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
+  - `npm run lint:obsidian`（官方推荐规则，扫描器同口径）：**0 error / 1 warning**（剩余 `obsidianmd/settings-tab/prefer-setting-definitions`：设置页未迁移 Obsidian 1.13 声明式 API；官方迁移指南允许 `minAppVersion < 1.13.0` 保留 `display()`，后续单独评估）
+  - `npm run test:coverage`：`27` 个测试文件 / `185` 条测试全过（总覆盖率 `92.68%` Stmts / `83.38%` Branch / `94.63%` Funcs / `92.68%` Lines）
+  - `npm run build` + `verify-bundle.mjs`：`main.js` `200,090` 字节（`< 204,800` 字节上限，余量 `4,710` 字节），`obsidian external`，版本 `0.2.2`
+- **待用户执行**：合并本分支到 `main` 后推送 tag `0.2.2` 触发 Release，再在 community.obsidian.md 关联 GitHub 并提交插件；正式 Vault 未触碰。

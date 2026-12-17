@@ -151,7 +151,7 @@ export class CliBackend implements T3Backend {
     const chat = this.newChat(ac.signal);
     chat.threadId = threadId;
     const intervalMs = this.options.pollIntervalMs ?? 1600;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: number | undefined;
     let closed = false;
     let polling = false;
     let kickQueued = false;
@@ -202,16 +202,16 @@ export class CliBackend implements T3Backend {
         if (closed || ac.signal.aborted) return;
         if (ACTIVE_CLI_STATUSES.has(snapshot.status)) {
           gracePollsLeft = 0;
-          timer = setTimeout(() => void poll(), intervalMs);
+          timer = window.setTimeout(() => void poll(), intervalMs);
         } else if (gracePollsLeft > 0) {
           gracePollsLeft--;
-          timer = setTimeout(() => void poll(), Math.min(intervalMs, 500));
+          timer = window.setTimeout(() => void poll(), Math.min(intervalMs, 500));
         }
       } catch (error) {
         if (closed || ac.signal.aborted) return;
         if ((lastKnownActive || gracePollsLeft > 0) && consecutiveErrors < MAX_CONSECUTIVE_POLL_ERRORS) {
           consecutiveErrors++;
-          timer = setTimeout(() => void poll(), intervalMs);
+          timer = window.setTimeout(() => void poll(), intervalMs);
           return;
         }
         lastKnownActive = false;
@@ -221,7 +221,7 @@ export class CliBackend implements T3Backend {
         polling = false;
         if (kickQueued && !closed && !ac.signal.aborted) {
           kickQueued = false;
-          clearTimeout(timer);
+          window.clearTimeout(timer);
           timer = undefined;
           void poll();
         }
@@ -239,13 +239,13 @@ export class CliBackend implements T3Backend {
         kickQueued = true;
         return;
       }
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       timer = undefined;
       void poll();
     };
     const cleanup = () => {
       closed = true;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       timer = undefined;
       ac.abort();
       this.pollerCancels.delete(cleanup);

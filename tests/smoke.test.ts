@@ -22,10 +22,10 @@ const getRegisteredCommands = (plugin: ObsidianT3CodePlugin): RegisteredCommand[
   (plugin as unknown as { commands: RegisteredCommand[] }).commands;
 
 const manifest: PluginManifest = {
-  id: 't3-codian',
+  id: 't-three-codian',
   name: 'T3-Codian',
   version: '0.1.0',
-  minAppVersion: '1.5.0',
+  minAppVersion: '1.7.2',
   description: 'Chat with local T3 Code agents and reference your notes.',
   author: 'T3-Codian Team',
   isDesktopOnly: true,
@@ -35,7 +35,7 @@ describe('T3-Codian plugin', () => {
   it('exports a plugin class that can be instantiated', () => {
     const plugin = new ObsidianT3CodePlugin(new App(), manifest);
 
-    expect(plugin.manifest.id).toBe('t3-codian');
+    expect(plugin.manifest.id).toBe('t-three-codian');
   });
 
   it('normalizes new backendPreference and serverUrl fields without persisting secrets', async () => {
@@ -63,7 +63,7 @@ describe('T3-Codian plugin', () => {
     expect(plugin).toHaveProperty('commands', expect.arrayContaining([
       {
         id: 'open-chat',
-        name: '打开 T3-Codian 聊天面板',
+        name: '打开聊天面板',
         callback: expect.any(Function),
       },
     ]));
@@ -113,7 +113,7 @@ describe('T3-Codian plugin', () => {
     expect(plugin.app.workspace).toHaveProperty('activatedViewTypes', []);
   });
 
-  it('releases registered resources and detaches its chat view on unload', async () => {
+  it('releases registered resources on unload without detaching its chat view', async () => {
     const plugin = new ObsidianT3CodePlugin(new App(), manifest);
     await plugin.onload();
     plugin.registerInterval(42);
@@ -121,10 +121,7 @@ describe('T3-Codian plugin', () => {
     expect(() => plugin.onunload()).not.toThrow();
 
     expect(plugin).toHaveProperty('registeredIntervals', []);
-    expect(plugin.app.workspace).toHaveProperty(
-      'detachedViewTypes',
-      expect.arrayContaining(['obsidian-t3-code-chat-view']),
-    );
+    expect(plugin.app.workspace).toHaveProperty('detachedViewTypes', []);
   });
 });
 
@@ -208,7 +205,7 @@ describe('T3-Codian session snapshot storage and history reply command', () => {
     const plugin = new ObsidianT3CodePlugin(new App(), manifest);
     await plugin.onload();
     expect(plugin).toHaveProperty('commands', expect.arrayContaining([
-      { id: 'insert-history-reply', name: '搜索并插入 T3-Codian 历史回复到当前笔记', callback: expect.any(Function) },
+      { id: 'insert-history-reply', name: '搜索并插入历史回复到当前笔记', callback: expect.any(Function) },
     ]));
     const insertCommand = getRegisteredCommands(plugin).find(command => command.id === 'insert-history-reply')!;
     expect(() => insertCommand.callback()).not.toThrow();
@@ -217,16 +214,16 @@ describe('T3-Codian session snapshot storage and history reply command', () => {
   });
 });
 
-it('registers the session search command with an Alt+K default hotkey and opens sidebar search (#39)', async () => {
+it('registers the session search command without a default hotkey and opens sidebar search (#39)', async () => {
   const plugin = new ObsidianT3CodePlugin(new App(), manifest);
   await plugin.onload();
   const command = getRegisteredCommands(plugin).find(entry => entry.id === 'search-sessions');
   expect(command).toMatchObject({
     id: 'search-sessions',
-    name: '搜索 T3-Codian 会话历史',
-    hotkeys: [{ modifiers: ['Alt'], key: 'K' }],
+    name: '搜索会话历史',
     callback: expect.any(Function),
   });
+  expect(command).not.toHaveProperty('hotkeys');
   expect(() => command!.callback()).not.toThrow();
   const workspace = plugin.app.workspace as unknown as { revealedLeaves: unknown[] };
   await vi.waitFor(() => expect(workspace.revealedLeaves).toHaveLength(1));
