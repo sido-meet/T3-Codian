@@ -1,0 +1,15 @@
+# Normalize text files in the repository and keep generated sources stable.
+* text=auto eol=lf
+
+# Windows launchers and PowerShell scripts keep CRLF for PowerShell 5.1.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets are never normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
