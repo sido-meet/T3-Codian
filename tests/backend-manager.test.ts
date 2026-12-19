@@ -44,6 +44,7 @@ describe('T3BackendManager', () => {
       setRuntimeMode: vi.fn(async () => undefined),
       setInteractionMode: vi.fn(async () => undefined),
       respondRuntimeRequest: vi.fn(async () => undefined),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => 'E:\\ResolvedRepo'),
       hasMessageOnServer: vi.fn(async () => false),
       getPendingThreadIdForCommand: vi.fn(() => undefined),
     } as unknown as RpcBackend;
@@ -72,6 +73,7 @@ describe('T3BackendManager', () => {
 
     await mgr.connect('E:\\Vault', 'E:\\CodeRepo', 'proj-1');
     expect(mgr.activeMode).toBe('rpc');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\ResolvedRepo');
     expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
     expect(store.getSnapshot().threads[0].threadId).toBe('t-rpc');
 
@@ -84,6 +86,52 @@ describe('T3BackendManager', () => {
     expect(store.getSnapshot().connectionError).toContain('Bearer [REDACTED]');
     expect(store.getSnapshot().connectionError).not.toContain('secret-abc');
     expect(store.getSnapshot().threads[0].threadId).toBe('t-cli');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\CodeRepo');
+  });
+
+  it('forwards T3 thread tag updates and rejects unsupported backends', async () => {
+    const setThreadTag = vi.fn(async (
+      _threadId: string,
+      _commandId: string,
+      _tag: string,
+      _tagged: boolean,
+    ) => undefined);
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      setThreadTag,
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings(),
+      store: new T3Store(),
+      rpcBackend,
+      cliBackend,
+    });
+    await mgr.connect('E:\\Vault', 'E:\\Repo', '');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Repo');
+    await mgr.setThreadTag('th-1', 'dca', true);
+    expect(setThreadTag).toHaveBeenCalledWith('th-1', expect.any(String), 'dca', true);
+    expect(setThreadTag.mock.calls[0]?.[1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+    const cliOnly = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: 'cli' }),
+      store: new T3Store(),
+      rpcBackend,
+      cliBackend,
+    });
+    await cliOnly.connect('E:\\Vault', 'E:\\Repo', '');
+    await expect(cliOnly.setThreadTag('th-1', 'dca', true)).rejects.toThrow('不支持同步 T3 会话标签');
   });
 
   it('enforces VaultSafetyGuard uniformly across both RPC and CLI backends', async () => {

@@ -24,6 +24,9 @@ describe('protocol-v2 normalizers', () => {
         reportsContextWindow: true,
         supportedRuntimeModes: ['approval-required', 'full-access'],
         showInteractionModeToggle: true,
+        skills: [{ name: 'review', description: 'Review code', scope: 'workspace', enabled: true }],
+        slashCommands: [{ name: 'test', description: 'Run tests', input: { hint: 'file' } }],
+        workspaceSnapshots: [{ cwd: 'E:\\Repo', skills: [{}], slashCommands: [{}, {}] }],
         usageLimits: { checkedAt: '2026-11-28T03:00:00Z', unavailable: { reason: 'unsupported' }, windows: [] },
         optionDescriptors: [
           {
@@ -82,6 +85,9 @@ describe('protocol-v2 normalizers', () => {
     expect(providers[0].quota).toEqual({ status: 'unsupported', reason: 'unsupported', checkedAt: '2026-11-28T03:00:00Z', windows: [] });
     expect(providers[0].models[0].reasoningOption?.id).toBe('reasoningEffort');
     expect(providers[0].models[0].extraOptions.map(o => o.id)).toEqual(['serviceTier']);
+    expect(providers[0].skills?.[0]).toMatchObject({ name: 'review', enabled: true, userInvocable: true });
+    expect(providers[0].slashCommands?.[0]).toMatchObject({ name: 'test', hint: 'file' });
+    expect(providers[0].workspaceSnapshots?.[0]).toMatchObject({ cwd: 'E:\\Repo', skillCount: 1, slashCommandCount: 2 });
 
     expect(providers[1].quota).toEqual({
       status: 'available',
@@ -189,6 +195,211 @@ describe('protocol-v2 normalizers', () => {
     expect(items[2]!.detail).toContain('notes.md');
     expect(items[2]!.body).toContain('file body');
     expect(items[3]).toMatchObject({ id: 'ti-4', detail: 'echo big', body: '（服务端已省略输出）' });
+  });
+
+  it('correlates approval requests with command turn items without guessing unrelated commands (#54)', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 1,
+      projection: {
+        thread: { id: 'th-approval', title: 'Approval', status: 'waiting' },
+        messages: [],
+        runs: [{ id: 'run-1', status: 'running' }],
+        turnItems: [
+          { id: 'cmd-1', runId: 'run-1', providerTurnId: 'pt-1', ordinal: 1, type: 'command_execution', title: 'Read files', input: 'Get-ChildItem -Recurse' },
+          { id: 'approval-1', runId: 'run-1', providerTurnId: 'pt-1', ordinal: 2, type: 'approval_request', requestId: 'req-1', title: '需要运行审批', prompt: 'Allow this read?' },
+        ],
+        runtimeRequests: [{
+          id: 'req-1',
+          providerTurnId: 'pt-1',
+          kind: 'command',
+          status: 'pending',
+          responseCapability: { type: 'live', supportsFeedback: true },
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }],
+        providerTurns: [],
+        providerThreads: [],
+      },
+    }, 'th-approval');
+    expect(snapshot.detail.runtimeRequests[0]).toMatchObject({
+      id: 'req-1',
+      command: 'Get-ChildItem -Recurse',
+      turnItemId: 'cmd-1',
+      operation: 'read',
+      risk: 'low',
+      title: '需要运行审批',
+    });
+  });
+
+  it('re-correlates a pending runtime request when its command item arrives later (#54)', () => {
+    const base = {
+      thread: { id: 'th-late', title: 'Late command', status: 'waiting' },
+      messages: [],
+      runs: [{ id: 'run-1', status: 'running' }],
+      providerTurns: [],
+      providerThreads: [],
+    };
+    const runtimeRequests = [{
+      id: 'req-late',
+      providerTurnId: 'pt-1',
+      kind: 'command',
+      status: 'pending',
+      responseCapability: { type: 'message' },
+      createdAt: '2026-12-18T00:00:00.000Z',
+    }];
+
+    const matched = reduceThreadStreamItem({ rawProjection: {}, seenEventIds: new Set() }, {
+      kind: 'snapshot',
+      snapshotSequence: 1,
+      projection: { ...base, turnItems: [], runtimeRequests },
+    }, 'th-late');
+    expect(matched.detail?.runtimeRequests[0]?.command).toBeUndefined();
+    const matchedUpdate = reduceThreadStreamItem(matched.acc, {
+      kind: 'event',
+      sequence: 2,
+      event: {
+        id: 'ev-late-1',
+        type: 'turn-item.updated',
+        payload: {
+          id: 'cmd-late',
+          runId: 'run-1',
+          providerTurnId: 'pt-1',
+          type: 'command_execution',
+          status: 'running',
+          input: 'echo APPROVAL-CANARY',
+        },
+      },
+    }, 'th-late');
+    expect(matchedUpdate.detail?.runtimeRequests[0]).toMatchObject({
+      id: 'req-late',
+      command: 'echo APPROVAL-CANARY',
+      turnItemId: 'cmd-late',
+      operation: 'execute',
+      risk: 'medium',
+    });
+
+    const anonymous = reduceThreadStreamItem({ rawProjection: {}, seenEventIds: new Set() }, {
+      kind: 'snapshot',
+      snapshotSequence: 1,
+      projection: {
+        ...base,
+        turnItems: [],
+        runtimeRequests: [{ ...runtimeRequests[0], id: 'req-anon', providerTurnId: undefined }],
+      },
+    }, 'th-late');
+    const anonymousUpdate = reduceThreadStreamItem(anonymous.acc, {
+      kind: 'event',
+      sequence: 2,
+      event: {
+        id: 'ev-late-2',
+        type: 'turn-item.updated',
+        payload: {
+          id: 'cmd-anon',
+          runId: 'run-1',
+          type: 'command_execution',
+          status: 'running',
+          input: 'echo ANON-CANARY',
+        },
+      },
+    }, 'th-late');
+    expect(anonymousUpdate.detail?.runtimeRequests[0]).toMatchObject({
+      command: 'echo ANON-CANARY',
+      turnItemId: 'cmd-anon',
+    });
+  });
+
+  it('does not guess a command when multiple unlinked commands precede an approval (#54)', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 1,
+      projection: {
+        thread: { id: 'th-ambiguous', title: 'Ambiguous', status: 'waiting' },
+        messages: [],
+        runs: [{ id: 'run-1', status: 'running' }],
+        turnItems: [
+          { id: 'cmd-1', runId: 'run-1', ordinal: 1, type: 'command_execution', status: 'completed', input: 'echo one' },
+          { id: 'cmd-2', runId: 'run-1', ordinal: 2, type: 'command_execution', status: 'completed', input: 'echo two' },
+          { id: 'approval-1', runId: 'run-1', ordinal: 3, type: 'approval_request', requestId: 'req-1', title: '需要运行审批' },
+        ],
+        runtimeRequests: [{
+          id: 'req-1',
+          kind: 'command',
+          status: 'pending',
+          responseCapability: { type: 'message' },
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }],
+        providerTurns: [],
+        providerThreads: [],
+      },
+    }, 'th-ambiguous');
+    expect(snapshot.detail.runtimeRequests[0]?.command).toBeUndefined();
+    expect(snapshot.detail.runtimeRequests[0]?.turnItemId).toBe('approval-1');
+  });
+
+  it('does not use a lone prior command as an ordinal fallback (#54)', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 1,
+      projection: {
+        thread: { id: 'th-lone', title: 'Lone command', status: 'waiting' },
+        messages: [],
+        runs: [{ id: 'run-1', status: 'running' }],
+        turnItems: [
+          { id: 'cmd-1', runId: 'run-1', ordinal: 1, type: 'command_execution', status: 'completed', input: 'echo unrelated' },
+          { id: 'approval-1', runId: 'run-1', ordinal: 2, type: 'approval_request', requestId: 'req-1', title: '需要运行审批' },
+        ],
+        runtimeRequests: [{
+          id: 'req-1',
+          kind: 'command',
+          status: 'pending',
+          responseCapability: { type: 'message' },
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }],
+        providerTurns: [],
+        providerThreads: [],
+      },
+    }, 'th-lone');
+    expect(snapshot.detail.runtimeRequests[0]?.command).toBeUndefined();
+    expect(snapshot.detail.runtimeRequests[0]?.turnItemId).toBe('approval-1');
+  });
+
+  it('restores local visible turn items omitted from a bounded snapshot (#54)', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 1,
+      turnItemsOmitLocalVisible: true,
+      projection: {
+        thread: { id: 'th-bounded', title: 'Bounded', status: 'waiting' },
+        messages: [],
+        runs: [{ id: 'run-1', status: 'running' }],
+        turnItems: [],
+        visibleTurnItems: [{
+          visibility: 'local',
+          sourceThreadId: 'th-bounded',
+          item: {
+            id: 'cmd-visible',
+            runId: 'run-1',
+            providerTurnId: 'pt-visible',
+            ordinal: 3,
+            type: 'command_execution',
+            status: 'running',
+            input: 'echo VISIBLE-CANARY',
+          },
+        }],
+        runtimeRequests: [{
+          id: 'req-visible',
+          providerTurnId: 'pt-visible',
+          kind: 'command',
+          status: 'pending',
+          responseCapability: { type: 'message' },
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }],
+      },
+    }, 'th-bounded');
+    expect(snapshot.detail.turnItems).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'cmd-visible', detail: 'echo VISIBLE-CANARY' }),
+    ]));
+    expect(snapshot.detail.runtimeRequests[0]).toMatchObject({
+      id: 'req-visible',
+      command: 'echo VISIBLE-CANARY',
+      turnItemId: 'cmd-visible',
+    });
   });
 
   it('extracts contextUsage in strict priority order and falls back cleanly to unknown', () => {

@@ -1011,7 +1011,7 @@ export class RpcBackend implements T3Backend {
       const wireSel = input.modelSelection
         ? toWireModelSelection(input.modelSelection)
         : { instanceId: fallbackModel.provider, model: fallbackModel.model };
-      const title = input.text.trim().replace(/\s+/g, ' ').slice(0, 60) || '新会话';
+      const title = (input.title ?? input.text).trim().replace(/\s+/g, ' ').slice(0, 80) || '新会话';
       await this.dispatchCommand({
         type: 'thread.create',
         commandId: `${input.commandId}:create`,
@@ -1100,6 +1100,24 @@ export class RpcBackend implements T3Backend {
       commandId,
       threadId,
       interactionMode: mode,
+    });
+  }
+
+  async setThreadTag(threadId: string, commandId: string, tag: string, tagged: boolean): Promise<void> {
+    const clean = tag.trim();
+    const hasControlChar = [...clean].some(ch => {
+      const code = ch.charCodeAt(0);
+      return code < 0x20 || code === 0x7f;
+    });
+    if (!clean || clean.length > 64 || hasControlChar) {
+      throw new Error('T3 会话标签必须为单行且不超过 64 字符。');
+    }
+    await this.dispatchCommand({
+      type: 'thread.tag.set',
+      commandId,
+      threadId,
+      tag: clean,
+      tagged,
     });
   }
 

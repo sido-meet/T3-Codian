@@ -13,10 +13,10 @@ function messageCommand(threadId: string, text: string, messageId: string) {
   };
 }
 
-export function initialCommands(threadId: string, project: T3Project, text: string, messageId: string) {
+export function initialCommands(threadId: string, project: T3Project, text: string, messageId: string, title?: string) {
   return [{
     ...created, type: 'thread.create', commandId: commandId(), threadId, projectId: project.id,
-    title: text.split('\n')[0].slice(0, 80).trim() || 'Obsidian 对话',
+    title: (title ?? text).split('\n')[0].slice(0, 80).trim() || 'Obsidian 对话',
     modelSelection: { instanceId: 'codex', model: project.model ?? 'gpt-6-astra' },
     runtimeMode: 'approval-required', interactionMode: 'default', branch: null, worktreePath: null,
   }, messageCommand(threadId, text, messageId)] as const;

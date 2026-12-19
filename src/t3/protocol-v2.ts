@@ -9,6 +9,9 @@ import type {
   OlderSettledPage,
   ProviderDescriptor,
   ProviderModelDescriptor,
+  ProviderSkillDescriptor,
+  ProviderSlashCommandDescriptor,
+  ProviderWorkspaceSnapshot,
   RuntimeRequestItem,
   ThreadDetail,
   TurnItemSummary,
@@ -150,6 +153,45 @@ export function parseServerProviders(rawProviders: unknown): ProviderDescriptor[
     const supportedRuntimeModes = Array.isArray(p.supportedRuntimeModes)
       ? p.supportedRuntimeModes.filter((m): m is string => typeof m === 'string')
       : [];
+    const skills = (Array.isArray(p.skills) ? p.skills : []).flatMap((rawSkill): ProviderSkillDescriptor[] => {
+      const skill = record(rawSkill);
+      const name = str(skill.name);
+      if (!name) return [];
+      return [{
+        name,
+        ...(str(skill.description) ? { description: str(skill.description) } : {}),
+        ...(str(skill.path) ? { path: str(skill.path) } : {}),
+        ...(str(skill.scope) ? { scope: str(skill.scope) } : {}),
+        enabled: skill.enabled !== false,
+        userInvocable: skill.userInvocable !== false,
+      }];
+    });
+    const slashCommands = (Array.isArray(p.slashCommands) ? p.slashCommands : []).flatMap(
+      (rawCommand): ProviderSlashCommandDescriptor[] => {
+        const command = record(rawCommand);
+        const name = str(command.name);
+        if (!name) return [];
+        const input = record(command.input);
+        return [{
+          name,
+          ...(str(command.description) ? { description: str(command.description) } : {}),
+          ...(str(input.hint) ? { hint: str(input.hint) } : {}),
+        }];
+      },
+    );
+    const workspaceSnapshots = (Array.isArray(p.workspaceSnapshots) ? p.workspaceSnapshots : []).flatMap(
+      (rawSnapshot): ProviderWorkspaceSnapshot[] => {
+        const snapshot = record(rawSnapshot);
+        const cwd = str(snapshot.cwd);
+        if (!cwd) return [];
+        return [{
+          cwd,
+          ...(str(snapshot.checkedAt) ? { checkedAt: str(snapshot.checkedAt) } : {}),
+          skillCount: Array.isArray(snapshot.skills) ? snapshot.skills.length : 0,
+          slashCommandCount: Array.isArray(snapshot.slashCommands) ? snapshot.slashCommands.length : 0,
+        }];
+      },
+    );
 
     return [{
       instanceId,
@@ -162,6 +204,11 @@ export function parseServerProviders(rawProviders: unknown): ProviderDescriptor[
       supportedRuntimeModes,
       showInteractionModeToggle: p.showInteractionModeToggle === true,
       models,
+      skills,
+      slashCommands,
+      workspaceSnapshots,
+      toolsExposed: false,
+      mcpExposed: false,
       quota: parseProviderQuota(p.usageLimits),
     }];
   });
@@ -189,6 +236,9 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
   const snoozed = Boolean(t.snoozedUntil || t.snoozedAt);
   const archived = Boolean(t.archivedAt);
   const status = str(t.status) ?? 'idle';
+  const tags = Array.isArray(t.tags)
+    ? t.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 20)
+    : [];
 
   return {
     threadId,
@@ -207,6 +257,7 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
     pinned,
     snoozed,
     archived,
+    ...(tags.length > 0 ? { tags } : {}),
     ...(hasPending ? { pendingRequestCount: 1 } : {}),
     ...(str(t.createdAt) ? { createdAt: str(t.createdAt) } : {}),
     ...(str(t.updatedAt) ? { updatedAt: str(t.updatedAt) } : {}),
@@ -455,8 +506,10 @@ function parseTurnItem(raw: unknown): TurnItemSummary | undefined {
   const id = str(item.id);
   const type = str(item.type);
   if (!id || !type) return undefined;
-  const title = str(item.title) ?? str(item.toolName) ?? str(item.description);
-  const detail = str(item.command) ?? serializeTurnItemValue(item.input) ?? str(item.description);
+  const title = str(item.title) ?? str(item.toolName) ?? str(item.description)
+    ?? (type === 'approval_request' ? str(item.prompt) : undefined);
+  const detail = str(item.command) ?? serializeTurnItemValue(item.input) ?? str(item.description)
+    ?? (type === 'approval_request' ? (str(item.reason) ?? str(item.prompt)) : undefined);
   const rawBody = serializeTurnItemValue(item.output) ?? serializeTurnItemValue(item.text)
     ?? (item.outputOmitted === true ? '（服务端已省略输出）' : undefined);
   const body = capTurnItemBody(rawBody);
@@ -464,10 +517,14 @@ function parseTurnItem(raw: unknown): TurnItemSummary | undefined {
     id,
     type,
     ...(str(item.runId) ? { runId: str(item.runId) } : {}),
+    ...(str(item.nodeId) ? { nodeId: str(item.nodeId) } : {}),
+    ...(str(item.providerTurnId) ? { providerTurnId: str(item.providerTurnId) } : {}),
+    ...(typeof item.ordinal === 'number' && Number.isFinite(item.ordinal) ? { ordinal: item.ordinal } : {}),
     ...(title ? { title } : {}),
     ...(str(item.status) ? { status: str(item.status) } : {}),
     ...(detail ? { detail } : {}),
     ...(body ? { body } : {}),
+    ...(str(item.requestId) ? { requestId: str(item.requestId) } : {}),
   };
 }
 
@@ -480,19 +537,186 @@ function parseRuntimeRequest(raw: unknown, threadId: string): RuntimeRequestItem
   const cap = record(req.responseCapability);
   const detail = record(req.detail);
   const detailText = str(detail.description) ?? str(detail.prompt);
+  const input = record(detail.input);
+  const params = record(detail.params);
+  const commandCandidates = [
+    detail.command,
+    req.command,
+    input.command,
+    input.cmd,
+    params.command,
+    params.cmd,
+  ];
+  const command = commandCandidates.map(str).find(Boolean)
+    ?? (Object.keys(input).length > 0 ? summarizeRuntimeValue(input) : undefined);
+  const toolName = str(detail.toolName) ?? str(detail.tool) ?? str(req.toolName)
+    ?? str(detail.name) ?? str(req.title) ?? kind;
+  const cwd = str(detail.cwd) ?? str(detail.workingDirectory) ?? str(detail.workspaceRoot)
+    ?? str(input.cwd) ?? str(params.cwd);
+  const operation = inferRuntimeOperation(kind, toolName, command);
+  const risk = inferRuntimeRisk(operation, kind);
   const supportsFeedback = cap.type === 'live' && cap.supportsFeedback === true;
   return {
     id,
     threadId,
+    ...(str(req.nodeId) ? { nodeId: str(req.nodeId) } : {}),
+    ...(str(req.providerTurnId) ? { providerTurnId: str(req.providerTurnId) } : {}),
     kind,
     status,
     ...(str(req.title) ?? str(detail.title) ? { title: str(req.title) ?? str(detail.title) } : {}),
-    ...(str(detail.command) ? { command: str(detail.command) } : {}),
+    ...(toolName ? { toolName } : {}),
+    ...(command ? { command } : {}),
     ...(detailText ? { detail: detailText } : {}),
+    ...(cwd ? { cwd } : {}),
+    operation,
+    risk,
+    ...(str(detail.turnItemId) ?? str(req.turnItemId)
+      ? { turnItemId: str(detail.turnItemId) ?? str(req.turnItemId) }
+      : {}),
     supportsFeedback,
     ...(str(req.decision) ? { decision: str(req.decision) } : {}),
     ...(str(req.createdAt) ? { createdAt: str(req.createdAt) } : {}),
   };
+}
+
+function summarizeRuntimeValue(value: Record<string, unknown>): string {
+  const keys = Object.keys(value).slice(0, 8);
+  if (keys.length === 0) return '';
+  return keys.map(key => `${key}=${shortRuntimeValue(value[key])}`).join(' ');
+}
+
+function shortRuntimeValue(value: unknown): string {
+  if (typeof value === 'string') return value.length > 240 ? value.slice(0, 240) + '…' : value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return `[${value.length} items]`;
+  if (value && typeof value === 'object') return '{…}';
+  return '—';
+}
+
+function inferRuntimeOperation(
+  kind: string,
+  toolName: string,
+  command?: string,
+): RuntimeRequestItem['operation'] {
+  const probe = `${kind} ${toolName} ${command ?? ''}`.toLocaleLowerCase();
+  if (/(write|edit|patch|delete|remove|rename|move|create|mkdir|rmdir)/.test(probe)) return 'write';
+  if (/(network|http|fetch|curl|wget|download|upload)/.test(probe)) return 'network';
+  if (/(read|list|get|search|find|grep|glob|cat|head|tail|stat)/.test(probe)) return 'read';
+  if (/(exec|command|shell|terminal|run|spawn)/.test(probe)) return 'execute';
+  return 'other';
+}
+
+function inferRuntimeRisk(
+  operation: RuntimeRequestItem['operation'],
+  kind: string,
+): RuntimeRequestItem['risk'] {
+  if (operation === 'write' || /(delete|remove|force|full)/i.test(kind)) return 'high';
+  if (operation === 'execute' || operation === 'network') return 'medium';
+  return 'low';
+}
+
+/**
+ * T3 exposes the approval item by request id and the command itself on a nearby
+ * command_execution turn item. Correlating them avoids guessing a command from
+ * an unrelated tool call while still making informed approval possible.
+ */
+function attachRuntimeContext(
+  request: RuntimeRequestItem,
+  turnItems: TurnItemSummary[],
+): RuntimeRequestItem {
+  const approval = request.turnItemId
+    ? turnItems.find(item => item.id === request.turnItemId)
+    : turnItems.find(item => item.type === 'approval_request' && item.requestId === request.id);
+  const matchesRequest = (item: TurnItemSummary): boolean =>
+    (Boolean(request.providerTurnId) && item.providerTurnId === request.providerTurnId)
+    || (Boolean(request.nodeId) && item.nodeId === request.nodeId);
+  const commandCandidates = request.command
+    ? []
+    : turnItems.filter(item => item.type === 'command_execution'
+      && (!approval || item.id !== approval.id)
+      && (!approval?.runId || !item.runId || item.runId === approval.runId));
+  let commandItem = commandCandidates
+    .filter(matchesRequest)
+    .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
+    .at(-1);
+  if (!commandItem && !approval) {
+    // Some providers emit a runtime request before any approval_request turn item.
+    // Attach only when a single command is actively waiting, never by guesswork.
+    const active = commandCandidates.filter(item => item.status && ACTIVE_ITEM_STATUSES.has(item.status));
+    if (active.length === 1) commandItem = active[0];
+  }
+  if (!approval && !commandItem && !request.command) return request;
+
+  let command = request.command ?? commandItem?.detail ?? commandItem?.title;
+  let cwd = request.cwd;
+  if (!request.command && command) {
+    const cwdMatch = command.match(/\r?\n(cwd\s+[^\r\n]+)$/i);
+    if (cwdMatch) {
+      const cwdValue = cwdMatch[1]
+        .replace(/^cwd\s+/i, '')
+        .replace(/\s+·\s+.*$/, '')
+        .trim();
+      command = command.slice(0, cwdMatch.index).trim();
+      if (cwdValue) cwd = cwdValue;
+    }
+  }
+  const toolName = request.toolName || approval?.title || request.kind;
+  const rawTitle = approval?.title ?? request.title;
+  const title = rawTitle && rawTitle !== command && !rawTitle.includes('\ncwd ')
+    ? rawTitle
+    : undefined;
+  const detailCandidate = request.detail ?? approval?.detail ?? approval?.body;
+  const detail = detailCandidate && detailCandidate !== command
+    && !detailCandidate.startsWith(`${command ?? ''}\ncwd `)
+    ? detailCandidate
+    : undefined;
+  const operation = command
+    ? inferRuntimeOperation(request.kind, toolName, command)
+    : request.operation;
+  return {
+    ...request,
+    ...(title !== request.title ? { title } : {}),
+    ...(command ? { command } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(detail ? { detail } : {}),
+    ...(commandItem?.id ? { turnItemId: commandItem.id } : approval?.id ? { turnItemId: approval.id } : {}),
+    ...(operation ? { operation } : {}),
+    risk: command ? inferRuntimeRisk(operation, request.kind) : request.risk,
+  };
+}
+
+function refreshRuntimeContext(
+  runtimeRequests: RuntimeRequestItem[],
+  turnItems: TurnItemSummary[],
+): RuntimeRequestItem[] {
+  return runtimeRequests.map(request => attachRuntimeContext(request, turnItems));
+}
+
+/**
+ * Bounded snapshots may omit local timeline rows from `turnItems` and keep them
+ * only in `visibleTurnItems`. Restore those rows before parsing so approval
+ * correlation and turn-item history survive reconnects.
+ */
+function mergeVisibleTurnItems(
+  rawProjection: Record<string, unknown>,
+  threadId: string,
+  turnItems: unknown[],
+): unknown[] {
+  const visible = Array.isArray(rawProjection.visibleTurnItems) ? rawProjection.visibleTurnItems : [];
+  const byId = new Map<string, unknown>();
+  for (const item of turnItems) {
+    const id = str(record(item).id);
+    if (id) byId.set(id, item);
+  }
+  for (const row of visible) {
+    const entry = record(row);
+    if (entry.visibility !== 'local' && str(entry.sourceThreadId) !== threadId) continue;
+    const item = record(entry.item);
+    const id = str(item.id);
+    if (!id || byId.has(id)) continue;
+    byId.set(id, item);
+  }
+  return [...byId.values()];
 }
 
 /** Parses `/api/orchestration/threads/:id/bounded` or WS `subscribeThread` snapshot payload. */
@@ -527,7 +751,11 @@ export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
   const activeRunId = str(record(rawProjection.thread).activeRunId) ?? str(record(fallbackActiveRun).id);
   const snapshotHasActiveRun = Boolean(activeRunId || ACTIVE_RUN_STATUSES.has(thread.status));
 
-  const rawTurnItems = Array.isArray(rawProjection.turnItems) ? rawProjection.turnItems : [];
+  const rawTurnItems = mergeVisibleTurnItems(
+    rawProjection,
+    thread.threadId,
+    Array.isArray(rawProjection.turnItems) ? rawProjection.turnItems : [],
+  );
   for (const rawTi of rawTurnItems) {
     const streamMsg = parseAssistantTurnItemMessage(rawTi, runStatuses, snapshotHasActiveRun);
     if (!streamMsg) continue;
@@ -543,7 +771,7 @@ export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
   const runtimeRequests = (Array.isArray(rawProjection.runtimeRequests) ? rawProjection.runtimeRequests : []).flatMap(req => {
     const parsed = parseRuntimeRequest(req, thread.threadId);
     return parsed ? [parsed] : [];
-  });
+  }).map(req => attachRuntimeContext(req, turnItems));
   const pendingCount = runtimeRequests.filter(r => r.status === 'pending').length;
   const hydratedThread: CliThread = pendingCount > 0 ? { ...thread, pendingRequestCount: pendingCount } : thread;
   const latestRunId = str(record(rawProjection.thread).latestRunId) ?? runIds[runIds.length - 1];
@@ -683,16 +911,23 @@ export function reduceThreadStreamItem(
       nextMessages = mergeAssistantTurnItemMessage(nextMessages, streamMsg);
     }
     if (ti || nextMessages !== nextDetail.messages) {
+      const nextTurnItems = ti ? upsertById(nextDetail.turnItems, ti) : nextDetail.turnItems;
       nextDetail = {
         ...nextDetail,
         ...(nextMessages !== nextDetail.messages ? { messages: nextMessages } : {}),
-        ...(ti ? { turnItems: upsertById(nextDetail.turnItems, ti) } : {}),
+        ...(ti ? { turnItems: nextTurnItems } : {}),
+        ...(ti && nextDetail.runtimeRequests.length > 0
+          ? { runtimeRequests: refreshRuntimeContext(nextDetail.runtimeRequests, nextTurnItems) }
+          : {}),
       };
     }
   } else if (evType === 'runtime-request.updated') {
     const rr = parseRuntimeRequest(payload, nextDetail.thread.threadId);
     if (rr) {
-      const runtimeRequests = upsertById(nextDetail.runtimeRequests, rr);
+      const runtimeRequests = upsertById(
+        nextDetail.runtimeRequests,
+        attachRuntimeContext(rr, nextDetail.turnItems),
+      );
       const pendingCount = runtimeRequests.filter(r => r.status === 'pending').length;
       nextDetail = {
         ...nextDetail,
