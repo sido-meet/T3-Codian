@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { workspacesOverlap } from './workspace';
 
 export interface VaultGuardContext {
@@ -45,6 +45,20 @@ export class VaultSafetyGuard {
     ]);
     if (!normVault || !normProject) return false;
     return workspacesOverlap(normVault, normProject);
+  }
+
+  /** Resolves symlinks/junctions and rejects paths whose canonical target leaves the Vault. */
+  async assertInsideVault(vaultPath: string, targetPath: string): Promise<string> {
+    const [normVault, normTarget] = await Promise.all([
+      this.normalizePath(vaultPath),
+      this.normalizePath(targetPath),
+    ]);
+    if (!normVault || !normTarget) throw new Error('无法解析目标路径。');
+    const rel = relative(normVault, normTarget);
+    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel) && !rel.split(/[\\/]/).includes('..'))) {
+      return normTarget;
+    }
+    throw new Error('编辑目标必须位于当前 Vault 内，已阻止符号链接/junction 或越界路径。');
   }
 
   async assertCanSend(ctx: VaultGuardContext, runtimeMode?: string): Promise<void> {
