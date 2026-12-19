@@ -1,11 +1,11 @@
 {
   "name": "t-three-codian",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Obsidian plugin that runs local T3 Code coding agents in a sidebar with note context.",
   "main": "main.js",
   "private": true,
   "scripts": {
-    "build": "node esbuild.config.mjs --production && node scripts/verify-bundle.mjs",
+    "build": "node scripts/sync-skills.mjs && node esbuild.config.mjs --production && node scripts/verify-bundle.mjs",
     "dev": "node esbuild.config.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",

@@ -29,16 +29,21 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 ## Why T3-Codian
 
 - **Your agents, your machine.** T3-Codian does not resell tokens or run a cloud proxy. It drives the T3 Code instance and agents already signed in on your computer — Codex, Claude Agent, Antigravity, or any ACP agent T3 Code supports.
-- **Notes are context, not copy-paste.** Send the current note or selection, or `@`-mention other notes. Everything stays in the vault and is read through Obsidian's API.
+- **Notes are context, not copy-paste.** Send the current note or selection, or `@`-mention notes by name, alias, tag, heading, block, property, body text, link, or backlink. A Context Inspector shows exactly what will be sent before you press Send.
 - **Approvals where you work.** Tool calls and runtime permission changes appear inline in the sidebar, with the same approval model as T3 Code.
-- **Nothing written behind your back.** The plugin reads notes; it only writes to a note when you explicitly insert a reply at the cursor, and that write is undoable.
+- **Nothing written behind your back.** Agent edit proposals use a `t3c-edit` protocol with a Diff preview, per-proposal approval, revision checks, and an audit log. There are no background writes; Properties go through Obsidian's `processFrontMatter`.
+- **Knowledge-aware sessions.** Pin a session to a note or project, or let it follow your workspace. Decisions, open questions, and approved outputs stay attached to the knowledge object instead of a free-floating chat list.
 - **Built for long conversations.** Multi-tab sessions, searchable history, older-session pagination, per-session draft stash, and reload recovery.
 
 ## Features
 
 - **RPC-first streaming.** Connects to the local T3 Code server over WebSocket RPC and falls back to the `t3` CLI automatically when the server or protocol is unavailable.
 - **Agent, model, and reasoning pickers.** Switch agent, model, and reasoning effort per thread. The context-window gauge and quota indicators make limits visible.
-- **Context injection.** Attach the current note or a selection with one toggle; type `@` to mount other notes. Context is capped at 8,000 characters per send.
+- **Context Pack and Inspector.** Attach the current note, a selection, a heading, or a block; type `@` for alias/tag/heading/body/backlink search. One Unicode-aware 8,000-character budget governs every source, with `included` / `truncated` / `omitted` states, per-item removal, clear-all, and a hard block when context overflows.
+- **Relationship-aware retrieval.** Related mode expands one hop across links, backlinks, block/heading references, shared tags, and project properties. Two-hop expansion shows an estimated extra-note/token preflight first.
+- **Note- and project-bound sessions.** Pinned sessions keep a fixed note; Follow sessions move with the active note and move their short T3 tags instead of leaving stale associations.
+- **Structured native edits.** Review and approve selection rewrites, section inserts, note creation (optionally linked from an existing note), and Properties updates. CRLF/LF/CR and heading/block anchors are preserved; stale revisions and path escapes abort the write.
+- **Knowledge-work Skills.** `literature-review`, `project-resume`, and `knowledge-audit` install as T3 `SKILL.md` files after explicit confirmation.
 - **Inline approvals and stop.** Approve or deny commands in the sidebar, and stop a run mid-stream. Tool calls and thinking blocks collapse into inspectable pills.
 - **Copy or insert replies.** Copy a full reply as Markdown or insert it at the editor cursor with `editor.replaceRange` (Ctrl/Cmd+Z restores it).
 - **History reply picker.** Search past assistant replies and insert one into the note without starting a new conversation or sending a message.
@@ -63,7 +68,7 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 
 ## Installation
 
-T3-Codian is not yet listed in Obsidian's Community Plugins directory. Until then, use BRAT or a manual install.
+T3-Codian is listed in Obsidian's Community Plugins directory as **T3-Codian**. Search for it in **Settings → Community plugins → Browse**. BRAT and manual installs remain available for prerelease builds.
 
 ### Option A — BRAT (recommended)
 
@@ -98,7 +103,7 @@ On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1
 
 ### Community Plugins
 
-Not available yet. Star or watch the repository to follow the submission.
+Listed as **T3-Codian**. If the directory has not refreshed in your region yet, use BRAT or a manual install until it appears.
 
 ## Quick start
 
@@ -212,7 +217,6 @@ Project documentation is currently in Chinese: [PRD](docs/PRD.md) · [Architectu
 
 ## Roadmap
 
-- Submit to Obsidian Community Plugins.
 - English UI and settings labels.
 - More layout and accessibility polish informed by real vault workflows.
 
