@@ -1,0 +1,221 @@
+import { FileSystemAdapter } from 'obsidian';
+import type { App, Editor, TAbstractFile, TFile } from 'obsidian';
+import { resolve } from 'node:path';
+import { VaultSafetyGuard } from '../t3/vault-guard';
+import {
+  applySectionEdit,
+  contentHash,
+  lineDiff,
+  type NoteEditProposal,
+  type PreparedEditProposal,
+} from './proposals';
+
+export interface EditApplyDeps {
+  activePath?: string;
+  activeEditor?: Editor;
+}
+
+function vaultFile(app: App, path: string): TFile | undefined {
+  const file = app.vault.getAbstractFileByPath(path);
+  return isMarkdownFile(file) ? file : undefined;
+}
+
+function isMarkdownFile(file: TAbstractFile | null | undefined): file is TFile {
+  return Boolean(file && 'extension' in file && file.extension === 'md');
+}
+
+async function assertVaultTarget(app: App, path: string): Promise<void> {
+  const adapter = app.vault.adapter;
+  if (!(adapter instanceof FileSystemAdapter)) {
+    throw new Error('无法验证 Vault 路径：当前 Vault 不是本地文件系统。');
+  }
+  await new VaultSafetyGuard().assertInsideVault(adapter.getBasePath(), resolve(adapter.getBasePath(), path));
+}
+
+function revision(file: TFile, content: string): { mtime: number; hash: string } {
+  return { mtime: file.stat.mtime, hash: contentHash(content) };
+}
+
+export function wikilinkTarget(path: string): string {
+  return path.replace(/\.md$/i, '');
+}
+
+function stableJson(value: Record<string, unknown>): string {
+  const clean: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    if (key === 'position') continue;
+    clean[key] = value[key];
+  }
+  return JSON.stringify(clean);
+}
+
+function frontmatterJson(app: App, file: TFile): string {
+  const raw = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+  return stableJson(raw);
+}
+
+export async function prepareEditProposal(
+  app: App,
+  proposal: NoteEditProposal,
+  deps: EditApplyDeps = {},
+): Promise<PreparedEditProposal> {
+  await assertVaultTarget(app, proposal.path);
+  const file = vaultFile(app, proposal.path);
+  if (!file && proposal.kind !== 'create-note') {
+    throw new Error(`未找到笔记：${proposal.path}`);
+  }
+  let before: string;
+  let after = proposal.after;
+  let diffAfter = proposal.after;
+  let mtime = 0;
+  let linkBaseRevision: { mtime: number; hash: string } | undefined;
+
+  if (proposal.kind === 'create-note') {
+    if (file) throw new Error(`笔记已存在，拒绝静默覆盖：${proposal.path}`);
+    before = '';
+    if (proposal.linkFrom) {
+      await assertVaultTarget(app, proposal.linkFrom);
+      const source = vaultFile(app, proposal.linkFrom);
+      if (!source) throw new Error(`未找到要追加链接的笔记：${proposal.linkFrom}`);
+      linkBaseRevision = revision(source, await app.vault.cachedRead(source));
+    }
+  } else if (proposal.kind === 'update-properties') {
+    before = frontmatterJson(app, file!);
+    after = JSON.stringify({ ...JSON.parse(before), ...(proposal.properties ?? {}) });
+    diffAfter = after;
+    mtime = file!.stat.mtime;
+  } else {
+    const content = await app.vault.cachedRead(file!);
+    mtime = file!.stat.mtime;
+    if (proposal.kind === 'replace-selection') {
+      const selection = deps.activePath === proposal.path ? deps.activeEditor?.getSelection() : '';
+      before = selection || proposal.before;
+      if (!before) throw new Error('replace-selection 需要当前选区或提案中的 before 内容。');
+    } else {
+      before = content;
+      // Keep `after` as the section body. `applyPreparedEdit` re-applies it to the
+      // current file content after the revision check, so storing the whole note
+      // here would append a second copy of the note.
+      diffAfter = applySectionEdit(content, proposal);
+    }
+  }
+
+  return {
+    ...proposal,
+    before,
+    after,
+    ...(linkBaseRevision ? { linkBaseRevision } : {}),
+    baseRevision: file ? revision(file, await app.vault.cachedRead(file)) : { mtime, hash: contentHash('') },
+    diff: lineDiff(before, diffAfter),
+    targetExists: Boolean(file),
+  };
+}
+
+export async function applyPreparedEdit(
+  app: App,
+  proposal: PreparedEditProposal,
+  deps: EditApplyDeps = {},
+): Promise<void> {
+  await assertVaultTarget(app, proposal.path);
+  const file = vaultFile(app, proposal.path);
+  if (proposal.kind !== 'create-note') {
+    if (!file) throw new Error(`编辑目标已不存在：${proposal.path}`);
+  } else if (file) {
+    throw new Error(`笔记已存在，已中止创建：${proposal.path}`);
+  }
+  let linkSource: TFile | undefined;
+  if (proposal.kind === 'create-note' && proposal.linkFrom && proposal.linkBaseRevision) {
+    await assertVaultTarget(app, proposal.linkFrom);
+    const source = vaultFile(app, proposal.linkFrom);
+    if (!source) throw new Error(`要追加链接的笔记已不存在：${proposal.linkFrom}`);
+    const current = await app.vault.cachedRead(source);
+    if (contentHash(current) !== proposal.linkBaseRevision.hash) {
+      throw new Error(`「${proposal.linkFrom}」已被外部修改，已中止创建与链接写入。请重新生成编辑提案。`);
+    }
+    linkSource = source;
+  }
+
+  switch (proposal.kind) {
+    case 'replace-selection': {
+      if (deps.activePath !== proposal.path || !deps.activeEditor) {
+        throw new Error('请先打开目标笔记，并在原文选区上应用替换。');
+      }
+      const selected = deps.activeEditor.getSelection();
+      if (selected !== proposal.before) {
+        throw new Error('当前选区已变化，已中止写入。请重新生成编辑提案。');
+      }
+      deps.activeEditor.replaceRange(proposal.after, deps.activeEditor.getCursor('from'), deps.activeEditor.getCursor('to'));
+      return;
+    }
+    case 'insert-section':
+    case 'complete-section':
+      await app.vault.process(file!, content => {
+        if (contentHash(content) !== proposal.baseRevision.hash) {
+          throw new Error(`「${proposal.path}」已被外部修改，已中止写入。请重新生成编辑提案。`);
+        }
+        return applySectionEdit(content, proposal);
+      });
+      return;
+    case 'update-properties':
+      await app.fileManager.processFrontMatter(file!, rawFrontmatter => {
+        const frontmatter = rawFrontmatter as Record<string, unknown>;
+        if (stableJson(frontmatter) !== proposal.before) {
+          throw new Error(`「${proposal.path}」的 Properties 已被外部修改，已中止写入。请重新生成编辑提案。`);
+        }
+        for (const [key, value] of Object.entries(proposal.properties ?? {})) {
+          frontmatter[key] = value;
+        }
+      });
+      return;
+    case 'create-note': {
+      const parent = proposal.path.split('/').slice(0, -1).join('/');
+      if (parent) await ensureVaultFolder(app, parent);
+      const created = await app.vault.create(proposal.path, proposal.after);
+      if (linkSource) {
+        const link = `[[${wikilinkTarget(proposal.path)}]]`;
+        try {
+          await app.vault.process(linkSource, content => {
+            if (contentHash(content) !== proposal.linkBaseRevision!.hash) {
+              throw new Error(`「${proposal.linkFrom}」已被外部修改，已中止创建与链接写入。请重新生成编辑提案。`);
+            }
+            const newline = content.includes('\r\n') ? '\r\n' : content.includes('\r') ? '\r' : '\n';
+            const trimmed = content.replace(/(?:\r\n|\n|\r)+$/, '');
+            const separator = trimmed ? `${newline}${newline}` : '';
+            return `${trimmed}${separator}${link}${newline}`;
+          });
+        } catch {
+          try {
+            await app.fileManager.trashFile(created);
+          } catch {
+            throw new Error(`笔记「${proposal.path}」已创建，但向「${proposal.linkFrom}」追加 wikilink 失败，且回滚新笔记失败；请手动检查。`);
+          }
+          throw new Error(`向「${proposal.linkFrom}」追加 wikilink 失败，已回滚新笔记「${proposal.path}」。`);
+        }
+      }
+      return;
+    }
+    default:
+      throw new Error('不支持的编辑类型。');
+  }
+}
+
+async function ensureVaultFolder(app: App, path: string): Promise<void> {
+  const segments = path.split('/').filter(Boolean);
+  let current = '';
+  for (const segment of segments) {
+    current = current ? `${current}/${segment}` : segment;
+    const existing = app.vault.getAbstractFileByPath(current);
+    if (existing) {
+      if (!('children' in existing)) {
+        throw new Error(`无法创建父目录，路径已被文件占用：${current}`);
+      }
+      continue;
+    }
+    try {
+      await app.vault.createFolder(current);
+    } catch (error) {
+      const after = app.vault.getAbstractFileByPath(current);
+      if (!after || !('children' in after)) throw error;
+    }
+  }
+}
