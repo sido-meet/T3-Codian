@@ -45,11 +45,11 @@ Desktop.ini
 .research_repos/
 
 # Agent tooling worktrees (never commit nested worktree gitlinks)
-.claude/
+/.claude/worktrees/
 
 # Local Lark/Feishu export artifacts
-t.manifest.json
-t.ndjson
+/t.manifest.json
+/t.ndjson
 
 # Logs and temporary files
 logs/

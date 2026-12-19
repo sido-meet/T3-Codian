@@ -20,6 +20,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Guard against stray gitlinks
+        shell: bash
+        run: |
+          stray="$(git ls-files -s | awk '$1 == 160000 { print $4 }')"
+          if [ -n "$stray" ]; then
+            echo "::error::Tracked gitlink without a .gitmodules entry: $stray"
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
