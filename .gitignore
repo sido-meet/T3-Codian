@@ -53,3 +53,7 @@ temp/
 # Test and lint outputs
 coverage/
 .eslintcache
+
+# Local export files
+/t.ndjson
+/t.manifest.json
