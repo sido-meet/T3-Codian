@@ -44,6 +44,13 @@ Desktop.ini
 # Research repositories clone
 .research_repos/
 
+# Agent tooling worktrees (never commit nested worktree gitlinks)
+.claude/
+
+# Local Lark/Feishu export artifacts
+t.manifest.json
+t.ndjson
+
 # Logs and temporary files
 logs/
 *.log
