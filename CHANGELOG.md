@@ -2,9 +2,10 @@
 
 All notable changes to **T3-Codian** (`t-three-codian`) are documented in this file.
 
-## [0.3.0] - 2026-12-18
+## [0.3.0] - 2026-12-19
 
 ### Knowledge workspace foundation (issues #50–#63)
+- This release also carries the unreleased `0.2.2` community-plugin compliance work (plugin ID `t-three-codian`, `minAppVersion` 1.7.2, `eslint-plugin-obsidianmd` gate, network/filesystem disclosures), which was never published on its own.
 - Replaced the separate note/selection budgets with one **Context Pack** used by both the Context Inspector and the wire payload. Items carry `kind`, `path`, `anchor`, `revision`, retrieval reasons, relation provenance, character/token estimates, and `included` / `truncated` / `omitted` status.
 - Added a **Context Inspector** with a Unicode-aware 8,000-character budget, per-item removal, clear-all, overflow blocking before send, and an origin label (`全局默认` / `已恢复` / `本轮覆盖`) so users can tell why context was included.
 - Wrapped Vault content in a random-nonce, JSON-escaped untrusted-data envelope. Chat bubbles and thread titles now show the user prompt only, not injected note text.
@@ -34,11 +35,11 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 ### Verified
 - `npm run typecheck`, `npm run lint`, `npm run test:coverage`, and `npm run build` pass.
 - `npm run lint:obsidian`: 0 errors / 1 warning.
-- `npm run test:coverage`: 34 files / 238 tests, 86.30% statements / 80.18% branches / 89.95% functions.
+- `npm run test:coverage`: 35 files / 255 tests, 86.30% statements / 80.18% branches / 89.95% functions.
 - Production bundle: `main.js` 259,698 bytes, below the documented 262,144-byte (256 KiB) hard gate (2,446 bytes remaining).
 - Real-machine agent-browser run with `codex · minimax-cn/MiniMax-M3.1-Flash`: Context Pack 1/2-hop expansion, `ConfirmModal`, Skills install, Diff-approved `create-note`, and clear/unbind persistence after reload all passed.
 
-## [0.2.2] - Unreleased
+## [0.2.2] - Not published (superseded by 0.3.0)
 
 ### Community plugin directory compliance
 - Changed the plugin ID from `t3-codian` to `t-three-codian`: the community directory accepts only lowercase letters and hyphens in an ID. Existing local installs keep their old plugin folder; the deploy script refuses to run while `.obsidian/plugins/t3-codian` exists and requires `-MigrateLegacy` to back it up outside the vault, carry `data.json` into the new folder, and remove the old one.
@@ -51,7 +52,7 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 - Removed unnecessary type assertions and one unbound method reference flagged by the official Obsidian ESLint rules, and added `eslint-plugin-obsidianmd` with `npm run lint:obsidian` (also run in CI).
 - Added explicit **Network access** and **Files outside the vault** disclosures to both READMEs as required by the Obsidian developer policies.
 
-## [0.2.1] - Unreleased
+## [0.2.1] - 2026-12-17
 
 ### Added
 - Explicit high-risk setting **允许在知识库目录使用非「需要审批」权限（高风险）**, off by default. When enabled, projects that overlap the vault can use auto-accept-edits, auto, or full-access runtime modes, including permission preselection for new sessions; a warning explains that the agent may edit notes without per-action confirmation.

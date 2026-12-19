@@ -68,7 +68,7 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 
 ## Installation
 
-T3-Codian is listed in Obsidian's Community Plugins directory as **T3-Codian**. Search for it in **Settings → Community plugins → Browse**. BRAT and manual installs remain available for prerelease builds.
+T3-Codian is **not listed in Obsidian's Community Plugins directory yet**. Install it with BRAT or manually for now — both pull the same GitHub release assets.
 
 ### Option A — BRAT (recommended)
 
@@ -103,7 +103,7 @@ On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1
 
 ### Community Plugins
 
-Listed as **T3-Codian**. If the directory has not refreshed in your region yet, use BRAT or a manual install until it appears.
+Not listed yet. The plugin ID is **`t-three-codian`** and the directory entry will be published as **T3-Codian** once the submission is accepted. Until then, use BRAT or a manual install.
 
 ## Quick start
 

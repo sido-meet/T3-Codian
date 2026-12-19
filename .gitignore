@@ -50,6 +50,10 @@ Desktop.ini
 # Local Lark/Feishu export artifacts
 /t.manifest.json
 /t.ndjson
+/.lark-auth-qr.png
+
+# Generated release notes (see scripts/release-notes.mjs)
+/release-notes.md
 
 # Logs and temporary files
 logs/
