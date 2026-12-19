@@ -73,6 +73,8 @@ main ─────────────────────────
 
 1. 在 `main` 上完成并合入功能分支，确认 `main` 的 CI 为绿色。
 2. 确认 `CHANGELOG.md` 中存在与目标版本对应的小节（`## [x.y.z] - <日期>`）。Release 正文直接取自该小节。
+   - 该小节的日期会原样出现在 GitHub Release 中，若发布日与 `<日期>` 不一致，先改再打 tag。
+   - 标为 `Unreleased` 或 `Not published` 的小节会被脚本拒绝，避免误发布占位内容。
 3. 本地自检（与 `.github/workflows/release.yml` 同源）：
 
    ```bash
@@ -80,6 +82,8 @@ main ─────────────────────────
    node scripts/verify-bundle.mjs x.y.z     # 校验包体上限、obsidian external、tag 与 manifest 版本一致
    node scripts/release-notes.mjs x.y.z      # 生成 Release 正文，确认 CHANGELOG 有对应小节
    ```
+
+   > 不带输出路径时 Release 正文写入系统临时目录，不会在仓库根目录留下未跟踪文件。命令按 Git Bash 书写；PowerShell 下 `npm run build` 与两个 `node` 命令完全一致，可直接运行。
 
 4. 打附注 tag 并推送，触发 Release 工作流：
 
@@ -92,7 +96,7 @@ main ─────────────────────────
 
 5. 核对 [docs/releases/](docs/releases) 中对应版本的发布报告，把产物字节数与 SHA-256 更新为 Release 页面上的实际值。
 
-> 若 `main` 上仍存在被误提交的 gitlink（`git ls-files -s | awk '$1 == 160000'`），`actions/checkout` 会以退出码 128 中止，Release 工作流也会失败，必须先修复再打 tag。
+> 若 `main` 上仍存在被误提交的 gitlink（Git Bash：`git ls-files -s | awk '$1 == 160000'`；PowerShell：`git ls-files -s | Where-Object { $_ -match '^160000' }`），`actions/checkout` 会以退出码 128 中止，Release 工作流也会失败，必须先修复再打 tag。
 
 ---
 
