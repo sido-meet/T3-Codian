@@ -272,7 +272,7 @@ export class CliBackend implements T3Backend {
     const project = input.projectId.trim() || this.workspacePath;
     const chat = this.newChat(this.controller?.signal, toCliSelection(input.modelSelection));
     chat.threadId = input.threadId;
-    const runId = await chat.send(project, input.text);
+    const runId = await chat.send(project, input.text, undefined, input.title);
     if (!chat.threadId) throw new Error('T3 CLI 未返回会话 ID。');
     const pollers = this.activePollers.get(chat.threadId);
     if (pollers && pollers.size > 0) {

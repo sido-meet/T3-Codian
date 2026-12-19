@@ -4,17 +4,67 @@ import { normalizeSettings } from './settings';
 import type { Settings } from './settings';
 import { SettingsTab } from './settings-tab';
 import ObsidianT3CodeView, { VIEW_TYPE_OBSIDIAN_T3_CODE } from './ui/ObsidianT3CodeView';
+import { EditAuditModal } from './ui/edit-audit-modal';
 import { sanitizeSessionSnapshot, sanitizeSnapshotMap, type SessionSnapshot } from './ui/session-snapshot';
+import {
+  recordApprovedOutput,
+  sanitizeKnowledgeSessions,
+  upsertKnowledgeSession,
+  type KnowledgeSessionLink,
+  type KnowledgeSessionOutput,
+} from './sessions/knowledge-sessions';
+
+export interface EditAuditEntry {
+  proposalId: string;
+  path: string;
+  kind: string;
+  approvedAt: string;
+  result: 'applied' | 'rejected' | 'failed';
+  undoable: boolean;
+}
+
+function sanitizeEditAuditLog(raw: unknown): EditAuditEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const row = entry as Record<string, unknown>;
+    if (typeof row.proposalId !== 'string' || typeof row.path !== 'string'
+      || (row.result !== 'applied' && row.result !== 'rejected' && row.result !== 'failed')) {
+      return [];
+    }
+    return [{
+      proposalId: row.proposalId.slice(0, 120),
+      path: row.path.slice(0, 500),
+      kind: typeof row.kind === 'string' ? row.kind.slice(0, 80) : 'unknown',
+      approvedAt: typeof row.approvedAt === 'string' ? row.approvedAt.slice(0, 40) : new Date(0).toISOString(),
+      result: row.result,
+      undoable: row.undoable === true,
+    } satisfies EditAuditEntry];
+  }).slice(0, 100);
+}
 
 export default class ObsidianT3CodePlugin extends Plugin {
   settings = normalizeSettings(null);
   private sessionSnapshots: Record<string, SessionSnapshot> = {};
+  private knowledgeSessions: KnowledgeSessionLink[] = [];
+  private editAuditLog: EditAuditEntry[] = [];
   private saving = Promise.resolve();
   private opening?: Promise<WorkspaceLeaf>;
   private unloaded = false;
 
   private persistData(settings: Settings): Promise<void> {
-    return this.saveData({ ...settings, sessionSnapshots: this.sessionSnapshots });
+    return this.saveData({
+      ...settings,
+      sessionSnapshots: this.sessionSnapshots,
+      knowledgeSessions: this.knowledgeSessions,
+      editAuditLog: this.editAuditLog,
+    });
+  }
+
+  private persistKnowledgeData(): Promise<void> {
+    const write = this.saving.then(() => this.persistData(this.settings));
+    this.saving = write.catch(() => undefined);
+    return write;
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<void> {
@@ -59,6 +109,29 @@ export default class ObsidianT3CodePlugin extends Plugin {
     return this.sessionSnapshots[key];
   }
 
+  getKnowledgeSessions(): KnowledgeSessionLink[] {
+    return [...this.knowledgeSessions];
+  }
+
+  async linkKnowledgeSession(patch: Partial<KnowledgeSessionLink> & { threadId: string }): Promise<void> {
+    this.knowledgeSessions = upsertKnowledgeSession(this.knowledgeSessions, patch);
+    await this.persistKnowledgeData();
+  }
+
+  async recordKnowledgeOutput(threadId: string, path: string, kind: KnowledgeSessionOutput['kind'] = 'note'): Promise<void> {
+    this.knowledgeSessions = recordApprovedOutput(this.knowledgeSessions, threadId, path, kind);
+    await this.persistKnowledgeData();
+  }
+
+  getEditAuditLog(): EditAuditEntry[] {
+    return [...this.editAuditLog];
+  }
+
+  async appendEditAudit(entry: EditAuditEntry): Promise<void> {
+    this.editAuditLog = [entry, ...this.editAuditLog].slice(0, 100);
+    await this.persistKnowledgeData();
+  }
+
   /** Validates and persists the tab/draft snapshot together with current plugin settings. */
   async saveSessionSnapshot(key: string, raw: unknown): Promise<void> {
     // The save path keeps the full user draft; only untrusted loads are length-capped.
@@ -75,9 +148,15 @@ export default class ObsidianT3CodePlugin extends Plugin {
   constructor(app: App, manifest: PluginManifest) { super(app, manifest); }
 
   async onload(): Promise<void> {
-    const data = await this.loadData() as (Partial<Settings> & { sessionSnapshots?: unknown }) | null;
+    const data = await this.loadData() as (Partial<Settings> & {
+      sessionSnapshots?: unknown;
+      knowledgeSessions?: unknown;
+      editAuditLog?: unknown;
+    }) | null;
     this.settings = normalizeSettings(data);
     this.sessionSnapshots = sanitizeSnapshotMap(data?.sessionSnapshots);
+    this.knowledgeSessions = sanitizeKnowledgeSessions(data?.knowledgeSessions);
+    this.editAuditLog = sanitizeEditAuditLog(data?.editAuditLog);
     this.addSettingTab(new SettingsTab(this.app, this));
     this.registerView(VIEW_TYPE_OBSIDIAN_T3_CODE, leaf => new ObsidianT3CodeView(leaf, this));
     this.addRibbonIcon('message-square', 'T3-Codian', () => this.openChatView());
@@ -95,6 +174,13 @@ export default class ObsidianT3CodePlugin extends Plugin {
       id: 'search-sessions',
       name: '搜索会话历史',
       callback: () => { void this.searchSessionsFromCommand(); },
+    });
+    this.addCommand({
+      id: 'view-edit-audit',
+      name: '查看知识编辑审计记录',
+      callback: () => {
+        new EditAuditModal(this.app, this.getEditAuditLog()).open();
+      },
     });
   }
 

@@ -74,6 +74,28 @@ export class ItemView extends Component {
   }
 }
 
+export class Modal {
+  readonly contentEl: HTMLElement;
+  readonly titleEl: { setText(text: string): void };
+
+  constructor(public app: App) {
+    const doc = (globalThis as unknown as { document?: Document }).document;
+    this.contentEl = doc?.createElement('div') ?? ({ empty() {}, addClass() {} } as unknown as HTMLElement);
+    this.titleEl = { setText: () => undefined };
+  }
+
+  open(): void {
+    this.onOpen();
+  }
+
+  close(): void {
+    this.onClose();
+  }
+
+  onOpen(): void {}
+  onClose(): void {}
+}
+
 export const MarkdownRenderer = {
   async render(_app: App, markdown: string, el: HTMLElement, _sourcePath: string, _component: Component): Promise<void> {
     const doc = el.ownerDocument;

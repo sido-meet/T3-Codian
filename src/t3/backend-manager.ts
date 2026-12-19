@@ -89,6 +89,11 @@ export class T3BackendManager {
     return this.activeBackend.mode;
   }
 
+  getResolvedWorkspaceRoot(): string | undefined {
+    if (this.activeBackend.mode === 'rpc' && this.resolvedServerRoot) return this.resolvedServerRoot;
+    return this.workspacePath || undefined;
+  }
+
   async isVaultOverlapping(): Promise<boolean> {
     if (await this.vaultGuard.isOverlapping(this.vaultPath, this.workspacePath)) return true;
     if (this.resolvedServerRoot && await this.vaultGuard.isOverlapping(this.vaultPath, this.resolvedServerRoot)) {
@@ -417,6 +422,14 @@ export class T3BackendManager {
 
   async setInteractionMode(threadId: string, mode: 'default' | 'plan'): Promise<void> {
     await this.activeBackend.setInteractionMode(threadId, this.randomId(), mode);
+  }
+
+  async setThreadTag(threadId: string, tag: string, tagged: boolean): Promise<void> {
+    const backend = this.activeBackend;
+    if (!backend.setThreadTag) {
+      throw new Error('当前连接不支持同步 T3 会话标签；本地笔记绑定仍可用。');
+    }
+    await backend.setThreadTag(threadId, this.randomId(), tag, tagged);
   }
 
   async respondRuntimeRequest(input: Omit<ApprovalResponseInput, 'commandId'> & { commandId?: string }): Promise<void> {

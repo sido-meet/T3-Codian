@@ -93,7 +93,34 @@ export interface ProviderDescriptor {
   supportedRuntimeModes: string[];
   showInteractionModeToggle: boolean;
   models: ProviderModelDescriptor[];
+  skills?: ProviderSkillDescriptor[];
+  slashCommands?: ProviderSlashCommandDescriptor[];
+  workspaceSnapshots?: ProviderWorkspaceSnapshot[];
+  toolsExposed?: boolean;
+  mcpExposed?: boolean;
   quota: AccountQuotaSnapshot;
+}
+
+export interface ProviderSkillDescriptor {
+  name: string;
+  description?: string;
+  path?: string;
+  scope?: string;
+  enabled: boolean;
+  userInvocable: boolean;
+}
+
+export interface ProviderSlashCommandDescriptor {
+  name: string;
+  description?: string;
+  hint?: string;
+}
+
+export interface ProviderWorkspaceSnapshot {
+  cwd: string;
+  checkedAt?: string;
+  skillCount: number;
+  slashCommandCount: number;
 }
 
 export interface ContextUsageSnapshot {
@@ -112,10 +139,15 @@ export interface ContextUsageSnapshot {
 export interface TurnItemSummary {
   id: string;
   runId?: string;
+  nodeId?: string;
+  providerTurnId?: string;
+  ordinal?: number;
   type: string;
   title?: string;
   status?: string;
   detail?: string;
+  /** Links approval_request turn items to the matching runtime request. */
+  requestId?: string;
   /** Expanded reasoning text or tool/command output (already length-capped). */
   body?: string;
 }
@@ -141,11 +173,18 @@ export interface OlderSettledPage {
 export interface RuntimeRequestItem {
   id: string;
   threadId: string;
+  nodeId?: string;
+  providerTurnId?: string;
   kind: string;
   status: string;
   title?: string;
+  toolName?: string;
   command?: string;
   detail?: string;
+  cwd?: string;
+  operation?: 'read' | 'write' | 'network' | 'execute' | 'other';
+  risk?: 'low' | 'medium' | 'high';
+  turnItemId?: string;
   supportsFeedback: boolean;
   decision?: string;
   createdAt?: string;
@@ -176,6 +215,8 @@ export interface SendMessageInput {
   commandId: string;
   messageId: string;
   text: string;
+  /** Prompt-derived title for a new thread; never includes Vault context. */
+  title?: string;
   modelSelection?: BackendModelSelection;
   runtimeMode?: string;
   interactionMode?: 'default' | 'plan';
@@ -210,6 +251,7 @@ export interface T3Backend {
   setRuntimeMode(threadId: string, commandId: string, runtimeMode: string): Promise<void>;
   setInteractionMode(threadId: string, commandId: string, mode: 'default' | 'plan'): Promise<void>;
   respondRuntimeRequest(input: ApprovalResponseInput): Promise<void>;
+  setThreadTag?(threadId: string, commandId: string, tag: string, tagged: boolean): Promise<void>;
   loadOlderThreads?(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage>;
 }
 

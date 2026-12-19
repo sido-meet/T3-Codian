@@ -5,3 +5,7 @@ const scope = globalThis as unknown as { window?: unknown };
 if (typeof scope.window === 'undefined') {
   scope.window = globalThis;
 }
+const browser = scope.window as { confirm?: (message: string) => boolean };
+if (typeof browser.confirm !== 'function') {
+  browser.confirm = () => true;
+}
