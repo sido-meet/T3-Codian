@@ -344,3 +344,38 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run test:coverage`：`27` 个测试文件 / `185` 条测试全过（总覆盖率 `92.68%` Stmts / `83.38%` Branch / `94.63%` Funcs / `92.68%` Lines）
   - `npm run build` + `verify-bundle.mjs`：`main.js` `200,090` 字节（`< 204,800` 字节上限，余量 `4,710` 字节），`obsidian external`，版本 `0.2.2`
 - **待用户执行**：合并本分支到 `main` 后推送 tag `0.2.2` 触发 Release，再在 community.obsidian.md 关联 GitHub 并提交插件；正式 Vault 未触碰。
+
+---
+
+## 2026-12-18 — `0.3.0` 知识工作区稳定性修复（分支 `fix/issues-50-63-knowledge-workspace-stability`）
+
+- **状态**：已完成 #50–#63 的实现、二次复验加固与隔离实机验证；#60 因 T3 Code 尚无“Obsidian 插件注册 per-thread 工具”的公开接口保持上游阻塞。当前**已提交至本地分支，未 push、未创建 PR/tag/release**，正式 Vault 未读写。
+- **基线**：`eab8bb5`；插件版本 `0.3.0`；T3 Code `0.1.17-nightly.20261217.6347`；实机请求全部使用 `codex` provider 下的 `minimax-cn/MiniMax-M3.1-Flash`。
+- **核心交付**：
+  - #50/#58：单一 `Context Pack` 取代笔记/选区各自 8,000 字符预算；Context Inspector 与实际 wire payload 同源，支持来源、检索原因、token 估算、截断/排除、清空与发送前溢出阻断。
+  - #51/#52/#53：关闭当前笔记开关后不再静默附加 Vault 内容；Vault 内容进入随机 nonce 的不可信 JSON 边界，气泡和线程标题只显示用户 prompt。
+  - #54：审批卡显示真实 command/tool/cwd/风险；修正晚到 `turn-item` 与 `runtimeRequest` 的关联及 bounded snapshot 恢复。
+  - #55/#59：`@` 支持 alias、tag、heading、block、Properties、正文、出链与反链；关系模式默认 1 跳，2 跳前显示额外笔记与 token 预检，禁止默认整图注入。
+  - #56/#61：Context Inspector 显示“全局默认 / 已恢复 / 本轮覆盖”；Pinned/Follow 会话绑定持久化，Follow 切笔记时同步本地 session 与 T3 `t3c:*` 标签并清理旧标签。
+  - #57：能力面板只读展示 T3 Skills/MCP/Tools 边界，不伪造未支持能力。
+  - #62：`t3c-edit` 支持 replace-selection、insert/complete-section、create-note（可选来源补链）与 update-properties；Diff 预览、逐项审批、revision 冲突中止、审计记录、断线写锁，Properties 走 `processFrontMatter`。
+  - #63：安装 `literature-review`、`project-resume`、`knowledge-audit` 到 `<workspace>/.agents/skills/`，并验证 `/project-resume` 由真实 MiniMax 执行。
+- **实机验证证据**：隔离 Vault + `agent-browser` 连接 Obsidian Electron，真实 T3 线程完成 Context Inspector 截断/排除、prompt injection 边界（回复 `SAFE-OK`）、审批命令（`APPROVAL-CANARY`）、@ 语义检索、1/2 跳关系扩展、Pinned/Follow 重载恢复、四类编辑落盘与补链、revision 冲突中止、断线写锁、Skills 安装与项目续接。最终清空上下文后显示 `0 / 8,000` 与“未绑定笔记会话”，重载插件后仍保持 `0 / 8,000`、`bindingMode: "none"`。
+- **实机发现并修复的回归**：
+  - `prepareEditProposal()` 曾把 section 编辑的 `after` 覆盖成整篇新内容，`applyPreparedEdit()` 再执行一次 `applySectionEdit()`，导致 `Paper Alpha` 内容重复。已回退为“保留 section body，Diff 使用独立预览值”，新增 prepare→apply round-trip 回归测试，并在重载真实插件后复测通过。
+  - 清空上下文后，session snapshot 只保存“非默认值”，导致 `includeCurrentNote: false` 与 `contextMode: "explicit"` 在重载时丢失，当前笔记又回到 Context Pack。现在 snapshot 始终写入这两个显式状态，并新增跨重载持久化断言。
+- **独立审查后的加固**：Skills 安装对 `realpath`/`lstat` 校验 junction/symlink 逃逸，并通过同目录临时文件 + rename 避免跟随已有 `SKILL.md` 链接；编辑 revision 校验移入 `vault.process` / `processFrontMatter` 回调；`create-note + linkFrom` 在补链失败时把新笔记移入 Obsidian 回收站，避免半写入；`t3c-edit` 围栏逐行解析并忽略代码块/frontmatter 内的伪标题；取消绑定恢复 `bindingMode: "none"` 且不被旧 session 记录复活；审批命令只接受 `providerTurnId`/`nodeId` 精确关联，不再按 ordinal 猜测；超过 240 行的 Diff 必须展开后才能接受；metadata 索引增加按文件数/链接数/mtime 失效的 WeakMap 缓存。
+- **社区审核与二次审查修复**：
+  - 用 Obsidian `Modal` 封装 `confirmWithModal()` 替换全部 `window.confirm` 阻塞确认（Skills 安装、2 跳关系预检、Vault 重叠披露）；`lint:obsidian` 从 14 warnings 降至 **1 warning**（仅剩设置页声明式 API 的既有提示）。
+  - Skills 安装改为逐级 `lstat` + `realpath` 校验 `.agents` / `.agents/skills` / 目标目录，再创建缺失目录；新增 `.agents` 与 `.agents/skills` 为外部 junction 时拒绝且不在外部产生目录的测试。安装目标优先使用 T3 服务端实际解析的 workspace，而非仅设置页路径。
+  - metadata 索引缓存纳入 `metadataCache.on('changed')` revision，避免 mtime 不变但标签/标题晚解析时永久陈旧；关系扩展默认键移除高噪声 `status`，仅保留 `project` / `t3_project` / `area`。
+  - `create-note` 会逐级创建缺失父目录，父路径被文件占用时中止；新增 `Projects/New/Note.md` 回归测试。
+  - 新增 `EditReviewModal` 门控单测（240 行 Diff 展开、断线阻止、失败恢复、重复拒绝）、`setThreadTag` 参数校验/转发测试，以及 `readNoteMetadata` / `getBacklinks` / `relatedContextSources` 测试。
+- **本轮 agent-browser 实机复测**：使用插件内 `codex · minimax-cn/MiniMax-M3.1-Flash` 完成真实回复；验证 Context Inspector 关系 1/2 跳与来源原因、2 跳 ConfirmModal、Skills 安装取消/继续、MiniMax 生成 `create-note` 并在 Diff 审批后写入 `Projects/New/From MiniMax.md`、清空上下文后 `0 / 8,000` + “未绑定笔记会话”且重载后仍为 `bindingMode: "none"`。未使用 GPT 模型。
+- **工程门禁（最终改动后实跑）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`：退出码 `0`
+  - `npm run lint:obsidian`：`0` errors / `1` warning
+  - `npm run test:coverage`：`34` 个测试文件 / `238` 条测试全过；总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs
+  - `npm run build`：`main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`
+- **待用户执行**：审阅并合并分支后再创建 PR/发布；`#60` 需等待 T3 提供受支持的 per-thread 外部工具注册 API。隔离测试环境在验证结束后清理，未触碰 `E:\Documents\Obsidian-Vault`。

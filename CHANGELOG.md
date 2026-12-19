@@ -2,6 +2,42 @@
 
 All notable changes to **T3-Codian** (`t-three-codian`) are documented in this file.
 
+## [0.3.0] - 2026-12-18
+
+### Knowledge workspace foundation (issues #50–#63)
+- Replaced the separate note/selection budgets with one **Context Pack** used by both the Context Inspector and the wire payload. Items carry `kind`, `path`, `anchor`, `revision`, retrieval reasons, relation provenance, character/token estimates, and `included` / `truncated` / `omitted` status.
+- Added a **Context Inspector** with a Unicode-aware 8,000-character budget, per-item removal, clear-all, overflow blocking before send, and an origin label (`全局默认` / `已恢复` / `本轮覆盖`) so users can tell why context was included.
+- Wrapped Vault content in a random-nonce, JSON-escaped untrusted-data envelope. Chat bubbles and thread titles now show the user prompt only, not injected note text.
+- Added relationship-aware retrieval from Obsidian metadata: aliases, tags, headings, block references, outgoing links, backlinks, frontmatter, and body snippets. Related mode expands one hop by default; switching to two hops shows an estimated extra-note/token preflight before running.
+- Added note- and project-bound knowledge sessions with Pinned and Follow modes. Follow switches the binding when the active note changes, updates the local session metadata, and moves the short `t3c:*` T3 tags instead of leaving stale associations.
+- Added an approved **native edit protocol** (`t3c-edit`): replace selection, insert/complete section, create note (with an optional wikilink from an existing note), and update Properties. Every write requires a Diff review, checks the prepared revision, rejects path traversal/symlink escapes, preserves CRLF/LF/CR, and records an audit entry. Properties use `processFrontMatter`. Writes are locked when the T3 Code connection is disconnected or not ready.
+- Added Obsidian knowledge-work Skills (`literature-review`, `project-resume`, `knowledge-audit`) with a user-confirmed installer into `<workspace>/.agents/skills/<id>/SKILL.md`.
+
+### Fixed
+- `@` search now matches aliases, tags, headings, blocks, properties, body text, outgoing links, and backlinks instead of only path/name.
+- Closing the note-context toggle or removing an item updates the Context Pack and prevents hidden Vault content from being sent.
+- Approval cards show the real command, tool, working directory, and risk; capability panels state unknown/unsupported upstream abilities honestly.
+- Added a p95 performance guard for `@` search and relationship expansion on a 5,000-note metadata index.
+- Hardened the native edit path against revision TOCTOU (checks now run inside `vault.process` / `processFrontMatter`), rejected symlink/junction escapes in the Skills installer, and ignored headings/block markers inside fenced code when resolving sections.
+- Cancelling a Pinned/Follow binding now persists `bindingMode: "none"`, removes stale T3 tags, and survives reload; clearing context also persists `includeCurrentNote: false` plus `contextMode: "explicit"` so the active note does not silently return.
+- Approval cards no longer guess a command from ordinal position when no `providerTurnId`/`nodeId` association exists; ambiguous requests are shown without a fabricated command. Diffs over 240 lines must be fully expanded before the accept button is enabled.
+- `create-note + linkFrom` now rolls the new note into Obsidian's trash if the link source changes or the append fails, instead of leaving a half-written create. Skills are written through a verified temporary file and rename so a pre-existing `SKILL.md` symlink cannot be followed.
+- Replaced every native `window.confirm` with an Obsidian `Modal` confirmation (Skills install, two-hop relation preflight, Vault-overlap disclosure), clearing the community-plugin lint blocker.
+- Skills installation now validates each existing ancestor with `lstat`/`realpath` before creating nested directories, and writes to the T3 server's resolved workspace when available.
+- The metadata index now invalidates on `metadataCache` `changed` events even when file mtimes are unchanged, and relationship expansion no longer treats the noisy shared `status` property as a relation.
+- `create-note` creates missing parent folders and refuses to continue when a parent segment is occupied by a file.
+- Added regression coverage for the edit-review write gates, `setThreadTag` validation/forwarding, and the native metadata/backlink/related-source helpers.
+
+### Known blocker
+- Issue #60 remains blocked upstream: no public T3 Code API was found for an Obsidian plugin to register per-thread tools. The plugin does not simulate tool cards; see `docs/adr/0006-native-tool-bridge-blocker.md`.
+
+### Verified
+- `npm run typecheck`, `npm run lint`, `npm run test:coverage`, and `npm run build` pass.
+- `npm run lint:obsidian`: 0 errors / 1 warning.
+- `npm run test:coverage`: 34 files / 238 tests, 86.30% statements / 80.18% branches / 89.95% functions.
+- Production bundle: `main.js` 259,698 bytes, below the documented 262,144-byte (256 KiB) hard gate (2,446 bytes remaining).
+- Real-machine agent-browser run with `codex · minimax-cn/MiniMax-M3.1-Flash`: Context Pack 1/2-hop expansion, `ConfirmModal`, Skills install, Diff-approved `create-note`, and clear/unbind persistence after reload all passed.
+
 ## [0.2.2] - Unreleased
 
 ### Community plugin directory compliance

@@ -1,4 +1,7 @@
-export const MAX_BUNDLE_BYTES = 200 * 1024;
+// ADR-0007: the knowledge-workspace scope adds Context Pack, retrieval, edit
+// approval, and bundled SKILL.md content. The original MVP 200 KiB gate is
+// superseded by a documented 256 KiB gate; it remains a hard build failure.
+export const MAX_BUNDLE_BYTES = 256 * 1024;
 
 /**
  * Pure compliance policy for the built plugin bundle.
