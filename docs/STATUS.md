@@ -378,7 +378,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint:obsidian`：`0` errors / `1` warning
   - `npm run test:coverage`：`34` 个测试文件 / `238` 条测试全过；总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs
   - `npm run build`：`main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`
-- **待用户执行**：审阅并合并分支后再创建 PR/发布；`#60` 需等待 T3 提供受支持的 per-thread 外部工具注册 API。隔离测试环境在验证结束后清理，未触碰 `E:\Documents\Obsidian-Vault`。
+- **待用户执行**：待 `0.3.0` 的 tag / release 与社区插件提交流程；`#60` 需等待 T3 提供受支持的 per-thread 外部工具注册 API。隔离测试环境在验证结束后清理，未触碰 `E:\Documents\Obsidian-Vault`。
 
 ---
 
@@ -399,4 +399,4 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint:obsidian`：`0` errors / `1` warning（仅剩设置页声明式 API 的既有提示）
   - `npm run test:coverage`：`34` 个测试文件 / `238` 条测试全过；总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs / `86.30%` Lines
   - `npm run build`：`main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`
-- **待用户执行**：审阅本分支后 push 并发起 PR，合并后 `main` 的 CI 才恢复绿灯。**安全提醒**：`t.manifest.json` 中的 `base_token` 已随 `eab8bb5` 进入公开仓库的历史（`main` 当前可见），若该值是可用凭据请在 Lark 侧立即轮换，仅删除文件无法清除历史。
+- **待用户执行**：审阅本分支后 push 并发起 PR，合并后 `main` 的 CI 才恢复绿灯。本分支没有对应的 GitHub Issue，故未采用 `fix/<issue-id>-<slug>` 命名，实际问题是 PR #49（`cd055b9`）与 PR #64（`1254dd7`）的 CI 红灯，PR 描述以 `Related #49, #64` 关联。**安全提醒**：以下内容已随 `eab8bb5` 进入公开仓库的历史（`main` 当前可见），取消跟踪只是止血，**无法清除历史**：`t.manifest.json` 的 27 字符 `base_token`（若该值是可用凭据请在 Lark 侧立即轮换）与其中的本地绝对路径，以及 `t.ndjson` 中的两条求职记录（`record_id` 明确，属个人数据，需在 Lark 侧调整该多维表格的共享与应用权限）。
