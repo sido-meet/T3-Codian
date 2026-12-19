@@ -35,7 +35,7 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 ### Verified
 - `npm run typecheck`, `npm run lint`, `npm run test:coverage`, and `npm run build` pass.
 - `npm run lint:obsidian`: 0 errors / 1 warning.
-- `npm run test:coverage`: 34 files / 238 tests, 86.30% statements / 80.18% branches / 89.95% functions.
+- `npm run test:coverage`: 35 files / 255 tests, 86.30% statements / 80.18% branches / 89.95% functions.
 - Production bundle: `main.js` 259,698 bytes, below the documented 262,144-byte (256 KiB) hard gate (2,446 bytes remaining).
 - Real-machine agent-browser run with `codex · minimax-cn/MiniMax-M3.1-Flash`: Context Pack 1/2-hop expansion, `ConfirmModal`, Skills install, Diff-approved `create-note`, and clear/unbind persistence after reload all passed.
 
