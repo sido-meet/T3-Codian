@@ -18,6 +18,14 @@ const cliMocks = vi.hoisted(() => {
   };
 });
 
+const confirmMocks = vi.hoisted(() => ({
+  confirmWithModal: vi.fn(async () => true),
+}));
+
+vi.mock('../src/ui/confirm-modal', () => ({
+  confirmWithModal: confirmMocks.confirmWithModal,
+}));
+
 vi.mock('../src/t3/cli', async () => {
   const actual = await vi.importActual<typeof import('../src/t3/cli')>('../src/t3/cli');
   return {
@@ -43,6 +51,7 @@ import { T3BackendManager } from '../src/t3/backend-manager';
 import { CliBackend } from '../src/t3/cli-backend';
 import { UncertainWriteError, type RpcBackend } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
+import { parseContextEnvelope } from '../src/context/context-pack';
 import ObsidianT3CodeView, { type BackendManagerFactory } from '../src/ui/ObsidianT3CodeView';
 
 type Listener = (event: FakeEvent) => void;
@@ -557,11 +566,14 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const mdView = new MarkdownViewCtor();
     mdView.file = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' } as never;
     mdView.editor.getValue = () => '# Hello\nBody';
-    rawApp.vault = {
+    const vault = {
       adapter: new AdapterCtor(vaultDir),
       getMarkdownFiles: () => [],
       cachedRead: async () => '',
+      getAbstractFileByPath: (path: string): unknown =>
+        (vault.getMarkdownFiles() as Array<{ path: string }>).find(file => file.path === path),
     };
+    rawApp.vault = vault;
     rawApp.workspace = {
       ...(rawApp.workspace as Record<string, unknown>),
       rootSplit: {},
@@ -771,6 +783,54 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('keeps context modes aligned with the active-note toggle and marks selection changes dirty (#56)', async () => {
+    const { view, root, doc, sessionSnapshots } = setupView({ includeNote: true });
+    await view.onOpen();
+    await waitReady(view);
+    await flush();
+    const state = view as unknown as {
+      activeTab: { contextMode: string; contextOrigin: string; includeCurrentNote: boolean; contextDirty: boolean; relationDepth: number };
+    };
+    await (view as unknown as { rebuildContextPack: () => Promise<unknown> }).rebuildContextPack();
+    await flush();
+    expect(root.querySelector('.t3c-context-mode-btn')?.textContent).toBe('当前');
+    expect(state.activeTab.contextOrigin).toBe('global-default');
+    expect(root.querySelector('.t3c-context-origin')?.textContent).toBe('全局默认');
+    root.querySelector('.t3c-context-mode-btn')!.click();
+    await (view as unknown as { rebuildContextPack: () => Promise<unknown> }).rebuildContextPack();
+    expect(state.activeTab.contextMode).toBe('related');
+    expect(state.activeTab.includeCurrentNote).toBe(true);
+    expect(state.activeTab.contextOrigin).toBe('manual');
+    expect(root.querySelector('.t3c-context-origin')?.textContent).toBe('本轮覆盖');
+    expect(root.querySelector('.t3c-context-depth')).not.toBeNull();
+    root.querySelector('.t3c-context-depth')!.click();
+    await flush();
+    expect(state.activeTab.relationDepth).toBe(2);
+    root.querySelector('.t3c-context-mode-btn')!.click();
+    await flush();
+    expect(state.activeTab.contextMode).toBe('agentic');
+    expect(state.activeTab.includeCurrentNote).toBe(false);
+    root.querySelector('.t3c-context-mode-btn')!.click();
+    await flush();
+    expect(state.activeTab.contextMode).toBe('explicit');
+    expect(state.activeTab.includeCurrentNote).toBe(false);
+    const captured = (view as unknown as {
+      captureSessionSnapshot: () => { tabs: Array<{ contextMode?: string; includeCurrentNote?: boolean }> };
+    }).captureSessionSnapshot();
+    expect(captured.tabs[0]).toMatchObject({ contextMode: 'explicit', includeCurrentNote: false });
+
+    state.activeTab.includeCurrentNote = true;
+    state.activeTab.contextDirty = false;
+    doc.dispatchEvent(new FakeEvent('selectionchange'));
+    expect(state.activeTab.contextDirty).toBe(true);
+    state.activeTab.includeCurrentNote = false;
+    await view.onClose();
+    const persisted = [...sessionSnapshots.values()][0] as {
+      tabs: Array<{ contextMode?: string; includeCurrentNote?: boolean }>;
+    };
+    expect(persisted.tabs[0]).toMatchObject({ contextMode: 'explicit', includeCurrentNote: false });
+  });
+
   it('isolates multi-tab drafts/badges, avoids nested buttons & selection thrash, and handles in-flight abort safely', async () => {
     cliMocks.listThreads.mockResolvedValue([makeThread()]);
     const { view, root, doc } = setupView();
@@ -850,7 +910,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       messages: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Hello' }],
     });
 
-    const { view, root, doc, app, updateSettings } = setupView();
+    const { view, root, doc, app } = setupView();
     await view.onOpen();
     await waitReady(view);
 
@@ -858,7 +918,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const noteFooter = root.querySelector('.t3c-note-footer')!;
     noteFooter.click();
     await flush();
-    expect(updateSettings).toHaveBeenCalledWith({ includeNote: true });
+    expect(noteFooter.getAttribute('aria-pressed')).toBe('true');
 
     // Open 3-column model popover on new tab
     const modelChip = root.querySelector('.t3c-model-chip')!;
@@ -1875,8 +1935,12 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.dispatchEvent(new FakeEvent('input'));
     root.querySelector('.t3c-send-btn')!.click();
     await waitUntil(() => capturedTexts.length === 1);
-    expect(capturedTexts[0]).toContain('<note-context>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n</note-context>');
-    expect(capturedTexts[0]).toContain('<attached-note>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n\n第二段：完整正文补充\n</attached-note>');
+    const firstPayload = parseContextEnvelope(capturedTexts[0]!);
+    expect(firstPayload.prompt).toBe('结合上下文回答');
+    expect(firstPayload.items).toEqual([
+      expect.objectContaining({ kind: 'selection', path: '00-Inbox/note.md', chars: 9 }),
+      expect.objectContaining({ kind: 'note', path: '00-Inbox/note.md' }),
+    ]);
 
     // Case 2: without selection -> avoids duplicate <attached-note> when content is identical
     await waitUntil(() => !(view as unknown as { activeTab: { busy: boolean } }).activeTab.busy);
@@ -1888,8 +1952,10 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.dispatchEvent(new FakeEvent('input'));
     root.querySelector('.t3c-send-btn')!.click();
     await waitUntil(() => capturedTexts.length === 2);
-    expect(capturedTexts[1]).toContain('<note-context>\nPath: 00-Inbox/note.md\n第一段：选中上下文\n\n第二段：完整正文补充\n</note-context>');
-    expect(capturedTexts[1]).not.toContain('<attached-note>');
+    const secondPayload = parseContextEnvelope(capturedTexts[1]!);
+    expect(secondPayload.prompt).toBe('整篇提问');
+    expect(secondPayload.items).toHaveLength(1);
+    expect(secondPayload.items[0]).toEqual(expect.objectContaining({ kind: 'note', path: '00-Inbox/note.md' }));
 
     await view.onClose();
   });
@@ -2259,14 +2325,14 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     const footer = root.querySelector('.t3c-note-footer')!;
     expect(footer.getAttribute('aria-pressed')).toBe('false');
-    expect(footer.getAttribute('aria-label')).toBe('附带当前笔记（关）：note.md');
+    expect(footer.getAttribute('aria-label')).toBe('本轮附带当前笔记（关）：note.md');
     footer.focus();
     expect(doc.activeElement).toBe(footer);
 
     footer.click();
     await flush();
     expect(footer.getAttribute('aria-pressed')).toBe('true');
-    expect(footer.getAttribute('aria-label')).toBe('附带当前笔记（开）：note.md');
+    expect(footer.getAttribute('aria-label')).toBe('本轮附带当前笔记（开）：note.md');
 
     footer.click();
     await flush();
@@ -3062,7 +3128,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(popover.hidden).toBe(true);
     expect(draft.value).toBe('');
     expect(doc.activeElement).toBe(draft);
-    expect(root.querySelectorAll('.t3c-context-chip').map(chip => chip.textContent)).toEqual(['Other ×']);
+    expect(root.querySelectorAll('.t3c-context-chip').map(chip => chip.textContent)).toEqual(['Other.md ×']);
 
     // Duplicate attachment excluded; arrow navigation wraps and Escape closes while keeping text.
     openAtStart();
@@ -3183,7 +3249,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     ro.trigger(720);
     expect(draft.placeholder).toContain('Enter 发送');
     expect(draft.placeholder).toContain('Shift+Enter 换行');
-    expect(draft.placeholder).toContain('@ 引用笔记');
+    expect(draft.placeholder).toContain('@ 笔记');
     const replySearch = root.querySelector('.t3c-rp-search')!;
     expect(replySearch.getAttribute('placeholder')).toBe('搜索历史回复…');
     expect(replySearch.getAttribute('aria-label')).toBe('搜索历史回复（正文、会话标题或模型）');
