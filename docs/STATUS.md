@@ -416,9 +416,10 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **产物校验值的行尾陷阱**：`.gitattributes` 的 `* text=auto eol=lf` 把仓库内容固定为 LF，而 Windows 上 `core.autocrlf=true` 会把工作区检出为 CRLF。直接对工作区文件算 SHA-256 得到的 `styles.css`（`48,396` B / `83ED59AC…`）**不是** CI 会上传的那一份（仓库内容为 `46,736` B / `3BD4FDFB…`）。发布报告已改记 CI 实际上传值并说明该陷阱；`main.js` 由 esbuild 生成、不参与行尾转换，两处一致（`4090AD94…`）。
 - **工程门禁（发布分支实跑）**：`npm run typecheck` 退出码 `0`；`npm run lint` 退出码 `0`；`npm run lint:obsidian` `0` errors / `1` warning（既有提示）；`npm run test:coverage` `35` 个测试文件 / `255` 条测试全过，总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs / `86.30%` Lines（数值取自 `coverage-reporter` 的 `json-summary`）；`npm run build` `main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`。
 - **待用户执行**：合并 PR #65 与本分支的 PR 后，在 `main` 上打附注 tag `0.3.0` 并推送（推送 tag 会触发 `.github/workflows/release.yml` 创建 GitHub Release 并上传三个产物）。按 AGENTS.md §12，Agent 不自行发布正式版本，tag 与 Release 由用户执行。另需在 Lark 侧轮换 `base_token` 并收紧多维表格权限（见上一节安全提醒）。
-## 2026-12-20 — `base_token` 泄露事件的深度排查与处置（分支 `fix/secret-exposure-hardening`，基于 `main` `1254dd7`）
 
-- **状态**：已完成仓库侧检测防线（扫描器 + CI 门禁 + 测试）、Lark 侧 Base 轮换与共享收紧、旧 Wiki 节点清理（16 篇面试记录已迁出，旧节点已删除，旧 `base_token` 失效）、历史改写镜像准备与二次泄露面排查；**尚未 push、未执行 force-push**。
+## 2026-12-20 — `base_token` 泄露事件的深度排查与处置（分支 `fix/secret-exposure-hardening`，基于 `main` `68060bf`）
+
+- **状态**：仓库侧检测防线（扫描器 + CI 门禁 + 测试）就绪；Lark 侧 Base 轮换与共享收紧、旧 Wiki 节点清理（16 篇面试记录已迁出，旧节点已删除，旧 `base_token` 失效）、公开历史改写与二次泄露面排查均已完成。改写历史已由用户 force-push 到远端，PR #65 / #66 已合并，`0.3.0` tag 与 GitHub Release 已发布；本分支待审阅合并。
 - **暴露面核查结论**：
   - 公开仓库 `sido-meet/T3-Codian` 的历史中，`eab8bb5` 引入的 `t.manifest.json` / `t.ndjson` 两个 blob 是唯一真实凭据泄露源；`base_token` 为该多维表格公开 URL 中的标识，且当时共享设置为 `link_share_entity: anyone_readable`，泄露即等同全网可读。仓库历史中的 `C:\Users\<user>` 本机路径另属 PII。`package-lock.json` 的 `integrity` 摘要与本文档中的文字描述为假阳性。
   - 同类问题：另一私有仓库 `sido-meet/ai-job-radar` 的 `config/base.json` 仍在 HEAD 与历史中跟踪同一旧 `base_token`（私有仓库，暴露面限于协作者）；已将其工作区配置重指向新 Base（改动随该仓库未提交工作区保留）。
@@ -431,8 +432,6 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 新增零依赖扫描器 [scripts/secret-scan.mjs](../scripts/secret-scan.mjs) 与规则库 [scripts/secretScanPolicy.mjs](../scripts/secretScanPolicy.mjs)：检测 Lark Base/app token、表/视图/记录/字段 ID、云与代码托管凭据、JWT/Bearer、PEM 私钥、泄露 OS 账户名的绝对路径；输出掩码值，支持审阅后的基线例外（[.secret-scan-baseline.json](../.secret-scan-baseline.json) 仅接受 `tests/auth.test.ts` 的一个固定测试夹具）。
   - 新增 `npm run scan:secrets` / `scan:secrets:baseline`，CI 新增 `secret-scan` job（`fetch-depth: 0`，扫描工作树与完整历史）。
   - 新增 [tests/secret-scan.test.ts](../tests/secret-scan.test.ts)（15 条测试，夹具由片段拼接而成，避免再次写入真实凭据）；同步将 `docs/STATUS.md`、`docs/releases/2026-11-28-m7-m8-acceptance-report.md`、`tests/input.test.ts` 中的本机路径 OS 用户名替换为 `<user>`。
-- **历史改写（待用户决定）**：已在本地镜像 `T3-Codian.git` 用 `git-filter-repo` 移除 `t.manifest.json` / `t.ndjson` 全部历史对象并将 `C:\Users\<user>` 路径脱敏；改写后对象库中含真实 `base_token` 的 blob 数为 `0`，扫描器在改写后的 checkout 上对工作树 + 全历史结果为 `0` violation。因规范禁止 Agent 执行 force-push，改写结果未推送；需用户确认后 force-push 各受影响分支并清理远端旧对象。在历史改写推送前，`main` 的 `secret-scan` CI job 会因旧历史 blob 保持失败（fail-closed，不将真实凭据加入基线）。
-- **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run test` `35` 个测试文件 / `253` 条测试全过；`npm run build` 通过（`main.js` `259,698` 字节）；`node scripts/secret-scan.mjs --worktree`：`0` violation。
-- **待用户执行**：
-  1. 确认是否授权历史改写后的 force-push（或由用户按镜像目录中的命令自行执行；镜像已包含改写后的 `main` 与 `fix/secret-exposure-hardening`，不要推送 `0.3.0` tag）。
-  2. 审阅本分支并 push / 发起 PR（注意：远端 `main` 已前进到直接提交 `8ebacd4`，与本分支共同祖先为 `1254dd7`，需按用户选择的合并方案对齐）。
+- **历史改写（已完成）**：已在本地镜像 `T3-Codian.git` 移除 `t.manifest.json` / `t.ndjson` 全部历史对象并将本机路径 OS 用户名脱敏，改写后对象库中含真实 `base_token` 的 blob 数为 `0`。经用户确认，已对远端所有分支与 `0.2.0` / `0.2.1` tag 执行 force-push；改写后的 `main` 合并 PR #65 / #66 后发布 `0.3.0`。
+- **验证结果（本分支基于 `main` `68060bf` 实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run test` `36` 个测试文件 / `270` 条测试全过；`npm run build` 通过（`main.js` `259,698` 字节）；`node scripts/secret-scan.mjs --worktree --history`：`0` violation（11 warning）。
+- **后续建议**：私有仓库 `ai-job-radar` 的 `config/base.json` 仍以跟踪文件保存新 Base token，建议改为未跟踪本地配置或环境变量，避免后续提交将新 token 写入历史。
