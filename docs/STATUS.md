@@ -349,7 +349,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 
 ## 2026-12-18 — `0.3.0` 知识工作区稳定性修复（分支 `fix/issues-50-63-knowledge-workspace-stability`）
 
-- **状态**：已完成 #50–#63 的实现、二次复验加固与隔离实机验证；#60 因 T3 Code 尚无“Obsidian 插件注册 per-thread 工具”的公开接口保持上游阻塞。当前**已提交至本地分支，未 push、未创建 PR/tag/release**，正式 Vault 未读写。
+- **状态**：已完成 #50–#63 的实现、二次复验加固与隔离实机验证；#60 因 T3 Code 尚无“Obsidian 插件注册 per-thread 工具”的公开接口保持上游阻塞。本分支已通过 PR #64 合并进 `main`（`1254dd7`，2026-12-19），**尚未打 tag / 发布 release**，正式 Vault 未读写。合并与 CI 修复详情见文末「2026-12-19」小节。
 - **基线**：`eab8bb5`；插件版本 `0.3.0`；T3 Code `0.1.17-nightly.20261217.6347`；实机请求全部使用 `codex` provider 下的 `minimax-cn/MiniMax-M3.1-Flash`。
 - **核心交付**：
   - #50/#58：单一 `Context Pack` 取代笔记/选区各自 8,000 字符预算；Context Inspector 与实际 wire payload 同源，支持来源、检索原因、token 估算、截断/排除、清空与发送前溢出阻断。
@@ -378,4 +378,25 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint:obsidian`：`0` errors / `1` warning
   - `npm run test:coverage`：`34` 个测试文件 / `238` 条测试全过；总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs
   - `npm run build`：`main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`
-- **待用户执行**：审阅并合并分支后再创建 PR/发布；`#60` 需等待 T3 提供受支持的 per-thread 外部工具注册 API。隔离测试环境在验证结束后清理，未触碰 `E:\Documents\Obsidian-Vault`。
+- **待用户执行**：待 `0.3.0` 的 tag / release 与社区插件提交流程；`#60` 需等待 T3 提供受支持的 per-thread 外部工具注册 API。隔离测试环境在验证结束后清理，未触碰 `E:\Documents\Obsidian-Vault`。
+
+---
+
+## 2026-12-19 — PR #64 合并与 `main` CI 红灯修复（分支 `fix/ci-worktree-gitlink-and-lark-export`，基于 `main` `1254dd7`）
+
+- **状态**：PR #64（`fix/issues-50-63-knowledge-workspace-stability`）已由用户于 2026-12-19 11:09 UTC 合并进 `main`，合并提交 `1254dd7`，Issue #53–#63 随之关闭，Issue #60 因上游限制保持开启。合并后 `main` 的 CI 为红灯，本分支负责修复并补记合并状态；当前**尚未 push、未创建 PR/tag/release**，正式 Vault 未读写。
+- **CI 失败根因**：提交 `eab8bb5`（随 PR #49 合入 `main`）把嵌套 worktree `.claude/worktrees/docs-readme-refresh` 以 gitlink（mode 160000）纳入版本控制，却没有对应的 `.gitmodules` 条目。`actions/checkout@v4` 在清理凭据阶段执行 `git submodule foreach --recursive`，报 `fatal: No url found for submodule path '.claude/worktrees/docs-readme-refresh' in .gitmodules`（退出码 128），在 `ubuntu-latest` 与 `windows-latest` 两个 job 上均失败。`main` 自 PR #49（`cd055b9`，2026-12-17）合并起即为红灯，PR #64（`1254dd7`）的 CI 同样为红。
+- **修复内容**：
+  - `git rm --cached .claude/worktrees/docs-readme-refresh`：移除索引中的 gitlink 条目，本地 worktree 目录本身保留。
+  - `git rm --cached t.manifest.json t.ndjson`：取消跟踪同一提交带入的本地 Lark 导出产物（`t.manifest.json` 含 27 字符 `base_token` 与导出元数据，`t.ndjson` 含两条求职记录），文件保留在本地磁盘。
+  - `.gitignore` 新增 `.claude/`、`t.manifest.json`、`t.ndjson`。
+- **复现与验证（先复现后修复）**：
+  - 复现：`git clone --depth=1 https://github.com/sido-meet/T3-Codian.git` 后执行 `git submodule foreach --recursive`，稳定复现 `fatal: No url found for submodule path '.claude/worktrees/docs-readme-refresh' in .gitmodules`（退出码 128），与 CI 日志一致。
+  - 修复后：同一命令退出码 `0`；新克隆中 `git ls-files -s` 无 160000 条目；`t.manifest.json` / `t.ndjson` 不再被跟踪且被 `.gitignore` 命中。
+- **工程门禁（修复分支实跑）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
+  - `npm run lint:obsidian`：`0` errors / `1` warning（仅剩设置页声明式 API 的既有提示）
+  - `npm run test:coverage`：`34` 个测试文件 / `238` 条测试全过；总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs / `86.30%` Lines
+  - `npm run build`：`main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`
+- **待用户执行**：审阅本分支后 push 并发起 PR，合并后 `main` 的 CI 才恢复绿灯。本分支没有对应的 GitHub Issue，故未采用 `fix/<issue-id>-<slug>` 命名，实际问题是 PR #49（`cd055b9`）与 PR #64（`1254dd7`）的 CI 红灯，PR 描述以 `Related #49, #64` 关联。**安全提醒**：以下内容已随 `eab8bb5` 进入公开仓库的历史（`main` 当前可见），取消跟踪只是止血，**无法清除历史**：`t.manifest.json` 的 27 字符 `base_token`（若该值是可用凭据请在 Lark 侧立即轮换）与其中的本地绝对路径，以及 `t.ndjson` 中的两条求职记录（`record_id` 明确，属个人数据，需在 Lark 侧调整该多维表格的共享与应用权限）。
