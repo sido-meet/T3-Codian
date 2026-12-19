@@ -8,7 +8,10 @@ import {
   filterThreads,
   formatContextUsage,
   formatElapsedMs,
+  formatAgentLabel,
   formatModelTrigger,
+  shortenWorkspacePath,
+  truncateMiddleText,
   formatQuotaSummary,
   formatRelativeTime,
   groupThreads,
@@ -471,5 +474,32 @@ describe('sidebar-model relative time and starter prompts', () => {
     expect(withoutNote.length).toBeGreaterThanOrEqual(3);
     expect(withoutNote.some(p => p.includes('笔记'))).toBe(false);
     expect(new Set(withNote).size).toBe(withNote.length);
+  });
+});
+
+
+describe('sidebar-model display helpers (#69 #72 #77)', () => {
+  it('formats friendly Agent labels without leaking internal camelCase ids', () => {
+    expect(formatAgentLabel('claudeAgent')).toBe('Claude Agent');
+    expect(formatAgentLabel('codex')).toBe('Codex');
+    expect(formatAgentLabel('antigravity')).toBe('Antigravity');
+    expect(formatAgentLabel('claudeAgent', 'Claude')).toBe('Claude');
+    expect(formatAgentLabel('customAgent')).toBe('Custom Agent');
+  });
+
+  it('keeps distinguishing head and tail when truncating tab titles', () => {
+    expect(truncateMiddleText('新会话 1', 5)).toBe('新会话 1');
+    const truncated = truncateMiddleText('A very long thread title ending', 12);
+    expect(truncated).toContain('…');
+    expect(truncated.startsWith('A')).toBe(true);
+    expect(truncated.endsWith('g')).toBe(true);
+  });
+
+  it('shortens workspace paths while preserving the tail segments', () => {
+    expect(shortenWorkspacePath('C:\\Users\\tester\\Projects\\demo')).toBe('~\\Projects\\demo');
+    const long = shortenWorkspacePath('D:\\Workspaces\\2026\\a-very-long-folder-name\\final-project\\subfolder', 28);
+    expect(long).toContain('…');
+    expect(long).toContain('subfolder');
+    expect(Array.from(long).length).toBeLessThanOrEqual(28);
   });
 });

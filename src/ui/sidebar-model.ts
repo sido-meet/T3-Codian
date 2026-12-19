@@ -251,6 +251,52 @@ export function formatModelTrigger(
   };
 }
 
+const AGENT_DISPLAY_LABELS: Record<string, string> = {
+  codex: 'Codex',
+  claudeAgent: 'Claude Agent',
+  claude: 'Claude Agent',
+  antigravity: 'Antigravity',
+  opencode: 'OpenCode',
+  gemini: 'Gemini',
+};
+
+/** Human-readable Agent label; never leaks internal camelCase provider ids into the picker. */
+export function formatAgentLabel(provider: string, displayName?: string): string {
+  const friendly = displayName?.trim();
+  if (friendly && friendly !== provider) return friendly;
+  const known = AGENT_DISPLAY_LABELS[provider];
+  if (known) return known;
+  if (!provider) return 'Agent';
+  return provider
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/^./, char => char.toUpperCase());
+}
+
+/** Middle-ellipsis so the distinguishing head and tail of long titles stay visible. */
+export function truncateMiddleText(text: string, maxChars = 18): string {
+  const chars = Array.from(text.trim());
+  if (chars.length <= maxChars) return chars.join('');
+  const head = Math.ceil((maxChars - 1) * 0.6);
+  const tail = Math.max(1, maxChars - 1 - head);
+  return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - tail).join('')}`;
+}
+
+/** Compact local workspace path for narrow panels; full path stays available via tooltip. */
+export function shortenWorkspacePath(path: string, maxChars = 42): string {
+  const normalized = path.trim().replace(/\//g, '\\');
+  if (!normalized) return '';
+  const homeMatch = normalized.match(/^[A-Za-z]:\\Users\\[^\\]+/i);
+  const compact = homeMatch ? `~${normalized.slice(homeMatch[0].length)}` : normalized;
+  if (Array.from(compact).length <= maxChars) return compact;
+  const parts = compact.split('\\').filter(Boolean);
+  if (parts.length <= 2) return truncateMiddleText(compact, maxChars);
+  const first = parts[0]!;
+  const tail = parts.slice(-2).join('\\');
+  const candidate = `${first}\\…\\${tail}`;
+  return Array.from(candidate).length <= maxChars ? candidate : truncateMiddleText(candidate, maxChars);
+}
+
 /** Filter out archived threads and match query case-insensitively across title, provider, and model. */
 export function filterThreads(threads: readonly CliThread[], query: string): CliThread[] {
   const normalized = query.trim().toLowerCase();

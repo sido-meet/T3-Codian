@@ -17,6 +17,7 @@
 | [0006](0006-native-tool-bridge-blocker.md) | Obsidian 原生工具桥的可行性结论（阻塞） | **Blocked** | 2026-12-18 |
 | [0007](0007-bundle-budget-256kib.md) | 生产包体积门禁从 200 KiB 调整为 256 KiB | **Accepted** | 2026-12-18 |
 | [0008](0008-knowledge-skills-installation.md) | Obsidian 知识工作 Skills 的打包与安装边界 | **Accepted** | 2026-12-18 |
+| [0009](0009-bundle-budget-288kib.md) | 生产包体积门禁从 256 KiB 调整为 288 KiB | **Accepted** | 2026-12-20 |
 
 ---
 
