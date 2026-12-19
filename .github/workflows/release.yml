@@ -26,7 +26,9 @@ jobs:
       - name: Verify release tag
         run: node scripts/verify-bundle.mjs "$GITHUB_REF_NAME"
       - name: Generate release notes
-        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-notes.md"
+        run: |
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
