@@ -67,7 +67,36 @@ main ─────────────────────────
 
 ---
 
-## 5. 问题反馈与功能建议
+## 5. 发布流程
+
+发布由仓库所有者执行，Agent **不自行打 tag 或发布 Release**。
+
+1. 在 `main` 上完成并合入功能分支，确认 `main` 的 CI 为绿色。
+2. 确认 `CHANGELOG.md` 中存在与目标版本对应的小节（`## [x.y.z] - <日期>`）。Release 正文直接取自该小节。
+3. 本地自检（与 `.github/workflows/release.yml` 同源）：
+
+   ```bash
+   npm run build
+   node scripts/verify-bundle.mjs x.y.z     # 校验包体上限、obsidian external、tag 与 manifest 版本一致
+   node scripts/release-notes.mjs x.y.z      # 生成 Release 正文，确认 CHANGELOG 有对应小节
+   ```
+
+4. 打附注 tag 并推送，触发 Release 工作流：
+
+   ```bash
+   git tag -a x.y.z -m "T3-Codian x.y.z - <一句话摘要>"
+   git push origin x.y.z
+   ```
+
+   工作流会重新构建、校验 tag、上传 `main.js` / `manifest.json` / `styles.css` 并创建 GitHub Release。
+
+5. 核对 [docs/releases/](docs/releases) 中对应版本的发布报告，把产物字节数与 SHA-256 更新为 Release 页面上的实际值。
+
+> 若 `main` 上仍存在被误提交的 gitlink（`git ls-files -s | awk '$1 == 160000'`），`actions/checkout` 会以退出码 128 中止，Release 工作流也会失败，必须先修复再打 tag。
+
+---
+
+## 6. 问题反馈与功能建议
 
 - 优先在 GitHub Issues 中提出讨论。
 - 架构层面的重大决策，请参阅并提议新的 [Architecture Decision Record (ADR)](file:///E:/Projects/T3-Codian/docs/adr/README.md)。

@@ -400,3 +400,15 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run test:coverage`：`34` 个测试文件 / `238` 条测试全过；总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs / `86.30%` Lines
   - `npm run build`：`main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`
 - **待用户执行**：审阅本分支后 push 并发起 PR，合并后 `main` 的 CI 才恢复绿灯。本分支没有对应的 GitHub Issue，故未采用 `fix/<issue-id>-<slug>` 命名，实际问题是 PR #49（`cd055b9`）与 PR #64（`1254dd7`）的 CI 红灯，PR 描述以 `Related #49, #64` 关联。**安全提醒**：以下内容已随 `eab8bb5` 进入公开仓库的历史（`main` 当前可见），取消跟踪只是止血，**无法清除历史**：`t.manifest.json` 的 27 字符 `base_token`（若该值是可用凭据请在 Lark 侧立即轮换）与其中的本地绝对路径，以及 `t.ndjson` 中的两条求职记录（`record_id` 明确，属个人数据，需在 Lark 侧调整该多维表格的共享与应用权限）。
+
+---
+
+## 2026-12-19 — PR #65 与 `0.3.0` 发布准备（分支 `chore/release-0.3.0`，基于 `fix/ci-worktree-gitlink-and-lark-export`）
+
+- **状态**：CI 修复已推送并发起 [PR #65](https://github.com/sido-meet/T3-Codian/pull/65)，其 CI 在 `ubuntu-latest` 与 `windows-latest` 上**均已通过**（run `50485398779`，37s / 55s）。本分支负责 `0.3.0` 的发布物料与流程准备，**尚未 push、未打 tag、未发布 Release**，正式 Vault 未读写。
+- **发布物料**：`docs/releases/2026-12-19-v0.3.0-release-report.md` 记录了产物清单与 SHA-256（`main.js` `259,698` B / `manifest.json` `356` B / `styles.css` `48,396` B）、门禁结果、变更摘要、已知限制与用户执行发布的具体命令。
+- **Release 正文改为 CHANGELOG 驱动**：新增 `scripts/releasePolicy.mjs`（纯函数 `extractReleaseNotes`）与 `scripts/release-notes.mjs`（CLI），`.github/workflows/release.yml` 在创建 Release 前生成 CHANGELOG.md 中对应 tag 的小节作为正文，替代未经审阅的自动提交列表。先写 `tests/release-notes.test.ts` 并确认红灯（模块缺失）后再实现，绿灯 `7` 条用例通过，覆盖精确 tag 匹配、`0.3.0` 不误配 `0.3.10`、小节边界、空小节与 CRLF。
+- **CHANGELOG 真实性修正**：`[0.3.0]` 日期由 `2026-12-18` 改为实际发布日 `2026-12-19`；`[0.2.1] - Unreleased` 改为 `2026-12-17`（该版本确实已发布 tag 与 Release）；`[0.2.2] - Unreleased` 改为 `Not published (superseded by 0.3.0)`（该版本从未打 tag 或发布，其内容并入 0.3.0）。
+- **README 失实表述修正**：`README.md` 与 `README.zh-CN.md` 原称「已上架 Obsidian 社区插件市场」，但 `t-three-codian` 并**不在** `obsidianmd/obsidian-releases` 的 `community-plugins.json` 中，且从未向该仓库提交过任何 PR（`total_count = 0`）。两处「已上架 / Listed as」表述改为「尚未上架」，并给出插件 ID `t-three-codian` 与 BRAT/手动安装路径。
+- **工程门禁（发布分支实跑）**：`npm run typecheck` 退出码 `0`；`npm run lint` 退出码 `0`；`npm run lint:obsidian` `0` errors / `1` warning（既有提示）；`npm run test:coverage` `35` 个测试文件 / `245` 条测试全过，总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs / `86.30%` Lines；`npm run build` `main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`。
+- **待用户执行**：合并 PR #65 与本分支的 PR 后，在 `main` 上打附注 tag `0.3.0` 并推送（推送 tag 会触发 `.github/workflows/release.yml` 创建 GitHub Release 并上传三个产物）。按 AGENTS.md §12，Agent 不自行发布正式版本，tag 与 Release 由用户执行。另需在 Lark 侧轮换 `base_token` 并收紧多维表格权限（见上一节安全提醒）。
