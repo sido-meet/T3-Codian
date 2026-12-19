@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { configuredModels, normalizeSettings } from '../src/settings';
 import { composePrompt } from '../src/context';
+import { parseContextEnvelope } from '../src/context/context-pack';
 
 describe('MVP input boundaries', () => {
   it('preserves note preferences when migrating from the paired backend', () => {
@@ -26,8 +27,18 @@ describe('MVP input boundaries', () => {
       });
   });
   it('includes the selection ahead of the full note', () => {
-    expect(composePrompt('Summarize', { path: 'Draft.md', selection: 'Chosen', body: 'Private remainder' }))
-      .toBe('Summarize\n\n<note-context>\nPath: Draft.md\nChosen\n</note-context>');
+    const parsed = parseContextEnvelope(composePrompt('Summarize', {
+      path: 'Draft.md',
+      selection: 'Chosen',
+      body: 'Private remainder',
+    }));
+    expect(parsed.prompt).toBe('Summarize');
+    expect(parsed.items).toEqual([expect.objectContaining({
+      kind: 'selection',
+      path: 'Draft.md',
+      status: 'included',
+      chars: 6,
+    })]);
   });
 
   it('leaves the prompt alone when no note is selected for inclusion', () => {
@@ -36,7 +47,9 @@ describe('MVP input boundaries', () => {
 
   it('limits long note text and marks truncation', () => {
     const prompt = composePrompt('Question', { path: 'x.md', selection: '', body: 'x'.repeat(8001) });
-    expect(prompt).toContain('x'.repeat(8000) + '\n[内容已截断]');
+    const parsed = parseContextEnvelope(prompt);
+    expect(parsed.prompt).toBe('Question');
+    expect(parsed.items[0]).toEqual(expect.objectContaining({ status: 'truncated', chars: 8000 }));
     expect(prompt).not.toContain('x'.repeat(8001));
   });
 });
