@@ -52,3 +52,18 @@ jobs:
           test -f main.js || exit 1
           test -f manifest.json || exit 1
           test -f styles.css || exit 1
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The full history is required: the Lark Base token leaked into
+          # commit eab8bb5 only exists in historical blobs, not in the tree.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Scan working tree and Git history for secrets
+        run: node scripts/secret-scan.mjs --worktree --history
