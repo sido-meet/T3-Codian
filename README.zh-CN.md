@@ -68,7 +68,7 @@
 
 ## 安装
 
-T3-Codian 已上架 Obsidian 社区插件市场：在 **设置 → 第三方插件 → 浏览** 中搜索 **T3-Codian**。预发布版本仍可通过 BRAT 或手动安装。
+T3-Codian **尚未上架** Obsidian 社区插件市场。当前请通过 BRAT 或手动安装，两者拉取的是同一份 GitHub Release 产物。
 
 ### 方式 A —— BRAT（推荐）
 
@@ -103,7 +103,7 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 
 ### 社区插件市场
 
-已上架，插件名为 **T3-Codian**。如果所在地区尚未刷新列表，可先使用 BRAT 或手动安装。
+尚未上架。插件 ID 为 **`t-three-codian`**，上架后插件名为 **T3-Codian**；在此之前请先使用 BRAT 或手动安装。
 
 ## 快速开始
 
