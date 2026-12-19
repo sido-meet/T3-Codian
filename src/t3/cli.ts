@@ -96,6 +96,7 @@ export interface CliThread {
   pinned?: boolean;
   snoozed?: boolean;
   archived?: boolean;
+  tags?: string[];
   parentThreadId?: string;
   relationshipToParent?: string;
   pendingRequestCount?: number;
@@ -128,6 +129,9 @@ function readThread(value: unknown, fallbackId?: string): CliThread | undefined 
   const pendingRequestCount = optionalCount(thread.pendingRequestCount);
   const createdAt = optionalText(thread.createdAt);
   const updatedAt = optionalText(thread.updatedAt);
+  const tags = Array.isArray(thread.tags)
+    ? thread.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 20)
+    : undefined;
   return {
     threadId,
     title: optionalText(thread.title) ?? '未命名会话',
@@ -142,6 +146,7 @@ function readThread(value: unknown, fallbackId?: string): CliThread | undefined 
     ...(pinned !== undefined ? { pinned } : {}),
     ...(snoozed !== undefined ? { snoozed } : {}),
     ...(archived !== undefined ? { archived } : {}),
+    ...(tags !== undefined ? { tags } : {}),
     ...(parentThreadId !== undefined ? { parentThreadId } : {}),
     ...(relationshipToParent !== undefined ? { relationshipToParent } : {}),
     ...(pendingRequestCount !== undefined ? { pendingRequestCount } : {}),
@@ -166,12 +171,12 @@ export class CliChat {
 
   async check(project: string): Promise<void> { await this.list(project); }
 
-  async send(project: string, text: string, selection = this.selection): Promise<string | undefined> {
+  async send(project: string, text: string, selection = this.selection, title?: string): Promise<string | undefined> {
     const modelArgs = selection ? ['--provider', selection.provider, '--model', selection.model] : [];
     if (selection?.option) modelArgs.push('--option', selection.option);
     const args = this.threadId
       ? ['thread', 'send', '--json', this.threadId, '-']
-      : ['thread', 'start', '--json', ...modelArgs, project, '-'];
+      : ['thread', 'start', '--json', ...modelArgs, ...(title ? ['--title', title] : []), project, '-'];
     const result = record(await this.run(args, text));
     if (!this.threadId) {
       this.threadId = optionalText(result.threadId);

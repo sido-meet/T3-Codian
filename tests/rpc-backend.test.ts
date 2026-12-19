@@ -497,10 +497,12 @@ describe('RpcBackend', () => {
       commandId: 'cmd-1',
       messageId: 'msg-1',
       text: 'Hello',
+      title: 'Prompt-only title',
       modelSelection: { instanceId: 'codex', model: 'gpt-5' },
     })).rejects.toBeInstanceOf(UncertainWriteError);
 
     const firstThreadId = dispatchedCommands[0].threadId as string;
+    expect(dispatchedCommands[0]).toMatchObject({ type: 'thread.create', title: 'Prompt-only title' });
     expect(harness.backend.getPendingThreadIdForCommand('cmd-1')).toBe(firstThreadId);
 
     // Manually re-establish connection and retry with identical commandId -> reuses exact threadId
@@ -694,11 +696,23 @@ describe('RpcBackend', () => {
     await backend.setModelSelection('th-live', 'c1', { instanceId: 'codex', model: 'gpt-5' });
     await backend.setRuntimeMode('th-live', 'c2', 'approval-required');
     await backend.setInteractionMode('th-live', 'c3', 'plan');
+    await backend.setThreadTag('th-live', 'c3b', 'dca', true);
     expect(dispatchedCommands.map(c => c.type)).toEqual([
       'thread.model-selection.set',
       'thread.runtime-mode.set',
       'thread.interaction-mode.set',
+      'thread.tag.set',
     ]);
+    expect(dispatchedCommands[3]).toMatchObject({
+      threadId: 'th-live',
+      commandId: 'c3b',
+      tag: 'dca',
+      tagged: true,
+    });
+    await expect(backend.setThreadTag('th-live', 'bad-1', '   ', true)).rejects.toThrow('单行且不超过 64 字符');
+    await expect(backend.setThreadTag('th-live', 'bad-2', 'x'.repeat(65), true)).rejects.toThrow('单行且不超过 64 字符');
+    await expect(backend.setThreadTag('th-live', 'bad-3', 'line\nbreak', true)).rejects.toThrow('单行且不超过 64 字符');
+    expect(dispatchedCommands).toHaveLength(4);
 
     expect(await backend.inspectPendingWrite('th-1', 'msg-x')).toBe('missing');
     boundedStatus = 500;
