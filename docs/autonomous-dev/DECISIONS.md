@@ -38,3 +38,18 @@
   - **B（不采纳）可选“直连 Agent”后端（Claudian 式）**：不依赖 T3 Code，但仍需本机安装并登录某个 Agent CLI/SDK 或 API Key；插件要自行适配会话/流式/工具审批/权限/模型目录，且与 T3 Code 形成两套配置来源；包体门禁 288 KiB（余量约 20 KB）与维护成本显著上升，偏离“基于 T3 Code、不重造 Agent 框架”的定位。
   - **C（不采纳）完全独立客户端（内置 SDK + API Key/托管）**：违反 Local-first 与不转售 token 的承诺。
 - **下一步**：复核已完成（`research/2026-12-20/21-t3-server-capabilities.md`）：T3 Code 提供协议 v2 HTTP+WS server、`t3 serve`/后台服务、LAN/Tailscale Serve、`t3 pair` 配对码、`/oauth/token` token exchange（只能收窄 scope）、wsTicket、DPoP 续期；T3 Connect 仅面向官方客户端，无第三方接入契约。已写入 `docs/adr/0010-t3-code-backend-adaptation-direction.md`（Accepted）：保持 loopback 默认，规划显式 HTTPS 远程配对（方案 A），不原生接入 T3 Connect、不做直连后端；只读检测服务状态并给出可复制命令，不代管安装/启动。落地任务：BL-050（双机/Tailscale spike，需用户配合）→ BL-052（远程 MVP）→ BL-051（服务状态引导）→ BL-053（DPoP 可选）。
+
+## D-007 暂不启用外部调度器，继续会话内 `/loop` 自迭代（2026-12-20，用户决定）
+- **用户反馈**：询问“调度器是什么意思”，说明“知道了这个就是 /loop 需要设置的预算”，并表示“我觉得没有预算，一直自迭代循环升级优化”。
+- **决策**：不注册/不启用 Windows 计划任务 `T3-Codian-AutonomousDev`，不设调度预算上限；继续当前会话的 `/loop` 动态自唤醒（约 3 分钟）自迭代。`scripts/autonomous-dev/` 与 `SCHEDULER.md` 保留，未来用户要求“关掉会话后仍自动跑”时再按三档预算/无预算配置启用。
+- **理由**：尊重用户对成本与运行方式的决定；`/loop` 已足以维持连续迭代并保留用户可见进度。
+
+## D-008 部署/回滚脚本强制显式 `-VaultPath`（2026-12-20，迭代 6）
+- **决策**：`scripts/deploy-obsidian.ps1`、`scripts/rollback-obsidian.ps1` 删除默认真实 Vault 路径，`[string]$VaultPath = ''` + `IsNullOrWhiteSpace` 守卫（在首个 Vault `Join-Path` 之前），错误消息给出 `<path-to-vault>` 与测试库提醒；不引入 `-AllowRealVault`；不使用 `[IO.Path]::GetFullPath`（`Set-Location` 不更新进程 CWD，会破坏相对路径语义）；添加纯 ASCII 注释帮助与 `-DryRun` 警告；rollback `-BackupDir` 空白按未指定处理。
+- **备选（否决）**：保留默认真实路径 + `-AllowRealVault` 二次确认（仍需硬编码个人路径且把“显式路径”这一确认动作复杂化）；`[Parameter(Mandatory)]`（错误消息通用，空白仍通过）；黑名单/`DriveInfo` 识别真实 Vault（不可靠且访问驱动器元数据）。
+- **理由**：显式传入 `-VaultPath` 本身就是用户的明确意图；消除公开仓库中的个人路径与默认误写风险，同时保持 PS 5.1/7 与原备份/迁移/回滚语义。
+
+## D-009 贡献表面统一英文 + 如实声明社区上架状态（2026-12-20，迭代 6）
+- **决策**：`CONTRIBUTING.md`、`SECURITY.md`、issue 表单与 PR 模板使用英文，并在 CONTRIBUTING/issue 表单中明确欢迎中文 Issue/PR 描述；`AGENTS.md` 与既有中文文档保持中文（CONTRIBUTING 注明其为中文 15 条规范）。README 英中同步：已列入 Obsidian 社区目录（ID `t-three-codian`），Option A 为 Community plugins（推荐），并如实注明目录条目“has not been manually reviewed by Obsidian staff”；不声称已人工审核或官方认可。
+- **备选（否决）**：仅英文 README/模板且不欢迎中文（对中文用户不友好）；称“已通过官方审核”（与 registry 事实不符）；保留“尚未上架”（与目录 registry/页面自相矛盾）。
+- **理由**：目录页渲染仓库主 README（英文），GitHub 外部贡献者以英文界面为主；同时保留中文用户参与渠道。

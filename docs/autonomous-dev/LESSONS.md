@@ -85,3 +85,15 @@
 ### L-018 隐私/安全披露要覆盖“读”和“写”两侧，措辞避免绝对化（2026-12-20，研究员/审查员两轮复核）
 - **事实**：首版修正把“只读访问”改成“只有批准的 `t3c-edit` 才写笔记”，但穷尽式措辞被 reviewer 证伪——用户主动“插入回复/历史回复”也写笔记；Skills 面板打开时还会 `lstat` 检查 `SKILL.md`（读取库外文件）后才写入；data.json 字段列举漏项（快照键含 Vault/项目路径、`selectionExplicit` 等）。改用“Agent 写入仅限…；用户主动插入…”与完整字段/读写双侧描述后通过。
 - **规避**：披露类文案逐条对照读写路径与持久化字段，少用 only/no other 的绝对化措辞，或确保穷尽；英中同步；由未参与实现的 agent 对照源码复核。
+
+### L-021 测试不能依赖被 gitignore 的构建产物；动态 PowerShell 测试有平台/超时陷阱（2026-12-20，Reviewer/QA 实证）
+- **事实**：`main.js` 被 `.gitignore:10` 忽略且未跟踪，CI 在 `test:coverage` 之后才 `build`；本地工作区有 `main.js` 掩盖了缺失，干净 checkout 上 `deploy-obsidian.ps1` 会抛 `Missing candidate build artifact`。同时 6 次串行冷启动 `pwsh` 的测试在整套 coverage 负载下耗时 7.6–10.6 s，超过 Vitest 默认 5,000 ms；脚本用 Windows 反斜杠拼路径，在 ubuntu-latest 的 `pwsh` 上不成立。
+- **规避**：脚本动态测试在 `mkdtemp` 临时目录搭 fixture 仓库（复制脚本 + `manifest.json`/`styles.css` + 合成 `main.js`）并运行副本；每个动态用例显式设置长超时（如 90s）；平台门控 `process.platform === 'win32' && hasPwsh`；静态契约测试保留在全部平台。先静态断言脚本无真实 Vault 字面量且含守卫，再允许 spawn 省略 `-VaultPath` 的负向用例。
+
+### L-022 发布/上架类外部事实会随时间变化，不能沿用旧审计快照（2026-12-20，亲自验证）
+- **事实**：09 号报告（`community-plugins.json@48767e87e2`，03:22Z）结论为“未列入目录”；同日 04:21Z 的镜像提交 `6262d93b10` 已加入 `t-three-codian`，目录页返回 200 且 0.3.2 可见。若只沿用旧报告，README 的“尚未上架”会在公开目录页继续展示并与事实矛盾。
+- **规避**：每轮/每次发布前重新核查上架、Release、CI 等外部状态；文档中的“尚未/已”状态声明附日期与证据；提及人工审核状态时以 registry 条目为准，不夸大；合并后再复查目录页渲染的 README（目录页读默认分支）。
+
+### L-023 文档里的命令/行为声明必须对照 CLI help 与源码（2026-12-20，事实核查实证）
+- **事实**：`t3 app <path>` 只是在运行中的桌面端打开项目，注册项目是 `t3 project add <path>`；本机 RPC 按目录精确匹配（不存在“建议填 ID 避免匹配父项目”），父项目解析只在 CLI 模式；`t3 update` 只更新 CLI/已安装后台服务，不更新桌面应用；桌面端 `t3` 命令在 Settings → About → t3 command。
+- **规避**：新增/修改排障与配置说明时，用本机 `--help`、对应用户可见报错字符串（源码常量）与上游文档三处交叉核对；安排未参与实现的子 Agent 做事实核查，并对每条新声明给出“确认/不准确/缺口”结论。

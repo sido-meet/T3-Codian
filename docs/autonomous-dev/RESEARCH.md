@@ -66,3 +66,28 @@
 - 5,000 笔记基准只输出总耗时，实际 p95 数值未打印；TTFT 未测。
 - 真实 T3 CLI 输出字段与 `cli.ts` 解析假设未在 0.1.18 上复核；#60 候选 2 的插件目录内 MCP 入口形态与项目级 MCP 审核实际路径未实测。
 - `claude -p` 冒烟（主协调者已完成，见 `SCHEDULER.md` §7）：`--max-budget-usd 0.05` 因 29,446 输入 token 立即 `error_max_budget_usd`（$0.1476）；0.40 成功（$0.1165）；模型 `commandcode/deepseek/deepseek-v4.1-flash[1m]` 报 `unrecognized_model`，按约 $5/M 回退计价——影响调度预算口径，需用户确认预算档位。
+
+## 第 6 轮研究索引（2026-12-20，迭代 6：BL-002 / BL-003 / BL-005）
+
+| # | 报告 | 负责人 | 主题 |
+| --- | --- | --- | --- |
+| 23 | [R6 T3 上手事实核查](research/2026-12-20/23-r6-t3-onboarding-facts.md) | r6-t3-onboarding-researcher | T3 Code 安装渠道/Agent 登录/协议 v2 源码常量/自检片段（PS 5.1+7、POSIX） |
+| 24 | [R6 部署/回滚脚本安全护栏审计](research/2026-12-20/24-r6-deploy-guard-audit.md) | r6-deploy-usage-auditor | 真实 Vault 默认路径、空/空白参数双版本行为、守卫/帮助/DryRun 方案与测试矩阵 |
+| 25 | [R6 贡献表面审计与修复文本](research/2026-12-20/25-r6-contribution-surface-audit.md) | r6-contribution-surface-auditor | 4 处 `file:///`、CI 五门禁差距、issue/PR 模板、SECURITY 事实约束 |
+| 26 | [R6 README 上手声明审计](research/2026-12-20/26-r6-readme-claims-audit.md) | r6-readme-claims-auditor | `3425` 错例、CLI 项目 ID 必填、实际中文报错、首次运行清单建议 |
+| 27 | [R6 自检命令验证](research/2026-12-20/27-r6-selfcheck-verification.md) | r6-selfcheck-verifier | PowerShell 5.1/7 片段实测、缺/过期 runtime 报错、POSIX 替代 |
+| 28 | [R6 Obsidian 政策核查](research/2026-12-20/28-r6-obsidian-policy-check.md) | r6-obsidian-policy-check | **发现已列入官方社区目录**；账号/付费/网络/库外文件披露要求；SECURITY 无官方格式 |
+| 29 | [R6 仓库卫生审计](research/2026-12-20/29-r6-repo-hygiene-audit.md) | r6-repo-hygiene-auditor | 全部 `file:///`（48 处，活跃 4/历史 33/内部 11）、`E:\` 泄漏、模板占位符与端口 |
+| 30 | [R6 README 对称性地图与草案](research/2026-12-20/30-r6-readme-symmetry-map.md) | r6-readme-symmetry-map | 基线对称结构、插入点、英中逐字草案 |
+| 31 | [R6 公开声明事实核查](research/2026-12-20/31-r6-fact-check.md) | r6-fact-checker | 24 项声明逐条核对；P1–P5 误述与修复复核 |
+| 32 | [R6 QA 门禁与隔离脚本检查](research/2026-12-20/32-r6-qa.md) | r6-qa | 门禁、脚本 23/23 双版本、文档/模板校验；首轮 FAIL→修复后 PASS-WITH-GAPS |
+| 33 | [R6 链接与对称性检查](research/2026-12-20/33-r6-link-and-symmetry.md) | r6-link-checker | 链接/锚点/EN-ZH 对称/模板/卫生；复核 PASS |
+
+### 第 6 轮关键发现
+
+- **上架状态变化**：`obsidianmd/obsidian-releases` 的 `community-plugins.json` 第 82483–82489 行已含 `t-three-codian`（镜像提交 `6262d93b10`，2026-12-20T04:21:38Z；同一镜像流在 03:22Z 的提交尚未包含，故 09 报告结论已过期）。目录页 <https://community.obsidian.md/plugins/t-three-codian> HTTP 200，版本 0.3.2、MIT、Desktop only、Obsidian 1.7.2+、Health Excellent / Review Satisfactory；条目 description 追加 “This plugin has not been manually reviewed by Obsidian staff.”。目录页直接渲染仓库 `main` 的 README（合并 PR #82 前仍显示旧“尚未上架”）。
+- **T3 Code 上手事实**：上游 README/`docs/user/install.md`（v0.1.17 与 main 一致）给出桌面端/包管理器/CLI 渠道与 Agent 登录方式；`ORCHESTRATION_PROTOCOL_VERSION = 2` 在 `v0.1.17`、`v0.1.18-nightly.20261219.6491`、`v0.1.18-nightly.20261220.6504`、`main` 的 `packages/contracts/src/environment.ts` 一致；稳定版运行时未实测，不得写最低版本号。`t3 status --json` 只显示 `service/connect/lan` 且不测试连接；`t3 update` 只更新 CLI 与已安装后台服务；桌面端 `t3` 命令在 Settings → About → t3 command。
+- **CLI/行为误述**：`t3 app <path>` 是“在运行中的桌面端打开项目”，注册项目用 `t3 project add <path>`；本机 RPC 按目录精确匹配（无父项目匹配），父项目解析仅 CLI 模式；`T3 项目 ID` 在远程与 CLI 模式（含 CLI 降级）必填。
+- **代码真实文案**：`discovery.ts:294-295`（本地/远程 v2 不支持，拼写 Orchestrator）、`cli.ts:65,70`、`rpc-backend.ts:1028`、`ObsidianT3CodeView.ts:2459,2656,2942,2965`；配对需侧栏已打开（`main.ts:199-204`）；默认 `codex`/`gpt-6-astra`（`settings.ts:29-30`）。
+- **Obsidian 政策**：README 必须说明用途与用法；账号/付费/网络/库外文件仅在适用时明确披露；LICENSE 与版本/tag/资产规范；`SECURITY.md`/`CONTRIBUTING`/issue 模板无官方强制格式；本仓库 GitHub 私密漏洞报告未启用（上游 `pingdotgg/t3code` 已启用）。
+- **脚本/测试**：`main.js` 被 `.gitignore:10` 忽略、CI 先跑 `test:coverage` 后 `build`——脚本动态测试必须用临时 fixture 仓库；PowerShell 反斜杠路径使脚本测试仅适用于 Windows；`pwsh` 单次启动成本高，动态测试需显式超时。

@@ -517,3 +517,17 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立复核**：QA pass-with-gaps（低项已修：畸形 `%` 解码、401 续期测试、远程文案）；Reviewer approve-with-fixes（F1–F8 全部修复）→ 复核 **approve**（残余低风险不阻断：远端重连耗尽 401 提示、view 远端配对专门测试、Electron 错误分类兜底）。
 - **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **37 文件 / 316 用例全过**，**87.39% Stmts / 80.50% Branch / 90.07% Funcs / 87.39% Lines**；build 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B，4.1%），version 0.3.2。
 - **验证缺口与待办**：真实同 tailnet/双向共享 + 隔离 Obsidian 下 HTTPS/WSS 与 CORS/证书行为未实测（BL-055）；调度预算三档仍待用户确认并启用；PR #82 合并权归用户。
+
+---
+
+## 2026-12-20 — 迭代 6：部署脚本护栏、上手与贡献表面修复（BL-002 / BL-003 / BL-005，提交 `9b85c9e`，PR #82）
+
+- **状态**：已完成并本地提交 `9b85c9e`（+ 记录提交），已推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；`src/**` 与 `main.js` 未改动；计划任务仍未启用（用户 2026-12-20 决定不启用外部调度器、不设预算，继续 `/loop`）；真实 Vault 未读写。
+- **重大事实修正（社区目录）**：官方 `obsidianmd/obsidian-releases` 的 `community-plugins.json:82483-82489` 已于 2026-12-20T04:21:38Z（镜像提交 `6262d93b10`）列入 `t-three-codian`；目录页 <https://community.obsidian.md/plugins/t-three-codian> HTTP 200，显示 0.3.2、MIT、Desktop only、Obsidian 1.7.2+、Health Excellent / Review Satisfactory；条目注明 “has not been manually reviewed by Obsidian staff”。README 英中同步把“尚未上架”改为已列入目录（Option A Community plugins 推荐 + B BRAT / C Manual / D From source），不声称人工审核或官方认可。应用内 Browse 安装未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README。
+- **BL-002 部署/回滚脚本安全护栏**：`scripts/deploy-obsidian.ps1`、`scripts/rollback-obsidian.ps1` 移除默认 Vault 路径，`[string]$VaultPath = ''` + `IsNullOrWhiteSpace` 守卫（在首个 Vault `Join-Path` 之前）；纯 ASCII 注释帮助；`-DryRun` 新增 `WARNING` 与 `Target vault`；rollback `-BackupDir` 空白显式走 `-Latest`/报错；备份/SHA-256/`data.json`/`-MigrateLegacy`/`-Latest` 行为保留。PS 5.1 与 7 各 23/23 隔离临时库校验通过。
+- **BL-003 上手文档**：README 英中（各 289 行、26 标题、10 配置行 / 8 排障行、4 个代码块逐字节一致）新增 T3 Code 安装渠道与 Agent 登录、`### Before you start: T3 Code self-check`（5 项 + 10 行带 try/catch PowerShell 片段，PS 5.1/7 实测）、`### First-run checklist`、远程模式只需主机装 T3 与配对先开侧栏说明、`t3 project add <path>`、配置表 `T3 项目 ID`/`T3 服务地址`/`T3 CLI 路径` 准确说明、排障表实际中文报错与新增行、移除 `3425` 示例、账号/Provider 费用披露、插件不安装/更新 T3 Code/Agent/Node.js、独立项目声明、开发命令补 `lint:obsidian`。
+- **BL-005 贡献表面**：英文 `CONTRIBUTING.md`（五门禁、准确 CI 附加步骤、分支/提交/TDD/发布规则、欢迎中文提交）；新增 `SECURITY.md`（如实写明本仓库 GitHub 私密漏洞报告未启用、仅联系 `@sido-meet`、上游 `pingdotgg/t3code` 已启用、无邮箱/SLA/赏金）；英文 issue 表单（真实占位符 `1.15.1` / `0.1.18-nightly.20261219.6491` / `0.3.2`、`t3 --version` 提示、`prd-reference` 可选、无 `MVP v0.1`）与 PR 模板（五门禁）；修复 `docs/TESTING.md:11`、`docs/WORKFLOW.md:92` 断链；`CHANGELOG.md [Unreleased]` 同步。
+- **测试**：新增 `tests/deploy-script.test.ts`（11 静态 + 7 动态，动态仅 Windows+pwsh，临时 fixture 仓库 + 合成 `main.js`，显式 90s 超时，省略 `-VaultPath` 测试前静态安全前置）与 `tests/onboarding-surface.test.ts`（35 条），共 53 条。
+- **独立复核**：20 子 Agent 波次（Wave A 8 审计/研究、Wave B 7 实现/测试、Wave C 5 独立审查/QA/事实核查/链接/UX）。Reviewer 首轮 request-changes（3 阻断：动态测试 5s 超时、CI 缺 `main.js`、ubuntu pwsh 反斜杠路径）→ 修复后 **approve**；QA 首轮 FAIL（同一超时）→ 修复后 **pass-with-gaps**；事实核查 P1–P5 修复后确认；链接/对称复检 PASS；UX must-fix M1–M5 全部修复。
+- **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning（`src/settings-tab.ts:6`）；test:coverage **39 文件 / 369 用例全过**，**87.39% Stmts / 80.48% Branch / 90.07% Funcs / 87.39% Lines**；build + verify-bundle 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B / 4.11%），version 0.3.2，0 运行时依赖。
+- **下一步**：按用户 2026-12-20 指示，迭代 7 用 `minimax-m3.1-flash` 做实机验证、搭建评测、验证 KV cache 与工具调用（BL-061）；之后 BL-004/BL-006/BL-012/BL-014/BL-051 等。调度预算档位问题关闭（用户选择不启用外部调度器、不设预算）；PR #82 合并权归用户。

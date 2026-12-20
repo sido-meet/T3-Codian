@@ -122,3 +122,20 @@
 | 远程连接 | 未实现（仅调研+spike） | 显式 https origin / 配对 URL / t3code 链接 / 12 位码；远程只走 RPC、禁本机 CLI/降级、显式 projectId、禁发本机 cwd；错误分类 | 阶段 1 完成 |
 
 验证缺口：Obsidian Electron 渲染层对远程 HTTPS/WSS 的 CORS/证书行为未实测（需隔离 Vault + 真实同 tailnet 环境）；真实同 tailnet 直连未验证（BL-050 仅经 SSH 隧道完成协议级验证）。
+
+## 第 6 轮变更后快照（2026-12-20，迭代 6，提交 `9b85c9e`）
+
+变更范围：仅脚本/文档/模板/测试（`src/**` 无改动）——部署/回滚脚本强制显式 `-VaultPath` 与注释帮助/DryRun 警告；README 英中上手自检、安装渠道、社区目录上架修正、账号/费用披露、排障修正；英文 CONTRIBUTING/SECURITY/issue/PR 模板；4 处 `file:///` 断链；CHANGELOG `[Unreleased]`。
+
+| 指标 | 第 5 轮后 | 第 6 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint / lint:obsidian | 0 / 0 / 0 errors·1 warning | 0 / 0 / 0 errors·1 warning | 持平 |
+| 测试文件 / 用例 | 37 / 316 | **39 / 369** | +2 文件 / +53 用例（脚本 18、上手/贡献表面 35） |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.39 / 80.50 / 90.07 / 87.39 | **87.39 / 80.48 / 90.07 / 87.39** | Branch -0.02pp（`src/**` 无改动；per-file 100% 阈值通过；按实测记录 80.48%） |
+| `main.js` 字节 | 282,801 | **282,801** | 0 B；余量 12,111 B（4.11%），低于 294,912 B 门禁 |
+| 运行时依赖 | 0 | 0 | 持平 |
+| 部署/回滚脚本默认目标 | 硬编码真实 Vault 路径 | **无默认；`-VaultPath` 必填，空/空白显式报错；`-DryRun` 警告** | 安全默认 + 双版本 23/23 隔离校验 |
+| 已知 README/模板事实问题 | “尚未上架”过期、`3425` 端口错例、CLI 项目 ID 说明不准、`t3 app` 误述、4 处 `file:///`、issue 占位 `0.6.2`、PR 模板缺 `lint:obsidian`、脚本默认真实 Vault | **全部关闭**（事实核查、链接、QA 复核） | 公开声明与源码/上游一致 |
+| 安装与上架 | 未列入目录；BRAT/手动/源码 | **已列入官方社区目录**（`t-three-codian`，0.3.2，页面 200；条目注明未人工审核）；README 增加 Community plugins 为 Option A（推荐） | 安装和上手成本维度由 3 上调至 4（仍缺真实截图与英文界面） |
+
+验证缺口：应用内 Obsidian **Browse → Install** 未在隔离 Vault 实测（registry 条目 + 目录页已验证）；无桌面 UI 实机验证（本轮无 `src/**` 改动）；动态脚本测试仅在 Windows + `pwsh` 自动运行，Windows PowerShell 5.1 由 QA 手工 23/23 覆盖；`bug_report.yml` 的 `blob/main/SECURITY.md` 与目录页 README 刷新需 PR #82 合并后复查。
