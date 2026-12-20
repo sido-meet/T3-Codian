@@ -796,7 +796,15 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(root.querySelector('.t3c-context-mode-btn')?.textContent).toBe('当前');
     expect(state.activeTab.contextOrigin).toBe('global-default');
     expect(root.querySelector('.t3c-context-origin')?.textContent).toBe('全局默认');
-    root.querySelector('.t3c-context-mode-btn')!.click();
+    const modeBtn = root.querySelector('.t3c-context-mode-btn') as unknown as HTMLButtonElement;
+    expect(modeBtn.getAttribute('aria-haspopup')).toBe('menu');
+    expect(modeBtn.getAttribute('aria-expanded')).toBe('false');
+    modeBtn.click();
+    expect(root.querySelector('.t3c-context-mode-btn')?.getAttribute('aria-expanded')).toBe('true');
+    const modeItems = root.querySelectorAll('.t3c-context-mode-item');
+    expect(modeItems).toHaveLength(4);
+    expect(modeItems.find(item => item.getAttribute('data-mode') === 'active')?.getAttribute('aria-checked')).toBe('true');
+    modeItems.find(item => item.getAttribute('data-mode') === 'related')!.click();
     await (view as unknown as { rebuildContextPack: () => Promise<unknown> }).rebuildContextPack();
     expect(state.activeTab.contextMode).toBe('related');
     expect(state.activeTab.includeCurrentNote).toBe(true);
@@ -806,11 +814,13 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelector('.t3c-context-depth')!.click();
     await flush();
     expect(state.activeTab.relationDepth).toBe(2);
-    root.querySelector('.t3c-context-mode-btn')!.click();
+    (root.querySelector('.t3c-context-mode-btn') as unknown as HTMLButtonElement).click();
+    root.querySelectorAll('.t3c-context-mode-item').find(item => item.getAttribute('data-mode') === 'agentic')!.click();
     await flush();
     expect(state.activeTab.contextMode).toBe('agentic');
     expect(state.activeTab.includeCurrentNote).toBe(false);
-    root.querySelector('.t3c-context-mode-btn')!.click();
+    (root.querySelector('.t3c-context-mode-btn') as unknown as HTMLButtonElement).click();
+    root.querySelectorAll('.t3c-context-mode-item').find(item => item.getAttribute('data-mode') === 'explicit')!.click();
     await flush();
     expect(state.activeTab.contextMode).toBe('explicit');
     expect(state.activeTab.includeCurrentNote).toBe(false);
@@ -855,7 +865,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(badges[0]!.tagName).toBe('DIV');
     expect(badges[0]!.hasClass('is-expanded')).toBe(false);
     const inactiveSelect = badges[0]!.querySelector('.t3c-tab-badge-select')!;
-    expect(inactiveSelect.textContent).toBe('新会');
+    expect(inactiveSelect.textContent).toBe('新会话 1');
     expect(inactiveSelect.getAttribute('aria-label')).toContain('切换到：');
     expect(inactiveSelect.textContent).not.toBe('1');
     expect(badges[0]!.querySelector('.t3c-tab-badge-close')).not.toBeNull();
@@ -929,7 +939,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     // Browse Claude agent without selecting a Claude model -> effort col is inert AND buttons disabled
     const agentButtons = root.querySelectorAll('.t3c-mp-agent-btn');
-    const claudeAgent = agentButtons.find(b => b.getAttribute('aria-label') === 'claudeAgent')!;
+    const claudeAgent = agentButtons.find(b => b.getAttribute('data-provider') === 'claudeAgent')!;
+    expect(claudeAgent.getAttribute('aria-label')).toBe('Claude Agent');
     claudeAgent.click();
     const effortCol = root.querySelector('.t3c-mp-efforts')!;
     expect(effortCol.hasClass('is-inert')).toBe(true);
@@ -1194,7 +1205,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await flush();
     expect(refreshProvidersMock).toHaveBeenCalledWith(true);
 
-    const claudeBtn = root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('aria-label') === 'claudeAgent')!;
+    const claudeBtn = root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('data-provider') === 'claudeAgent')!;
     claudeBtn.click();
     root.querySelector('.t3c-mp-model-row')!.click();
     await flush();
@@ -1738,7 +1749,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     // Explicitly switch model in sidebar to D -> setModelSelection & UI & subsequent send match D
     root.querySelector('.t3c-model-chip')!.click();
-    const agBtn = root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('aria-label') === 'antigravity')!;
+    const agBtn = root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('data-provider') === 'antigravity')!;
     agBtn.click();
     const modelDBtn = root.querySelectorAll('.t3c-mp-model-row').find(r => r.textContent.includes('gemini-d'))!;
     modelDBtn.click();
@@ -1947,7 +1958,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     currentSelection = '';
     attachActiveNote();
-    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
+    // Active note is already included as full note content: no duplicate explicit chip is created.
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
     draft.value = '整篇提问';
     draft.dispatchEvent(new FakeEvent('input'));
     root.querySelector('.t3c-send-btn')!.click();
@@ -3028,7 +3040,9 @@ describe('ObsidianT3CodeView V2 UI', () => {
     })!;
     expect(autoRow.tagName).toBe('BUTTON');
     expect(autoRow.disabled).toBe(true);
-    expect(autoRow.querySelector('.t3c-perm-badge')?.textContent).toBe('知识库锁定');
+    expect(autoRow.getAttribute('aria-describedby')).toBe('t3c-perm-lock-banner');
+    expect(locked.root.querySelector('.t3c-perm-lock-banner')?.textContent).toContain('知识库锁定');
+    expect(locked.root.querySelectorAll('.t3c-perm-lock-banner')).toHaveLength(1);
     autoRow.click();
     await flush();
     expect(locked.root.querySelector('.t3c-perm-chip')?.textContent).toContain('需审批');
@@ -3253,6 +3267,197 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const replySearch = root.querySelector('.t3c-rp-search')!;
     expect(replySearch.getAttribute('placeholder')).toBe('搜索历史回复…');
     expect(replySearch.getAttribute('aria-label')).toBe('搜索历史回复（正文、会话标题或模型）');
+    await view.onClose();
+  });
+
+  it('bounds Skills/capabilities popovers, exposes close buttons, and focuses the current workspace (#68 #73 #77)', async () => {
+    const providers: ProviderDescriptor[] = [{
+      instanceId: 'codex',
+      driver: 'codex',
+      displayName: 'Codex',
+      enabled: true,
+      installed: true,
+      status: 'ready',
+      reportsContextWindow: true,
+      supportedRuntimeModes: ['approval-required'],
+      showInteractionModeToggle: false,
+      quota: { status: 'unsupported', reason: 'unsupported', windows: [] },
+      models: [],
+      workspaceSnapshots: [
+        { cwd: 'C:\\Users\\tester\\other\\project', skillCount: 2, slashCommandCount: 1 },
+        { cwd: vaultDir, skillCount: 5, slashCommandCount: 2 },
+      ],
+    } as ProviderDescriptor];
+    const h = createRpcHarness({ providers, settings: { projectPath: vaultDir } });
+    await h.view.onOpen();
+    await waitReady(h.view);
+
+    h.root.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T3 能力边界')!.click();
+    await flush();
+    const capabilities = h.root.querySelector('.t3c-capabilities-popover')!;
+    expect(capabilities.hidden).toBe(false);
+    expect(capabilities.querySelector('.t3c-popover-close')).not.toBeNull();
+    expect(capabilities.querySelector('.t3c-cap-snapshot')?.hasClass('is-current')).toBe(true);
+    expect(capabilities.querySelector('.t3c-cap-badge')?.textContent).toBe('当前');
+    expect(capabilities.querySelector('.t3c-cap-others')?.textContent).toContain('显示其他 1 个工作区');
+    expect(capabilities.querySelectorAll('.t3c-cap-snapshot')).toHaveLength(2);
+    const capSearch = capabilities.querySelector('.t3c-cap-search')!;
+    capSearch.value = 'other';
+    capSearch.dispatchEvent(new FakeEvent('input'));
+    expect(capabilities.querySelectorAll('.t3c-cap-snapshot')).toHaveLength(1);
+    expect(capabilities.querySelector('.t3c-cap-snapshot')?.getAttribute('title')).toContain('other');
+    expect(capabilities.querySelector('.t3c-cap-others')).toBeNull();
+    (capabilities.querySelector('.t3c-popover-close') as unknown as HTMLButtonElement).click();
+    await flush();
+    expect(capabilities.hidden).toBe(true);
+
+    h.root.querySelectorAll('button').find(b => b.getAttribute('aria-label') === '知识工作 Skills')!.click();
+    await flush();
+    const skills = h.root.querySelector('.t3c-skills-popover')!;
+    expect(skills.querySelector('.t3c-popover-close')).not.toBeNull();
+    expect(skills.querySelectorAll('.t3c-skill-card')).toHaveLength(3);
+    expect(skills.querySelectorAll('.t3c-skill-details')).toHaveLength(3);
+    expect(skills.querySelector('.t3c-skill-details')?.textContent).toContain('输入、依赖与输出');
+    expect(skills.querySelector('.t3c-skill-install-status')).not.toBeNull();
+    await waitUntil(() => /已安装 \d\/3/.test(skills.querySelector('.t3c-skill-install-status')?.textContent ?? ''));
+    await h.view.onClose();
+  });
+
+  it('shows friendly Agent labels and recoverable actions for a missing default model (#69)', async () => {
+    const providers: ProviderDescriptor[] = [
+      {
+        instanceId: 'codex',
+        driver: 'codex',
+        displayName: 'Codex',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: false,
+        quota: { status: 'unsupported', windows: [] },
+        models: [{
+          providerId: 'codex', slug: 'gpt-6-astra', name: 'GPT-6 Astra', isDefault: true,
+          reasoningOption: { id: 'reasoningEffort', type: 'select', label: 'Reasoning', options: [] }, extraOptions: [],
+        }],
+      },
+      {
+        instanceId: 'claudeAgent',
+        driver: 'claudeAgent',
+        displayName: 'Claude',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        reportsContextWindow: true,
+        supportedRuntimeModes: ['approval-required'],
+        showInteractionModeToggle: false,
+        quota: { status: 'unsupported', windows: [] },
+        models: [{
+          providerId: 'claudeAgent', slug: 'claude-sonnet-4-6', name: 'Claude Sonnet',
+          reasoningOption: { id: 'effort', type: 'select', label: 'Reasoning', options: [] }, extraOptions: [],
+        }],
+      },
+    ];
+    const h = createRpcHarness({ providers, settings: { model: 'ghost-model', provider: 'codex', modelPresets: '' } });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    h.root.querySelector('.t3c-model-chip')!.click();
+    const claudeBtn = h.root.querySelectorAll('.t3c-mp-agent-btn').find(b => b.getAttribute('data-provider') === 'claudeAgent')!;
+    expect(claudeBtn.getAttribute('aria-label')).toBe('Claude');
+    expect(claudeBtn.getAttribute('title')).toBe('Claude');
+    const missing = h.root.querySelector('.t3c-mp-missing')!;
+    expect(missing.textContent).toContain('ghost-model');
+    expect(h.root.querySelector('.t3c-mp-recommend-btn')).not.toBeNull();
+    expect(h.root.querySelector('.t3c-mp-settings-btn')?.textContent).toBe('打开设置');
+    await h.view.onClose();
+  });
+
+  it('labels empty tabs distinctly, offers an overflow list, and closes on middle click (#72)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const addBtn = root.querySelector('[aria-label="新开标签页"]')!;
+    addBtn.click();
+    addBtn.click();
+    await flush();
+    const badges = root.querySelectorAll('.t3c-tab-badge');
+    expect(badges).toHaveLength(3);
+    expect(badges.map(b => b.querySelector('.t3c-tab-badge-select')?.textContent)).toEqual(['新会话 1', '新会话 2', '新会话 3']);
+    expect(badges.map(b => b.querySelector('.t3c-tab-badge-select')?.getAttribute('title'))).toEqual(['切换到：新会话 1', '切换到：新会话 2', '新会话 3']);
+    const overflowBtn = root.querySelector('.t3c-tab-overflow-btn') as unknown as HTMLButtonElement;
+    expect(overflowBtn.hidden).toBe(false);
+    overflowBtn.click();
+    await flush();
+    const overflowRows = root.querySelectorAll('.t3c-tab-overflow-row');
+    expect(overflowRows).toHaveLength(3);
+    expect(overflowRows[2]!.getAttribute('aria-current')).toBe('true');
+    overflowRows[0]!.click();
+    await flush();
+    expect(root.querySelectorAll('.t3c-tab-badge')[0]!.hasClass('is-expanded')).toBe(true);
+    root.querySelectorAll('.t3c-tab-badge')[0]!.dispatchEvent(new FakeEvent('auxclick', { button: 1 }));
+    expect(root.querySelectorAll('.t3c-tab-badge')).toHaveLength(2);
+    await view.onClose();
+  });
+
+  it('explains usage states with actions, hides the empty gauge, and adds a single permission lock banner + settings shortcut (#75 #76)', async () => {
+    const providers: ProviderDescriptor[] = [{
+      instanceId: 'codex',
+      driver: 'codex',
+      displayName: 'Codex',
+      enabled: true,
+      installed: true,
+      status: 'ready',
+      reportsContextWindow: true,
+      supportedRuntimeModes: ['approval-required', 'full-access'],
+      showInteractionModeToggle: false,
+      quota: { status: 'unsupported', reason: 'unsupported', windows: [] },
+      models: [],
+    }];
+    const h = createRpcHarness({ providers, settings: { projectPath: vaultDir } });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    expect((h.root.querySelector('.t3c-usage-pct') as unknown as HTMLElement).hidden).toBe(true);
+    expect(h.root.querySelector('.t3c-usage-chip')?.getAttribute('title')).toContain('暂无上下文用量数据');
+    h.root.querySelector('.t3c-usage-chip')!.click();
+    await flush();
+    const usage = h.root.querySelector('.t3c-usage-popover')!;
+    expect(usage.querySelector('.t3c-popover-close')).not.toBeNull();
+    expect(usage.textContent).toContain('尚未开始会话');
+    expect(usage.textContent).toContain('未提供额度查询接口');
+    expect(usage.querySelectorAll('button').some(b => b.textContent === '开始新对话')).toBe(true);
+    expect(usage.querySelectorAll('button').some(b => b.textContent === '打开设置')).toBe(true);
+
+    h.root.querySelector('.t3c-perm-chip')!.click();
+    await flush();
+    const perm = h.root.querySelector('.t3c-perm-popover')!;
+    expect(perm.querySelectorAll('.t3c-perm-lock-banner')).toHaveLength(1);
+    expect(perm.querySelector('.t3c-perm-lock-banner')?.textContent).toContain('知识库锁定');
+    expect(perm.querySelectorAll('.t3c-perm-badge').some(b => b.textContent === '知识库锁定')).toBe(false);
+    expect(perm.querySelectorAll('button').some(b => b.textContent === '打开设置')).toBe(true);
+    await h.view.onClose();
+  });
+
+  it('marks the active note as already included in @ mentions and avoids a duplicate attachment chip (#71)', async () => {
+    const { view, root, app } = setupView({ includeNote: true });
+    const noteFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [noteFile];
+    await view.onOpen();
+    await waitReady(view);
+    await flush();
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '';
+    draft.selectionStart = 0;
+    draft.selectionEnd = 1;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    draft.value = '@';
+    draft.selectionStart = 1;
+    draft.selectionEnd = 1;
+    draft.dispatchEvent(new FakeEvent('input'));
+    const row = root.querySelector('.t3c-mention-item')!;
+    expect(row.querySelector('.t3c-mention-included')?.textContent).toBe('已包含');
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
+    expect(draft.value).toBe('');
     await view.onClose();
   });
 });

@@ -43,6 +43,21 @@ async function ensureDirectoryUnderRoot(root: string, parts: string[]): Promise<
   return current;
 }
 
+/** Reports which bundled knowledge skills already have a SKILL.md in the workspace (read-only). */
+export async function installedBundledKnowledgeSkillIds(workspaceRoot: string): Promise<string[]> {
+  if (!workspaceRoot.trim() || !isAbsolute(workspaceRoot)) return [];
+  const installed: string[] = [];
+  for (const id of Object.keys(BUNDLED_SKILL_MARKDOWN)) {
+    try {
+      const stat = await lstat(join(workspaceRoot, '.agents', 'skills', id, 'SKILL.md'));
+      if (stat.isFile() && !stat.isSymbolicLink()) installed.push(id);
+    } catch {
+      // Missing or inaccessible files are simply reported as not installed.
+    }
+  }
+  return installed;
+}
+
 export async function installBundledKnowledgeSkills(workspaceRoot: string): Promise<string[]> {
   if (!workspaceRoot.trim() || !isAbsolute(workspaceRoot)) {
     throw new Error('T3 工作区必须是绝对路径。');

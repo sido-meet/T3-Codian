@@ -416,3 +416,22 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **产物校验值的行尾陷阱**：`.gitattributes` 的 `* text=auto eol=lf` 把仓库内容固定为 LF，而 Windows 上 `core.autocrlf=true` 会把工作区检出为 CRLF。直接对工作区文件算 SHA-256 得到的 `styles.css`（`48,396` B / `83ED59AC…`）**不是** CI 会上传的那一份（仓库内容为 `46,736` B / `3BD4FDFB…`）。发布报告已改记 CI 实际上传值并说明该陷阱；`main.js` 由 esbuild 生成、不参与行尾转换，两处一致（`4090AD94…`）。
 - **工程门禁（发布分支实跑）**：`npm run typecheck` 退出码 `0`；`npm run lint` 退出码 `0`；`npm run lint:obsidian` `0` errors / `1` warning（既有提示）；`npm run test:coverage` `35` 个测试文件 / `255` 条测试全过，总覆盖率 `86.30%` Stmts / `80.18%` Branch / `89.95%` Funcs / `86.30%` Lines（数值取自 `coverage-reporter` 的 `json-summary`）；`npm run build` `main.js` `259,698` 字节（`< 262,144`，余量 `2,446` 字节），`obsidian external`，版本 `0.3.0`。
 - **待用户执行**：合并 PR #65 与本分支的 PR 后，在 `main` 上打附注 tag `0.3.0` 并推送（推送 tag 会触发 `.github/workflows/release.yml` 创建 GitHub Release 并上传三个产物）。按 AGENTS.md §12，Agent 不自行发布正式版本，tag 与 Release 由用户执行。另需在 Lark 侧轮换 `base_token` 并收紧多维表格权限（见上一节安全提醒）。
+
+---
+
+## 2026-12-20 — agent-browser UI 走查 Issue #68–#77 修复（分支 `feat/ui-review-polish`，基于 `main` `68060bf`）
+
+- **状态**：已完成 10 个体验优化 Issue 的实现、单元测试与隔离 Obsidian 1.15.1 + agent-browser 真机验收；尚未 push / 创建 PR。
+- **修复内容**：
+  - `#68` 弹层视口约束：`fitPopoverToViewport()` 按插件内容区顶部与弹层底边计算最大高度，避免被 Obsidian 顶栏裁切；`t3c-popover` 增加内部滚动，Skills / T3 能力边界增加可聚焦关闭按钮与 sticky 标题栏。
+  - `#69` 模型选择器：Agent 标签改用 `formatAgentLabel()` 友好名称（不再暴露 `claudeAgent` 等内部 ID）；默认模型失效时展示引导卡，提供「使用推荐模型」与「打开设置」直接恢复动作；过滤框补充 ↑↓ 键盘导航。
+  - `#70` 上下文模式：由单击盲切改为下拉菜单，一次列出「显式 / 当前 / 关系 1 跳 / 按需」及说明和 `aria-checked` 选中态；支持 Escape 与外部点击关闭。
+  - `#71` @ 提及去重：当前笔记已作为完整 active-note 附带时，在提及列表标记「已包含」，选择后不再生成重复 context chip；带选区场景仍允许显式挂载整篇笔记。
+  - `#72` 多标签页：空标签显示 `新会话 N` 可区分名称，长标题中间省略并保留完整 tooltip；非活动标签关闭按钮 hover/focus 显示并扩大热区；支持中键关闭与「全部标签」溢出下拉列表。
+  - `#73` Skills 弹层：卡片默认仅显示名称/用途/安装状态徽章，输入、依赖工具与输出收进可展开 `<details>`；安装区显示 `已安装 N/3 个 SKILL.md` 状态，安装后即时刷新为 3/3 与「重新安装」。
+  - `#74` 窄侧栏上下文密度：上下文头改为模式菜单 + 第二行元信息，非宽栏隐藏 token 估算，预算与工作区提示不再截断；工作区重叠提示缩为 `⚠ 与 Vault 重叠 · 权限：…` 并保留完整路径 tooltip；当前笔记只保留底部开关作为权威入口，上下文列表隐藏重复的 active-note 行。
+  - `#75` 用量弹层：空态区分「未开始会话 / Provider 未上报 / 连接模式不支持 / Provider 不支持额度」，提供「开始新对话」「打开设置」等下一步；无数据时隐藏无意义的 `—` 仪表并设置原因 tooltip。
+  - `#76` 运行权限弹层：顶部统一一条知识库锁定说明，移除每项重复的「知识库锁定」徽章，禁用项通过 `aria-describedby` 关联说明；新增「打开设置」直达插件设置页。
+  - `#77` T3 能力边界：工作区快照区增加搜索框，当前工作区置顶并显示「当前」徽章（尚无快照时显示说明），其他工作区收进默认折叠的 `<details>`；路径使用 `shortenWorkspacePath()` 缩写并保留完整 title，描述限制两行避免挤占。
+- **工程调整**：生产包体积门禁经 ADR-0009 从 256 KiB 调整为 288 KiB（当前 `main.js` 272,933 bytes，仍为硬失败门禁，无新增依赖）。
+- **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` 272,933 bytes < 294,912）。隔离 Obsidian 1.15.1 + agent-browser（1024×800，侧栏 300px）逐项验收：Skills/T3 能力边界/权限/用量弹层标题与关闭按钮在视口内、内部可滚动；模型选择器无内部 ID 泄漏且恢复动作可点击并打开设置；上下文模式菜单 4 项可切换；@ 提及显示「已包含」且选择后无重复 chip；3 个空标签可区分并有溢出菜单与中键关闭；Skills 详情可展开且安装后状态变为 3/3；上下文预算与工作区提示不被截断；权限弹层仅一条锁定说明且「打开设置」可见。
