@@ -1,11 +1,11 @@
 # STATE — 当前研发状态
 
-> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 4 完成）
+> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 5 完成）
 
 ## 概览
 
 - 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 1 / 100 天**
-- 阶段：**迭代 4 完成**；下一轮 = 迭代 5（从第 2 天起）
+- 阶段：**迭代 5 完成**；下一轮 = 迭代 6（从第 2 天起）
 - 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出，无 upstream 跟踪）
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连 Agent 后端；插件专注 T3 Code 到 Obsidian 的适配层**（详见 `docs/adr/0010`、`DECISIONS.md` D-006）
 - 提交（已推送至 **PR #82** https://github.com/sido-meet/T3-Codian/pull/82 ，`feat/autonomous-dev` → `main`，用户 2026-12-20 授权；未合并）：
@@ -14,7 +14,8 @@
   - `3c8d93a` `fix(vault): honor the high-risk toggle when the project path is empty`（迭代 2）
   - `0cb3f17` `docs(readme): correct vault guard, edit, and privacy claims`（迭代 2，BL-001）
   - `4d73a2c` `fix(vault): fail closed for new CLI-fallback threads on overlapping vaults`（迭代 3，BL-049）
-  - 迭代 2 的文档/ADR/研究记录提交 `b5df62f`；迭代 3 文档/记录提交见 `git log -1`
+  - `06d017b` `feat(remote): add experimental remote T3 Code pairing and RPC connection`（迭代 5，BL-052 phase 1）
+  - 迭代 2 的文档/ADR/研究记录提交 `b5df62f`；迭代 3 文档提交 `9e4a979`；迭代 4 文档提交 `ca20fc3`；迭代 5 文档提交见 `git log -1`
 - 远程/PR：已创建 [PR #82](https://github.com/sido-meet/T3-Codian/pull/82)（2026-12-20，用户授权推送与建 PR；未合并）；`01c8e80` 时 CI 双平台（ubuntu-latest / windows-latest）已通过；后续文档提交会再次触发 CI
 
 ## Checkpoint（均已验证）
@@ -39,7 +40,13 @@
 - [x] README/zh、CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 增加预算档位表（保守 $1.5/$4、标准 $4/$10、积极 $8/$20）
 - [x] 本地 commit（`4d73a2c` + 文档提交）；用户已授权推送与创建 PR
 
-### 迭代 4（已完成）
+### 迭代 5（已完成）
+- [x] **BL-052 phase 1 远程连接 MVP**（`06d017b`）：`src/t3/remote.ts`（回环或显式 https origin 校验、`isLoopbackOrigin`/`isRemoteServerUrl`、配对 URL/t3code 链接/12 位码解析、远程错误分类）；discovery 远端 descriptor（5s 超时、无本机 runtime 文件）；auth 远端禁本机 CLI 签发/续期、配对码 4xx 可诊断文案；backend-manager 远端 RPC 失败/重连耗尽不降级 CLI、CLI-only 拒绝远端、远端 workspaceRoot 不入本机路径逻辑、配对 URL origin 覆盖流；rpc-backend 跳过本机 CLI 上下文/撤销、provider refresh 不带 cwd、要求显式 projectId；settings UI https 地址与配对 URL/码入口、配对后刷新表单；view 远程配对状态重置与严格成功判定；README/zh 远程（实验性）章节与隐私披露、CHANGELOG `[Unreleased]`
+- [x] 独立复核：QA **pass-with-gaps**（低项：畸形 `%` 解码已修；补远程 401 续期单测；远程文案本地→远程；真实 HTTPS/WSS/Obsidian 未实测）；Reviewer 首轮 **approve-with-fixes**（F1–F8：瞬时断线保留内存会话、设置页陈旧回写、隐私披露矛盾、远程错误分类、远端 workspaceRoot 隔离、回环覆盖流、配对状态重置、解析/边界）→ 全部修复，复审进行中/见 journal
+- [x] 最终门禁（PowerShell，2026-12-20）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **37 文件 / 316 用例全过**，**87.39% Stmts / 80.50% Branch / 90.07% Funcs / 87.39% Lines**；build 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B，4.1%）；version 0.3.2
+- [x] 本地 commit（`06d017b` + 文档提交）；待推送 PR #82
+
+## 迭代 4（已完成）
 - [x] **BL-050 双机远程连接 spike**（`research/2026-12-20/22-t3-remote-spike.md`）：`t3 pair --tailscale --tailscale-serve-port 10000 --ttl 5m --scope orchestration:read --scope orchestration:operate` 起临时 Tailscale Serve；从 Ubuntu 第二机实测 descriptor（协议 2）→ `/oauth/token`（200，Bearer，scope 收窄为 `orchestration:read orchestration:operate`，expires_in≈30 天）→ `/api/auth/session`（authenticated/scopes 一致）→ `websocket-ticket/rpc` → `wss /ws` 101（TLSv1.3）
 - [x] 关键发现：两台机器分属不同 tailnet（MagicDNS 不可解析、tailnet 双向不可达），真实 tailnet 直连未验证；改用 SSH 反向隧道 + 正确 SNI/Host 完成跨机 TLS/协议验证；同 tailnet/双向共享 + MagicDNS 是 BL-052 前置条件
 - [x] 清理完成：`tailscale serve --https=10000 off` 后 status JSON 与操作前逐字节一致；`t3 auth session revoke` 撤销 `T3-Codian-spike` 会话并复查；删除含配对码/token 的临时文件；未改源码/测试
@@ -48,16 +55,15 @@
 ## 下一步操作（供下一会话直接执行）
 
 1. `git fetch origin`，确认 PR #82 最新提交的 CI 状态（`pull_request_read` include checks / `gh pr checks 82`）；`node scripts/autonomous-dev/runner.mjs status`；检查 `origin/main` 是否有新提交。
-2. **迭代 5 首选：BL-052 远程连接 MVP（方案 A）**（spike 已验证协议链路；实现前先写小计划，按模块分步、TDD）：
-   - `origin` 校验：允许回环，或显式 `https://` 远端；拒绝明文 `http://` 非回环、URL 内嵌凭据、重定向；固定 `environmentId` 防切换；
-   - 设置/配对入口：粘贴 `t3 pair` 配对 URL / `t3code://pair?pairingUrl=...` / 12 位码；`/oauth/token` 仅请求 `orchestration:read orchestration:operate`；
-   - 远程模式：只走配对码兑换 + wsTicket + wss；不调用本机 `t3` CLI 会话签发、不启用 CLI 降级；显式 `projectId`；不向远端发送本机绝对路径/`cwd`；不做本机 Vault 重叠假设；
-   - 错误分类（DNS/TLS/401/403/404/协议不匹配/配对码过期或已用/环境变化）与跨机文件系统边界提示；
-   - 单测覆盖上述路径；Obsidian 隔离 Vault 实测 HTTPS/WSS（如可）；Bump README/CHANGELOG/ADR-0010 记录。
-   - 可拆分：先做“origin 校验 + 配对 URL/码解析 + 远程鉴权/WS 连接”纯逻辑层与单测，再做设置 UI 与错误 UX。
-3. 备选：**BL-051**（只读服务状态检测与引导，10.80）、**BL-002**（deploy 脚本默认拒绝真实 Vault，33.33）、**BL-003**（上手文档 30.00）、**BL-004/005**（25.33）。
-4. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整波次）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送到 `feat/autonomous-dev`（PR #82）。
-5. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。
+2. **迭代 6 候选**：
+   - **BL-002（33.33）**：`deploy-obsidian.ps1` 默认拒绝真实 Vault，要求显式 `-AllowRealVault`（或强制 `-VaultPath`）。
+   - **BL-003（30.00）**：上手文档补全（T3 Code 获取/Agent 登录/协议 v2 版本要求/自检清单/issue 模板版本 `0.6.2`）。
+   - **BL-051（10.80）**：只读服务状态检测与引导（`t3 status --json`、`server-runtime.json` 的 `serviceManaged`/`connectTunnel`），只给可复制命令、不代管安装/启动。
+   - **BL-004/BL-005（各 25.33）**：配置错误横幅“打开设置”；贡献表面修复（英文 CONTRIBUTING、去 `file:///`、SECURITY.md、PR 模板补 `lint:obsidian`）。
+   - **BL-055（10.80）**：远程模式实机验证与偏好收尾（同 tailnet/双向共享 + 隔离 Obsidian 验证 https/wss；依赖用户调整 Tailscale 共享）。
+   - 之后：BL-006 Plan 模式入口、BL-012 标题祖先链、BL-022 只读检索契约、BL-049 已修等。
+3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整波次）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送到 `feat/autonomous-dev`（PR #82）。
+4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。
 
 ## 阻塞事项
 
@@ -84,6 +90,15 @@
 - 报告归档：`docs/autonomous-dev/research/2026-12-20/`（01–21）。
 - 调度器：`scripts/autonomous-dev/`；操作手册与风险说明：`docs/autonomous-dev/SCHEDULER.md`。
 - 运行时状态：`.autonomous-dev/`（gitignored）；基线日志已移至 `.autonomous-dev/baseline/`。
+
+## 迭代 5 遗留观察（非阻塞）
+
+- **远程模式验证缺口**：单元测试/mock 覆盖了 origin 校验、配对 URL 解析、远程禁本机 CLI/降级、显式 projectId、错误分类；真实同 tailnet HTTPS/WSS 与 Obsidian Electron 渲染层的 CORS/证书/混合内容行为尚未实测（BL-055）。真实 tailnet 直连仍需用户把两台设备放入同一 tailnet 或双向共享并启用 MagicDNS。
+- **包体余量**：`main.js` 282,801 B，余量 12,111 B（4.1%）；后续功能需继续控制体积（ADR-0009 门禁 288 KiB）。
+- Branch 覆盖率 80.50%（已达标）；BL-008（统一覆盖率门禁 + 基准输出 p95）仍待做。
+- 调度预算三档仍待用户确认并启用计划任务（计划任务未注册）。
+- PR #82 未合并；合并前建议完整分支 QA 与用户审阅。
+- 远端 Bearer 会话约 30 天且仅内存；重载 Obsidian 需重新配对；401/续期失败会要求重新配对（不回落本机 CLI）。
 
 ## 迭代 4 遗留观察（非阻塞）
 

@@ -506,3 +506,14 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **关键发现**：两台机器分属不同 tailnet（MagicDNS 无法解析、tailnet 双向不可达），真实 tailnet 直连未能验证；本次通过 SSH 反向隧道 + 正确 SNI/Host 完成跨机 TLS/协议验证。真实直连需用户把设备放入同一 tailnet 或双向共享并启用 MagicDNS；BL-052 需加入 DNS/TLS/连通错误分类与跨机文件系统边界提示。
 - **清理**：`tailscale serve --https=10000 off` 后 Serve 配置与操作前逐字节一致；`t3 auth session revoke` 撤销 `T3-Codian-spike` 会话；配对列表为空；删除含配对码/token 的临时文件；真实 Vault 未读写；计划任务仍未启用。
 - **下一步**：迭代 5 首选 BL-052 远程连接 MVP（先 origin 校验/配对 URL 解析/远程鉴权与 wsTicket 纯逻辑 + TDD），备选 BL-051/BL-002/BL-003；调度预算三档仍待用户确认启用。
+
+---
+
+## 2026-12-20 — 迭代 5：远程 T3 Code 连接第一阶段（BL-052，提交 `06d017b`，PR #82）
+
+- **状态**：代码与测试已本地提交 `06d017b`（+ 文档/记录提交），待推送 PR #82 触发 CI；计划任务仍未启用；真实 Vault 未读写。
+- **新增能力（实验性远程模式，阶段 1）**：显式 `https://` T3 服务地址或粘贴 `t3 pair` 配对 URL / `t3code://pair?pairingUrl=…` / 12 位配对码即可配对并建立 RPC；`/oauth/token` 只请求 `orchestration:read orchestration:operate`，Bearer 仅存内存；远程模式只走 RPC（不调用本机 `t3` CLI 签发/续期/降级）、必须填写 T3 项目 ID、不向远端发送本机 `cwd`、远程 workspaceRoot 不进入本机重叠/Skills 路径逻辑；明文 `http://` 远端与非回环 pairing URL 被拒绝；错误按超时/TLS 证书/DNS/MagicDNS/网络分类；瞬时断线/重连耗尽保留内存配对令牌（401 或重载后重新配对）。
+- **设置与文档**：设置页更新服务地址/项目 ID/配对说明，支持配对 URL/码并在成功后刷新表单；README 英中新增“远程 T3 Code（实验性）”章节，隐私声明同步（网络访问、远程 Bearer ~30 天仅内存、库外文件本机/远程差异、无遥测范围）；CHANGELOG `[Unreleased]` 增补。
+- **独立复核**：QA pass-with-gaps（低项已修：畸形 `%` 解码、401 续期测试、远程文案）；Reviewer approve-with-fixes（F1–F8 全部修复：内存会话保留、表单陈旧回写、隐私披露、远程错误分类、远端路径隔离、回环覆盖流、配对状态重置、边界解析）。
+- **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **37 文件 / 316 用例全过**，**87.39% Stmts / 80.50% Branch / 90.07% Funcs / 87.39% Lines**；build 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B，4.1%），version 0.3.2。
+- **验证缺口与待办**：真实同 tailnet/双向共享 + 隔离 Obsidian 下 HTTPS/WSS 与 CORS/证书行为未实测（BL-055）；调度预算三档仍待用户确认并启用；PR #82 合并权归用户。

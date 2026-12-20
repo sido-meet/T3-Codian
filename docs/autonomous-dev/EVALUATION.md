@@ -107,3 +107,18 @@
 | 运行时依赖 | 0 | 0 | 持平 |
 
 验证缺口：仍无隔离 Obsidian 桌面实机与真实 T3 Server 连接；远程连接能力仅完成调研与 ADR，未实机验证（BL-050 待做）。
+
+## 第 5 轮变更后快照（2026-12-20，迭代 5，BL-052 phase 1，提交 `06d017b`）
+
+变更范围：远程 T3 Code 连接第一阶段（方案 A）——`src/t3/remote.ts`（origin 校验、配对输入解析、远程错误分类）、discovery/auth/backend-manager/rpc-backend 远程分支、settings UI 配对 URL/HTTPS 地址支持与表单刷新、`main.ts` 配对输入解析与 `adoptPairedServer`、view 远程配对流程；README/zh（远程（实验性）章节与隐私披露）、CHANGELOG `[Unreleased]`。
+
+| 指标 | 第 4 轮后（无代码变更，沿用第 3 轮） | 第 5 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint / lint:obsidian | 0 / 0 / 0 errors·1 warning | 0 / 0 / 0 errors·1 warning | 持平 |
+| 测试文件 / 用例 | 36 / 300 | **37 / 316** | +1 文件 / +16 用例 |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.40 / 80.15 / 89.89 / 87.40 | **87.39 / 80.50 / 90.07 / 87.39** | Branch +0.35、Funcs +0.18 |
+| `main.js` 字节 | 276,413 | **282,801** | +6,388 B；余量 12,111 B（4.1%），低于 294,912 B 门禁 |
+| 运行时依赖 | 0 | 0 | 持平 |
+| 远程连接 | 未实现（仅调研+spike） | 显式 https origin / 配对 URL / t3code 链接 / 12 位码；远程只走 RPC、禁本机 CLI/降级、显式 projectId、禁发本机 cwd；错误分类 | 阶段 1 完成 |
+
+验证缺口：Obsidian Electron 渲染层对远程 HTTPS/WSS 的 CORS/证书行为未实测（需隔离 Vault + 真实同 tailnet 环境）；真实同 tailnet 直连未验证（BL-050 仅经 SSH 隧道完成协议级验证）。
