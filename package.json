@@ -1,6 +1,6 @@
 {
   "name": "t-three-codian",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Obsidian plugin that runs local T3 Code coding agents in a sidebar with note context.",
   "main": "main.js",
   "private": true,

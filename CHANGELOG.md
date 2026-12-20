@@ -2,6 +2,25 @@
 
 All notable changes to **T3-Codian** (`t-three-codian`) are documented in this file.
 
+## [0.3.1] - 2026-12-20
+
+### UI polish (issues #68–#77)
+- **#68** Popovers fit the visible plugin viewport and scroll internally; Skills and capabilities popovers gain close buttons and sticky headers.
+- **#69** Friendly agent display names, a missing-model recovery card with recommended-model and settings actions, and keyboard navigation in the model filter.
+- **#70** Context mode selection is now an accessible dropdown listing all four modes with descriptions.
+- **#71** The `@` mention list marks the active note as already included and avoids duplicate context chips.
+- **#72** Empty tabs show distinguishable names, long titles truncate in the middle, close controls appear on hover/focus, middle-click closes tabs, and an overflow list exposes all tabs.
+- **#73** Compact skill cards with collapsible input/dependency/output details, install status, and post-install state.
+- **#74** Compact context inspector header, hidden token estimates on narrow widths, shortened workspace paths with full tooltips, and removal of the duplicate active-note row.
+- **#75** Usage empty states explain the reason and offer new-chat/settings actions; the placeholder gauge is hidden when no data exists.
+- **#76** One knowledge-base lock banner in the permission popover, no per-row duplicate badges, and a visible settings button.
+- **#77** Capabilities workspace snapshot search, current-workspace pinning with badge, collapsed other workspaces, shortened paths, and clamped descriptions.
+- Added ADR-0009 raising the bundle hard gate from 256 KiB to 288 KiB; production `main.js` remains below the gate with no new dependencies.
+
+### Community plugin review fixes
+- Replaced the composer's inline `height` / `overflow-y` writes with a CSS custom property and `.is-scrolling` class, clearing the Obsidian directory review's `no-static-styles-assignment` error.
+- Pointed `manifest.json` `authorUrl` at the maintainer profile (`https://github.com/sido-meet`) instead of the plugin repository.
+
 ## [0.3.0] - 2026-12-19
 
 ### Knowledge workspace foundation (issues #50–#63)

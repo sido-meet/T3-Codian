@@ -468,6 +468,7 @@
   width: 100%;
   min-height: 44px;
   max-height: 180px;
+  height: var(--t3c-textarea-height, auto);
   padding: 0;
   resize: none;
   overflow-y: hidden;
@@ -476,6 +477,9 @@
   box-shadow: none;
   color: var(--text-normal);
   font-size: var(--font-ui-small);
+}
+.obsidian-t3-code .t3c-textarea.is-scrolling {
+  overflow-y: auto;
 }
 .obsidian-t3-code .t3c-textarea.is-measuring {
   height: 0 !important;
