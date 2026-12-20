@@ -115,7 +115,7 @@
 
 - **真实评测结果（minimax-m3.1-flash，`codex` provider）**：三次运行均 `ok=true` 且清理 5/5；同日 KV 缓存场景 Turn 1 低命中（run-1 1.25% / QA 0.85% / run-2 0.85%）→ Turn 2 高提示缓存复用（99.89% / 99.89% / 81.98%）；工具调用轮 `providerTurn` 缓存命中 98.64% / 99.43% / 99.43%，聚合 `turnTokenUsage` 62.39% / 50.24% / 50.42%；审批 `accept` 往返 19 / 23 / 18 ms；命令 `pwsh -Command 'echo T3-CODIAN-TOOL-OK'` 完成、最终回复 `T3-CODIAN-TOOL-OK`；三次均 `streamed=false`，`ttftMs`（6111→2302ms 等）为首个非空 `assistant_message` 事件到达时间（≈响应到达延迟，非 token 级 TTFT）。
 - **口径**：`cachedInputTokens` 是 Codex/Responses 报告的提示缓存命中 token（计入 `inputTokens`），非模型内部 KV cache 块/TTL 的直接测量；`providerTurn.tokenUsage` 为最后响应快照，`turnTokenUsage` 为整轮 main-agent 累计；`maxTokens=950000` 是 Codex 可用上下文窗口（1M×95%）。
-- **T3-Codian 现状**：已解析 `tokenUsage`（按 `updatedAt` 取最新）但 `src/` 零引用 `turnTokenUsage`；UI 仅显示百分比+弧线及绝对值，无缓存命中率/整轮累计；上游上下文用量口径有 3 处偏差（BL-067）。
+- **T3-Codian 现状（第 7 轮时点）**：已解析 `tokenUsage`（按 `updatedAt` 取最新）但当时 `src/` 零引用 `turnTokenUsage`；UI 仅显示百分比+弧线及绝对值，无缓存命中率/整轮累计；上游上下文用量口径有 3 处偏差（BL-067）。*迭代 9 已解析 `turnTokenUsage` 并在用量弹层显示提示缓存命中率、本轮累计与会话累计（见第 9 轮）。*
 - **MiniMax 公开资料**：M3.1-Flash 1M 上下文、默认/max 输出 128K/512K、thinking 默认开、全协议工具调用、自动前缀提示缓存（cache read≈10% 输入价）；本机经 magpie 网关路由，实际计费/effort 透传未验证。
 - **协议/安全**：审批命令须 `approval_request.nativeItemRef` 唯一关联 `command_execution.input`（真实 run-2 已走通该路径）；禁止在校验前剥离原始命令（尾随 `\ncwd` 行可藏负载）；白名单必须 allowlist-first；`t3 project add/remove` 前须做 live 预检避免 CLI 离线分支；`/api/projects` 核验须在 revoke 前。
 - **隔离 Obsidian 就绪**：9239 空闲、Obsidian 1.15.1 可用、agent-browser 0.45.0；真实实例持有每用户管道（禁用 obsidian CLI/按进程名杀进程）；应用内 Browse→Install 尚未实测。
@@ -146,3 +146,32 @@
 - **保存即重连**：修改 `cliPath/projectPath/projectId/serverUrl/backendPreference` 保存后 `main.ts` `backendChanged()` → `resetForBackend()` → `check()` 自动重连并刷新横幅；`allowVaultNonApproval`/模型字段保存不重连，`actionError` 不被清除（BL-072）。
 - **可访问性**：横幅文字原用 `--text-error/--text-warning` 在默认浅色主题下对比度不足（约 3.89/2.73:1）；本轮改为 `--text-normal`、色调仅保留边框；`role="status"` 包裹按钮为既有问题（BL-070）；按钮加 `mod-cta` 主样式与 `aria-label`（label-in-name 保留可见文本前缀）。
 - **回归保护**：11 处既有视图测试以 `.t3c-banner-actions` 第一个按钮为「重试」，新按钮必须追加在重试之后；`StatusBanner.showSettings` 仅在 true 时输出以保留既有精确对象断言。
+
+## 第 9 轮研究索引（2026-12-20，迭代 9：BL-066 用量 UI 提示缓存命中率与整轮/会话累计）
+
+| # | 报告 | 负责人 | 主题 |
+| --- | --- | --- | --- |
+| 66 | [R9 协议用量审计](research/2026-12-20/66-r9-protocol-usage-audit.md) | r9-protocol-usage-auditor | `turnTokenUsage`/`tokenUsage` 字段、状态语义、线程过滤与 reducer 保留 |
+| 67 | [R9 用量 UI 审计](research/2026-12-20/67-r9-usage-ui-audit.md) | r9-usage-ui-auditor | 弹层行格式、范围词、非 complete 状态与中文化、竞品对照 |
+| 68 | [R9 评测数据交叉核对](research/2026-12-20/68-r9-eval-crosscheck.md) | r9-eval-crosscheck | 迭代 7 实跑 JSON 中 `tokenUsage`/`turnTokenUsage` 数值与作用域复核 |
+| 69 | [R9 夹具影响审计](research/2026-12-20/69-r9-fixture-impact-audit.md) | r9-fixture-impact-auditor | 既有测试夹具/精确断言受新字段影响面 |
+| 70 | [R9 文档措辞审计](research/2026-12-20/70-r9-docs-wording-audit.md) | r9-docs-wording-auditor | 措辞禁区（不称 KV cache、不宣称费用）、README/CHANGELOG 措辞 |
+| 71 | [R9 测试设计](research/2026-12-20/71-r9-test-design.md) | r9-test-designer | 协议/UI/边界用例矩阵与期望字符串 |
+| 72 | [R9 基线与包体](research/2026-12-20/72-r9-baseline-bundle.md) | r9-baseline-bundle | 迭代 8 后门禁基线（40/492、284,743 B）与体积预估 |
+| 73 | [R9 真实快照字段复核](research/2026-12-20/73-r9-real-snapshot-check.md) | r9-real-snapshot-checker | 上游 `turnTokenUsage` schema（partial/unavailable 可缺数值、`localCommand`、`usageScope`） |
+| 74 | [R9 QA 报告](research/2026-12-20/74-r9-qa.md) | r9-qa | 门禁、探针、缺陷 QA-1～QA-7 与 §10 复核（pass-with-gaps） |
+| 75 | [R9 格式/数值审计](research/2026-12-20/75-r9-format-audit.md) | r9-format-auditor | 舍入复算、格式化语义、F1–F7 发现 |
+| 76 | [R9 包体审计](research/2026-12-20/76-r9-bundle-audit.md) | r9-bundle-auditor | `main.js` 增量和余量归因 |
+| 77 | [R9 文档审计](research/2026-12-20/77-r9-docs-audit.md) | r9-docs-link-checker | README 对称/结构/声明核对 |
+| 78 | [R9 事实核查](research/2026-12-20/78-r9-fact-check.md) | r9-fact-checker | 协议/UI/文档声明逐条核对与复审（PASS） |
+| 79 | [R9 发布卫生检查](research/2026-12-20/79-r9-release-check.md) | r9-release-checker | 范围/密钥/依赖/忽略规则 |
+| 80 | [R9 回归面审计](research/2026-12-20/80-r9-regression-audit.md) | r9-regression-checker | 既有断言与选择顺序回归面 |
+
+### 第 9 轮关键发现
+
+- **用量双口径**：`providerTurns[].tokenUsage` 为最后响应快照（含 `cachedInputTokens`/`reasoningOutputTokens`，`cacheCreationTokens` 为 `null`），`providerTurns[].turnTokenUsage` 为该轮 main_agent 聚合（`inputTokens/cachedInputTokens/outputTokens/reasoningTokens/cacheCreationTokens/usageStatus/models`，可含 `usageScope`/`localCommand`）；二者不可相加或交叉相除（迭代 7 实跑：工具轮 98.64% vs 62.39%）。
+- **状态与缺失**：真实 schema 中 `partial`/`unavailable` 可缺数值甚至仅带 `usageStatus`；`usageStatus` 缺失（旧数据）按完成处理；仅状态 `unavailable` 应显示 `本轮累计：未上报`；`partial`/未知状态不显示命中率。
+- **会话累计边界**：按显示中的 provider thread 汇总（active 无对应 turn 时跟随回退选中的 turn 线程），先线程过滤再按非空 id 去重（后写覆盖），只计 `complete`/缺失状态且含数值的轮次；首轮会话行与最新轮相同则隐藏避免重复。
+- **UI 文案**：统一「提示缓存」；`提示缓存命中率 Z%（[最近一次响应 ]C / I 输入 tokens）` 的范围词仅 `source === 'providerTurn'`（`contextTransfer`/`providerThread` 回退不加）；reasoning 仅 >0 显示。
+- **包体**：`main.js` 284,743 → **288,117 B**（+3,374 B；余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B 未变；BL-013 软预警紧迫性上升。
+- **评审修订**：Reviewer 首轮 request-changes（High：状态仅无数字被丢弃/`unavailable` 自相矛盾；Medium：fallback 跨线程求和；Low：`hasSubagents` 死字段、transfer 范围词误标、原始状态资格）→ 全部修复并加固（线程过滤先于去重、`' complete '` trim、未知枚举中文化）→ 复核 **approve**；QA 复核 **pass-with-gaps**（无阻断，6 项变异均被捕获）；事实核查 **PASS**。

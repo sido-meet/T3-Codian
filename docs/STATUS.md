@@ -557,3 +557,17 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立复核**：20 子 Agent（8 审计 51–58 → 3 实现/文档 → 9 复核 60–65 及 Reviewer/UX/无障碍）。Reviewer 首轮 approve-with-fixes（分类器测试缺分支/负例/拼接、README 措辞过宽、组合错误负向优先）→ 全部修复 → 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，214/214 探针）；UX must-fix（主按钮突出、文档收紧、对比度）已处理；无障碍/包体/文档/事实/发布/回归均通过或仅低风险备注。
 - **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 492 用例全过**，**87.51% Stmts / 80.60% Branch / 90.24% Funcs / 87.51% Lines**；build + verify-bundle `main.js` **284,743 B** < 294,912 B（余量 10,169 B / 3.45%）；`styles.css` 54,329 B；version 0.3.2；0 运行时依赖。
 - **下一步**：BL-066 用量 UI（提示缓存命中率 + 整轮聚合）/ BL-006 Plan 入口 / BL-012 标题祖先链 / BL-014 错误分类 / BL-072 保存后清理与重检 / BL-070 横幅 live region 无障碍 / BL-071 字段深链；隔离 Obsidian 桌面验证（240px 换行、主题对比度、`openTabById` 聚焦、读屏）为验证缺口；PR #82 合并权归用户。
+
+---
+
+## 2026-12-20 — 迭代 9：用量弹层提示缓存命中率、本轮累计与会话累计（BL-066，提交 `7513101`，PR #82）
+
+- **状态**：已完成并本地提交 `7513101`（+ 记录提交），推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；未启用后台调度；真实 Vault 未读写；版本仍 0.3.2。
+- **实现**：
+  - `src/t3/backend.ts`：新增 `TokenUsageTotals`、`TokenUsageBreakdown`（`latestTurn` 含 `usageStatus?`/`models?`；`session` 含 `turns?`；不解析 `hasSubagents`）；`ContextUsageSnapshot` 增 `usageBreakdown?`，`source` 增 `'contextTransfer'`。
+  - `src/t3/protocol-v2.ts`：解析 `providerTurns[].turnTokenUsage`（有限非负数；`usageStatus` 缺失省略、非空串 trim、`''`/非字符串→`'unknown'`；仅状态 `unavailable`/`partial`/未知保留为无数值 `latestTurn`，仅状态 `complete`/缺失/`unknown` 丢弃）；`session` 仅纳入原始状态缺失或 trim `'complete'` 且有数值的轮次，按显示中的 provider thread 过滤（active 有对应 turn 用 active，否则用回退选中 turn 的 `providerThreadId`），之后按非空 id 去重（后写覆盖）；仅 `providerTurn` 分支附加 `usageBreakdown`；`contextTransfers` 回退标 `'contextTransfer'`；`provider-turn.updated` 缺省 payload 保留既有 `tokenUsage`/`turnTokenUsage`；`updatedAt` 并列时数组后者胜。
+  - `src/ui/sidebar-model.ts`：`formatContextUsage` 顶层 `输入 X（提示缓存 Y）`、`输出 O（思考 R）`；新增 `提示缓存命中率 Z%（[最近一次响应 ]C / I 输入 tokens）`（范围词仅 `source === 'providerTurn'`，`input>0` 且 `0≤cached≤input`）；`本轮累计：输入 X（提示缓存 Y[，命中率 Z%]） · 输出 O（思考 R）`（`complete`/缺失；reasoning 仅 >0）、`本轮累计（部分上报）：…` / `本轮累计（未知状态）：…`（无内联命中率，无可显示数值则省略行）、`本轮累计：未上报`（`unavailable` 恒显示）；`会话累计 N 轮：…`（1 轮且最新轮为 `complete`/缺失且数值相同则隐藏）；仪表 `shortLabel`/`percent` 不变。README 英中 L184 与 CHANGELOG `[Unreleased]` 同步。
+- **测试**：`tests/protocol-v2.test.ts` 15→29（时间戳并列、active 线程切换、仅 session、仅状态 `unavailable`/`partial`、原始状态资格、`' complete '`、跨线程重复 id、reducer 保留）；`tests/sidebar-model.test.ts` 22→27（命中率/范围词、本轮四态、会话行/首轮去重、无数值省略、`usageStatus: ''`）；全套 40 文件 / 511 用例。
+- **独立复核**：20 子 Agent（8 审计 66–73 → 3 实现/文档 → 9 复核 74–80 及 Reviewer/UX/无障碍）。Reviewer 首轮 **request-changes**（High：仅状态非 complete 轮被丢弃、`unavailable` 与数字同行矛盾；Medium：fallback session 跨 provider thread；Low：`hasSubagents` 死字段、transfer 误标范围词、原始状态资格/文案）→ 两轮修复 → 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，6 项变异检查均被捕获）；事实核查终稿 **PASS**；格式/包体/文档/发布/回归复核完成。
+- **门禁（PowerShell 7.6.11 实跑，串行）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 511 用例全过**，**87.71% Stmts / 81.12% Branch / 90.45% Funcs / 87.71% Lines**；build + verify-bundle `main.js` **288,117 B** < 294,912 B（余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
+- **下一步**：BL-013 包体软预警/esbuild metafile（15.20，紧迫）/ BL-012 标题祖先链（19.00）/ BL-014 错误分类（18.00）/ BL-007 净化边界（18.00）/ BL-056 稳定版协议实测（14.40）/ BL-070 横幅 live region / BL-072 保存后清理与重检 / BL-073 用量口径收尾；隔离 Obsidian 桌面实测（用量弹层窄栏换行、主题、读屏）为验证缺口；PR #82 合并权归用户。

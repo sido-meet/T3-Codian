@@ -1,11 +1,11 @@
 # STATE — 当前研发状态
 
-> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 8 完成）
+> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 9 完成）
 
 ## 概览
 
 - 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 1 / 100 天**
-- 阶段：**迭代 8 完成**；下一轮 = 迭代 9（候选：BL-066 用量 UI 提示缓存命中率/整轮聚合 14.40、BL-006 Plan 模式入口 20.00、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-007 净化边界 18.00、BL-072 保存后清理与重检 10.80）
+- 阶段：**迭代 9 完成**；下一轮 = 迭代 10（候选：BL-013 包体预警/esbuild metafile 15.20（余量 6,795 B / 2.30%，紧迫）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-007 净化边界 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-006 Plan 模式（上游含计划卡协议，需拆分））
 - 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出）
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连后端；插件专注 T3 Code 到 Obsidian 的适配层**（`docs/adr/0010`、D-006）
 - 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）
@@ -18,8 +18,9 @@
   - `9b85c9e` fix(scripts): require explicit vault path and refresh onboarding docs（迭代 6，BL-002/003/005）
   - `d8e0826` feat(eval): add minimax real-machine evaluation harness（迭代 7，BL-061）
   - `06c24ab` feat(ui): add settings shortcut to configuration error banners（迭代 8，BL-004）
-  - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `git log -1`
-- 远程/PR：PR #82 在 `6212f80` 时 CI 双平台通过；迭代 8 提交（`06c24ab` + 记录提交）触发新 CI，下一轮开头核查。
+  - `7513101` feat(usage): show prompt-cache hit rate and turn/session totals in usage popover（迭代 9，BL-066）
+  - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `git log -1`
+- 远程/PR：PR #82 在 `acff248` 时 CI 双平台通过（迭代 9 开头核查）；迭代 9 提交（`7513101` + 记录提交）推送后触发新 CI，下一轮开头核查。
 
 ## Checkpoint（均已验证）
 
@@ -53,15 +54,25 @@
 - [x] 20 子 Agent（Wave A 8 审计 51–58 → Wave B 3 实现/文档 → Wave C 9 复核 60–65 + Reviewer/UX/无障碍）。Reviewer 首轮 approve-with-fixes（3 低项）→ 修复后 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，214/214 探针）；UX must-fix（主按钮/文档/对比度）已处理；无障碍/包体/文档/事实/发布/回归通过或仅低风险备注。
 - [x] 最终门禁（PowerShell 7.6.11）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 492 用例全过**，**87.51% Stmts / 80.60% Branch / 90.24% Funcs / 87.51% Lines**（`sidebar-model.ts` 100/97.64/100/100）；build + verify-bundle `main.js` **284,743 B**（+1,942 B；余量 10,169 B / 3.45%）；`styles.css` 54,329 B（+31 B）；version 0.3.2；0 依赖
 
+### 迭代 9（已完成，`7513101` + 记录提交）
+- [x] **BL-066 用量 UI：提示缓存命中率 + 本轮累计 + 会话累计**：
+  - `src/t3/backend.ts`：新增 `TokenUsageTotals`、`TokenUsageBreakdown`（`latestTurn` 含 `usageStatus?`/`models?`；`session` 含 `turns?`；不解析 `hasSubagents`）；`ContextUsageSnapshot` 增 `usageBreakdown?`，`source` 增 `'contextTransfer'`。
+  - `src/t3/protocol-v2.ts`：`nonNegNum`/`parseUsageStatus`（`null/undefined` 省略；非空串 trim；`''`/数字→`'unknown'`）/`parseTurnTokenUsage`（有限非负数值；仅状态 `unavailable`/`partial`/未知保留为无数值 `latestTurn`；仅状态 `complete`/缺失/`unknown` 丢弃；`models` 非空字符串）/`sumSessionTurnUsage`（原始状态缺失或 trim `'complete'` 且有数值；先按显示线程过滤再按非空 id 去重，后写覆盖）/`buildUsageBreakdown`；`extractContextUsage` 仅 `providerTurn` 分支附加 breakdown，`filterPtId = activeEntry ? activePtId : (选中 turn.providerThreadId || activePtId)`；`contextTransfers` 分支 `source:'contextTransfer'`；`findLatestTurnEntry` 保持 `updatedAt` 最大、并列后者胜、缺失按 0；`reduceThreadStreamItem` `provider-turn.updated` 缺省 payload 保留既有 `tokenUsage` 与 `turnTokenUsage`。
+  - `src/ui/sidebar-model.ts`：`formatContextUsage` 顶层 `输入 X（提示缓存 Y）`、`输出 O（思考 R）`；新增独立行 `提示缓存命中率 Z%（[最近一次响应 ]C / I 输入 tokens）`（范围词仅 `providerTurn`；`input>0` 且 `0≤cached≤input`）；`本轮累计：输入 X（提示缓存 Y[，命中率 Z%]） · 输出 O（思考 R）`（`complete`/缺失；reasoning >0 才显示）、`本轮累计（部分上报）：…`（无内联命中率，无可显示数值则省略行）、`本轮累计（未知状态）：…`（同上，原始枚举不外泄）、`本轮累计：未上报`（`unavailable` 恒显示）；`会话累计 N 轮：…`（`turns>0` 且非「1 轮且最新轮 `complete`/缺失且数值相同」时显示）；`isDuplicateFirstTurnSession` 用 `usageStatus !== undefined && !== 'complete'`。
+  - 文档：README 英中 L184（补充缺失状态按完成处理、会话行作用域/首轮去重、`partial`/未知无数值不显示行、仪表描述当前上下文窗口快照、范围词）与 CHANGELOG `[Unreleased]` Added；计划 `2026-12-20-r9-usage-cache-ui.md` 含「最终实现契约」。
+  - 测试：`tests/protocol-v2.test.ts` 15→29（时间戳并列、active 线程切换、仅 session、仅状态 `unavailable`/`partial`、原始状态资格、`' complete '`、跨线程重复 id、reducer 保留）；`tests/sidebar-model.test.ts` 22→27（命中率/范围词、本轮变体、会话行/首轮去重、无数值省略、`usageStatus: ''`）。
+- [x] 20 子 Agent（Wave A 8 审计 66–73 → Wave B 3 实现/文档 → Wave C 9 复核 74–80 及 Reviewer/UX/无障碍）。Reviewer 首轮 **request-changes**（High：仅状态 `unavailable`/`partial` 被丢弃且 `unavailable` 同行数字矛盾；Medium：fallback session 跨 provider thread；Low：`hasSubagents` 死字段、transfer 误标「最近一次响应」、原始状态资格/空白状态、文案）→ 两轮修复（含线程过滤先于去重、`' complete '` trim）→ 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，6 项变异检查均被测试捕获）；事实核查 **PASS**（含最终文案微调复核）；格式/包体/文档/发布/回归复核完成。
+- [x] 最终门禁（PowerShell 7.6.11，串行）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 511 用例全过**，**87.71% Stmts / 81.12% Branch / 90.45% Funcs / 87.71% Lines**（`protocol-v2.ts` 95.56/79.93/95.12/95.56、`sidebar-model.ts` 100/97.25/100/100、`backend.ts` 100）；build + verify-bundle `main.js` **288,117 B**（+3,374 B；< 294,912 B，余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B（未变）；version 0.3.2；0 依赖。
+
 ## 下一步操作（供下一会话直接执行）
 
 1. `git fetch origin`；核查 PR #82 最新提交 CI（`pull_request_read` include checks）；`node scripts/autonomous-dev/runner.mjs status`；检查 `origin/main` 新提交。
-2. **迭代 9 候选**：
-   - **BL-066（14.40）用量 UI**：解析 `turnTokenUsage`（整轮累计）与 `providerTurn.tokenUsage`（最后响应）分开展示，增加提示缓存命中率 `cachedInputTokens/inputTokens` 与会话累计；措辞用「提示缓存命中（prompt cache）」；改 `src/t3/protocol-v2.ts` + store/UI；注意包体余量 10,169 B（3.45%）与覆盖率阈值；可顺带做 BL-067 上游 contextUsage 口径对齐（7.65）。
-   - **BL-006（20.00）Plan 模式入口**：暴露 `setInteractionMode('plan')`；显示当前模式、失败不假成功、可键盘操作；先实测本机 T3 是否接受。
+2. **迭代 10 候选**：
+   - **BL-013（15.20，紧迫）包体预警与 esbuild metafile**：`main.js` 余量仅 6,795 B（2.30%）；在 `esbuild.config.mjs`/build 脚本加软阈值告警与 metafile 报告（不进包/不入库，检查 `.gitignore`），避免下一功能撞 288 KiB 门禁。
    - **BL-012（19.00）Context Pack 标题祖先链/路径/行号**；**BL-014（18.00）结构化错误分类/诊断**（可吸收 BL-071 字段深链/类型化 ConfigError）；**BL-007（18.00）插入回复 Markdown 净化边界**。
-   - **BL-072（10.80）** 保存设置后清 `actionError`/无变更重检；**BL-070（12.80）** 横幅 live region 无障碍；**BL-071（7.20）** 设置字段深链/字段级提示；**BL-068（8.44）** 审批等待/工具耗时显示。
-   - **BL-015/BL-035/BL-056**：隔离 Obsidian 脚手架（39 报告 READY-WITH-SPIKE-CAVEAT，9239 空闲）、真实截图、稳定版协议实测。
+   - **BL-056（14.40）稳定版协议实测**；**BL-070（12.80）横幅 live region 无障碍**；**BL-060（12.00）`.github/ISSUE_TEMPLATE/config.yml`**；**BL-072（10.80）** 保存设置后清 `actionError`/无变更重检；**BL-051（10.80）** 服务状态只读引导；**BL-059（9.60）** 默认模型/Agent 预检；**BL-058（9.12）** 设置页配对不依赖侧栏；**BL-068（8.44）** 审批/工具耗时；**BL-073（6.80）** 用量口径收尾（`usageScope`/`localCommand`/models 去空白/舍入）。
+   - **BL-006 Plan 模式**：本机只读探针确认 T3 `0.1.18-nightly.20261219.6491` 接受 `thread.create interactionMode:'plan'` 与 `thread.interaction-mode.set`（序列 371623–371625），但上游含 `proposed_plan`/`plan.updated`/`hasActionableProposedPlan` 计划卡协议，需拆分为可独立交付的子任务再排期。
+   - **BL-015/BL-035**：隔离 Obsidian 桌面实测（用量弹层窄栏换行/主题/读屏、横幅 240/300px、Browse→Install）；真实截图。
 3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送 `feat/autonomous-dev`（PR #82）。
 4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。
 
@@ -76,7 +87,7 @@
 
 | 事项 | 需要的授权 | 状态 |
 | --- | --- | --- |
-| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–8 提交（未合并） |
+| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–9 提交（未合并） |
 | 合并 PR #82 到 `main` | 用户独占的 PR 合并权 | 等待用户审阅合并；合并后复查目录页 README 与 SECURITY 链接 |
 | 合并开放 PR #67 | 用户独占的 PR 合并权 | 待用户处理；与 main 有冲突 |
 | 启用计划任务 `T3-Codian-AutonomousDev` + 预算 | 安装并启用长期后台调度 + 预算确认 | **用户 2026-12-20 决定：不启用、不设预算**；继续 `/loop` |
@@ -88,10 +99,20 @@
 
 ## 团队与工具
 
-- 迭代 6/7/8：每轮 20 个具名子 Agent（调研/实现/独立复核三波次）；迭代 1：20 调研 + reviewer/qa；迭代 2–5：3–5 个具名子 Agent。
-- 报告归档：`docs/autonomous-dev/research/2026-12-20/`（01–50 迭代 1–7；51–58、60–65 迭代 8）。
+- 迭代 6/7/8/9：每轮 20 个具名子 Agent（调研/实现/独立复核三波次）；迭代 1：20 调研 + reviewer/qa；迭代 2–5：3–5 个具名子 Agent。
+- 报告归档：`docs/autonomous-dev/research/2026-12-20/`（01–50 迭代 1–7；51–58、60–65 迭代 8；66–80 迭代 9）。
 - 脚本：`scripts/autonomous-dev/`（调度器未启用）、`scripts/eval/t3-eval.mjs`（离线 `--dry-run`/`--self-test`；live 运行消耗用户 T3 provider 配额）。
 - 运行时状态：`.autonomous-dev/`（gitignored）。
+
+## 迭代 9 遗留观察（非阻塞）
+
+- **桌面验证缺口**：用量弹层（`t3c-usage-popover`）在窄栏 240/300px 的换行、默认/社区主题、读屏播报未在真实 Obsidian 实测；弹层由既有 `ObsidianT3CodeView` 渲染，本轮未改视图/样式。
+- **TDD 证据**：红→绿过程只在实现子 Agent 报告中；仓库内可用 HEAD~ 缺少新字段/函数证明旧代码上测试会失败，但无独立日志。
+- **口径边角（BL-073）**：`usageScope`/`localCommand` 未过滤（上游当前仅 `main_agent`；Claude `/compact` 零 token `localCommand` 轮会以 `complete` 计入 `turns`）；`models` 仅校验非空字符串（未 trim）；命中率用 `toFixed(2)`（半值向零/二进制表示舍入，报告 75 F3）；真实仅状态 `partial`/`unavailable`、子 agent、fork、rollback 样本未观测（基于本地源码镜像与报告 37/73）。
+- **会话累计**：仅统计 `turnTokenUsage` 且为 main_agent 聚合；老服务端无该字段时自然省略；非最新轮的 `partial` 状态不在会话行显示（被静默排除）。
+- **包体**：`main.js` 288,117 B，余量 6,795 B（2.30%）；BL-013（15.20）优先级已上调，下一轮应优先处理或在选型时严控体积。
+- **CRLF 工作副本**：`src/t3/backend.ts`、`protocol-v2.ts`、`tests/protocol-v2.test.ts` 工作副本为 CRLF、提交时由 Git 归一化为 LF（`git diff --check` 干净；不影响仓库内容）。
+- **PR #82 CI**：`7513101` + 记录提交推送后触发新 CI，下一轮开头核查。
 
 ## 迭代 8 遗留观察（非阻塞）
 

@@ -225,7 +225,7 @@ Turn 1 提示要求记住 `KV-MARKER-7421` 并仅回复 `EVAL-TURN-1`；Turn 2 �
 ### 复现与后续
 
 - 重跑：`node scripts/eval/t3-eval.mjs --provider codex --model minimax-cn/MiniMax-M3.1-Flash --out .autonomous-dev/eval/minimax-run-<ts>.json`（前置：本机 T3 Server 运行中、`codex` provider ready、目录含该模型、`t3` CLI 可用；离线检查 `--dry-run`/`--self-test`/`npx vitest run tests/t3-eval.test.ts`）。
-- 后续候选（待入 BACKLOG）：多轮 p50/p95 统计（`--repeat N`）、流式真 TTFT 观测、UI 缓存命中率展示、`turnTokenUsage` 解析与上游上下文用量口径对齐、审批行为矩阵、会话恢复成功率度量。
+- 后续候选（待入 BACKLOG）：多轮 p50/p95 统计（`--repeat N`）、流式真 TTFT 观测、UI 缓存命中率展示、`turnTokenUsage` 解析与上游上下文用量口径对齐、审批行为矩阵、会话恢复成功率度量。*（迭代 9 已交付 UI 提示缓存命中率/`turnTokenUsage` 解析/会话累计，见第 9 轮快照；`--repeat N` 仍为 BL-064。）*
 
 ## 第 8 轮变更后快照（2026-12-20，迭代 8，BL-004）
 
@@ -243,3 +243,20 @@ Turn 1 提示要求记住 `KV-MARKER-7421` 并仅回复 `EVAL-TURN-1`；Turn 2 �
 | 配置错误横幅 | 仅「重试」+ 外链；CLI 重叠新会话横幅显示无效重试 | **配置类显示「打开设置」主按钮（可同时有重试）；瞬态/上游/安全仅重试；仅 CLI 重叠 Vault 隐藏重试、显示设置** | BL-004 完成；文案/对比度同步 |
 
 验证缺口：未做隔离 Obsidian 桌面实测（240/300px 换行、默认/社区主题对比度、`app.setting.openTabById('t-three-codian')` 聚焦与返回、读屏对 `role="status"` 内按钮的播报）；TDD 红→绿日志不可从仓库独立复核（HEAD 缺少新导出/类名可静态证明测试在旧代码上会失败）；保存设置后的 `actionError` 清理/无变更重检缺口记为 BL-072；横幅 live region 重构记为 BL-070。
+
+## 第 9 轮变更后快照（2026-12-20，迭代 9，BL-066）
+
+变更范围：协议解析 + 用量弹层 + 文档/测试（`src/t3/backend.ts`、`src/t3/protocol-v2.ts`、`src/ui/sidebar-model.ts`、`tests/protocol-v2.test.ts`、`tests/sidebar-model.test.ts`、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`）——`extractContextUsage` 新增 `usageBreakdown`（`latestTurn`/`session`），用量弹层在既有 `已用`/`输入（提示缓存）`/`输出（思考）` 基础上显示 `提示缓存命中率 Z%（[最近一次响应 ]C / I 输入 tokens）`、`本轮累计：…`（`partial`→`本轮累计（部分上报）：`、未知→`本轮累计（未知状态）：`、`unavailable`→`本轮累计：未上报`）与 `会话累计 N 轮：…`（首轮与最新轮相同则隐藏）；`ContextUsageSnapshot.source` 增 `'contextTransfer'`；不解析 `hasSubagents`；仪表百分比与弧度不变；README 英中 L184/CHANGELOG `[Unreleased]` 同步。
+
+| 指标 | 第 8 轮后 | 第 9 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint | 0 / 0 | 0 / 0 | 持平 |
+| `lint:obsidian` | 0 errors / 1 warning | 0 errors / 1 warning（既有 `src/settings-tab.ts:6`） | 持平 |
+| 测试文件 / 用例 | 40 / 492 | **40 / 511** | +19（`protocol-v2` 15→29、`sidebar-model` 22→27） |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.51 / 80.60 / 90.24 / 87.51 | **87.71 / 81.12 / 90.45 / 87.71** | +0.20 / +0.52 / +0.21 / +0.20；`protocol-v2.ts` 95.56/79.93/95.12/95.56、`sidebar-model.ts` 100/97.25/100/100、`backend.ts` 100 |
+| `main.js` 字节 / 门禁余量 | 284,743 / 10,169 B（3.45%） | **288,117 / 6,795 B（2.30%）** | +3,374 B（协议解析 + UI 格式化 + 类型）；余量收紧，BL-013 紧迫 |
+| `styles.css` 字节 | 54,329 | **54,329** | 0（未改样式/视图） |
+| 运行时依赖 | 0 | 0 | 持平 |
+| 用量弹层 | 仪表 `%` + `已用`/`输入（缓存）`/`输出（思考）` 绝对值 | **增加提示缓存命中率（含范围词）、本轮累计（含状态变体）、会话累计（首轮去重）** | BL-066 完成；仪表语义不变 |
+
+验证缺口：未做隔离 Obsidian 桌面/窄栏实测（弹层换行、主题、读屏）；TDD 红→绿日志不可从仓库独立复核；仅状态 `partial`/`unavailable`、子 Agent、fork、rollback 等真实 provider 样本未观测（结论基于本地上游源码镜像与报告 37/73）；`usageScope`/`localCommand` 过滤、`models` 去空白、`toFixed(2)` 半值舍入留 BL-073；`BL-013` 软预警仍未实现（余量 2.30%）。
