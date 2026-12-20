@@ -1,11 +1,11 @@
 # STATE — 当前研发状态
 
-> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 2 完成）
+> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 3 完成）
 
 ## 概览
 
 - 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 1 / 100 天**
-- 阶段：**迭代 2 完成**；下一轮 = 迭代 3（从第 2 天起）
+- 阶段：**迭代 3 完成**；下一轮 = 迭代 4（从第 2 天起）
 - 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出，无 upstream 跟踪）
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连 Agent 后端；插件专注 T3 Code 到 Obsidian 的适配层**（详见 `docs/adr/0010`、`DECISIONS.md` D-006）
 - 本地提交（**未 push**）：
@@ -13,7 +13,9 @@
   - `76d9c67` `chore(autonomous-dev): bootstrap 100-day autonomous development system`（迭代 1）
   - `3c8d93a` `fix(vault): honor the high-risk toggle when the project path is empty`（迭代 2）
   - `0cb3f17` `docs(readme): correct vault guard, edit, and privacy claims`（迭代 2，BL-001）
-  - 迭代 2 的文档/ADR/研究记录提交见 `git log -1`
+  - `4d73a2c` `fix(vault): fail closed for new CLI-fallback threads on overlapping vaults`（迭代 3，BL-049）
+  - 迭代 2 的文档/ADR/研究记录提交 `b5df62f`；迭代 3 文档/记录提交见 `git log -1`
+- 远程/PR：用户已授权推送 `feat/autonomous-dev` 并创建 PR（截至本文件更新时正在创建；PR 链接见 journal/会话记录）
 
 ## Checkpoint（均已验证）
 
@@ -30,15 +32,23 @@
 - [x] **T3 Code server 能力复核**（响应用户方向确认）：`research/2026-12-20/21-t3-server-capabilities.md`（131 行，来源为上游 `main@5a7fa2fb`、官方文档、本机 t3 0.1.18-nightly 只读实测）；写入 `docs/adr/0010-t3-code-backend-adaptation-direction.md`（Accepted）与 `BACKLOG.md` BL-050～BL-054
 - [x] 本地 commit（未 push）；工作区干净
 
+### 迭代 3（已完成）
+- [x] **BL-049 修复**（`4d73a2c`）：CLI 降级 + 重叠 Vault + 非高风险时，新会话 fail-closed（视图禁用发送 + 准确横幅/按钮 title/权限 Chip「受限」/弹层/工作区标签；`T3BackendManager.executeSend` 抛出 `VaultSecurityError` 第二道防线）；已有 `approval-required` CLI 线程仍可发送；高风险开关可解锁；`resolveStatusBanner` 支持 `blocksVaultMessage` 并在 `fallback-cli` 保留重试
+- [x] 独立 Reviewer 首轮 approve-with-fixes（fallback-cli 重试回归、权限 Chip/弹层展示失真、测试缺口、私有主机/IP 脱敏、文档同步）→ 全部修复；QA 复核未在提交前返回（主协调者已独立复跑门禁）
+- [x] 最终门禁（PowerShell，2026-12-20）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 300 用例全过**，**87.40% Stmts / 80.15% Branch / 89.89% Funcs / 87.40% Lines**；build 通过 `main.js` **276,413 B** < 294,912 B（余量 18,499 B）；version 0.3.2
+- [x] README/zh、CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 增加预算档位表（保守 $1.5/$4、标准 $4/$10、积极 $8/$20）
+- [x] 本地 commit（`4d73a2c` + 文档提交）；用户已授权推送与创建 PR
+
 ## 下一步操作（供下一会话直接执行）
 
-1. `git fetch origin`，查看 `origin/main` 是否有新提交（可能合并 PR #67 或发布新版本）；`node scripts/autonomous-dev/runner.mjs status`。
-2. **迭代 3 候选（按 Priority / 安全优先）**：
-   - **BL-049（22.50，安全优先）**：CLI 降级模式下重叠 Vault 的运行权限守卫缺口（`t3 thread start` 无法传 runtimeMode，CLI 实际按 T3 项目默认运行；视图/守卫假定 `approval-required`）。方向：重叠且未开启高风险时禁止 CLI 模式新建/发送，或创建后校验实际 runtimeMode 并阻断；先写复现测试。
+1. `git fetch origin`，查看 `origin/main` 是否有新提交（可能合并 PR #67 或发布新版本）；`node scripts/autonomous-dev/runner.mjs status`；确认 PR CI 状态（push 后由 Actions 触发，可用 `ci_logs`/`gh pr checks` 查看）。
+2. **迭代 4 候选**：
+   - **BL-050 双机/Tailscale 隔离 spike**（17.00）：用户已提供一台 Ubuntu 第二机（SSH 可达、Tailscale 在线、未装 t3）；按 `research/2026-12-20/21-t3-server-capabilities.md` §7 R1 执行：本机/远端 `t3 pair --tailscale` 或 `t3 serve --tailscale-serve`，从第二机验证 descriptor、`/oauth/token`（收窄 scope）、wsTicket 与 wss；注意配对 URL/码仅为一次性凭据，不落盘、不进日志/仓库；如需改动本机 Tailscale Serve/防火墙配置，先向用户说明。
+   - **BL-051（10.80）**：只读服务状态检测与引导（`t3 status --json`、`server-runtime.json` 的 `serviceManaged`/`connectTunnel`），只给可复制命令、不代管安装/启动。
    - **BL-002（33.33）**：`deploy-obsidian.ps1` 默认拒绝真实 Vault，要求显式 `-AllowRealVault`（或强制 `-VaultPath`）。
    - **BL-003（30.00）**：上手文档补全（T3 Code 获取/Agent 登录/协议 v2 版本要求/自检清单/issue 模板版本 `0.6.2`）。
    - **BL-004/BL-005（各 25.33）**：配置错误横幅“打开设置”；贡献表面修复（英文 CONTRIBUTING、去 `file:///`、SECURITY.md、PR 模板补 `lint:obsidian`）。
-   - **T3 适配方向（ADR-0010）**：BL-051（只读服务状态检测与引导，10.80，可无远程先做）→ BL-050（双机/Tailscale spike，17.00，需用户配合第二台设备/尾网授权）→ BL-052（远程连接 MVP，10.00，须 spike 通过后实施）。
+   - 之后：BL-052 远程连接 MVP（10.00，须 BL-050 spike 通过后实施）、BL-006 Plan 模式入口、BL-012 标题祖先链等。
 3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整波次）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit。
 4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。
 
@@ -53,12 +63,12 @@
 
 | 事项 | 需要的授权 | 状态 |
 | --- | --- | --- |
-| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | 待用户确认（当前 5 个本地 commit：`73a7dfc`、`76d9c67`、`3c8d93a`、`0cb3f17` + 文档提交） |
+| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **用户已授权（2026-12-20）**：主会话推送并创建 PR（见 PR 链接） |
 | 合并开放 PR #67 | 用户独占的 PR 合并权 | 待用户处理；与 main 有冲突 |
-| 启用 Windows 计划任务 `T3-Codian-AutonomousDev` | 安装并启用长期后台调度任务 + 预算档位确认 | 脚本/单测/试运行/风险说明已完成（`SCHEDULER.md`），等待一次性确认 |
+| 启用 Windows 计划任务 `T3-Codian-AutonomousDev` | 安装并启用长期后台调度任务 + 预算档位确认 | 脚本/单测/试运行/风险说明已完成（`SCHEDULER.md` §8 列出三档）；等待用户选择档位并确认启用 |
 | 提交 Obsidian 社区插件目录审核 | 用户 Obsidian 账号 + 发布权限 | 待用户处理 |
 | 打 tag / 发布新版本 | 用户独占发布权（AGENTS.md §12） | 未计划；当前为 0.3.2 + `[Unreleased]` |
-| BL-050 双机/Tailscale 实机 spike | 需要第二台设备/尾网环境与在主机开启 `t3 serve --lan`/`--tailscale-serve` 的确认 | 待用户确认是否提供环境；ADR-0010 已给出安全边界 |
+| BL-050 双机/Tailscale 实机 spike | 在主机开启 `t3 pair --tailscale` / Tailscale Serve（改本机网络暴露配置）前确认 | **用户已提供 Ubuntu 第二机**（SSH 可达、Tailscale 在线、未装 t3）；执行前会说明改动并可回滚 |
 | 产品方向：T3 Code 依赖 | **已确认方向 A（2026-12-20）**：坚持 T3 Code 后端 + Obsidian 适配层，不自研直连后端 | 已决；记录在 `docs/adr/0010` 与 `DECISIONS.md` D-006 |
 
 ## 团队与工具
@@ -68,10 +78,11 @@
 - 调度器：`scripts/autonomous-dev/`；操作手册与风险说明：`docs/autonomous-dev/SCHEDULER.md`。
 - 运行时状态：`.autonomous-dev/`（gitignored）；基线日志已移至 `.autonomous-dev/baseline/`。
 
-## 迭代 2 遗留观察（非阻塞）
+## 迭代 3 遗留观察（非阻塞）
 
-- **BL-049（安全，待修）**：CLI 降级模式下重叠 Vault 的运行时权限守卫与假设不一致（CLI 忽略请求的 runtimeMode）。已在 README 披露 CLI 降级继承 T3 项目默认权限。
-- T3 Code 协议 v2 是第三方客户端“事实可用但无官方兼容承诺”（`@t3tools/contracts` private；nightly 会漂移）；远程连接须按 ADR-0010 在 spike 后再实施。
+- T3 Code 协议 v2 是第三方客户端“事实可用但无官方兼容承诺”（`@t3tools/contracts` private；nightly 会漂移）；远程连接须按 ADR-0010 在 BL-050 spike 后再实施。
 - 跨机模式（远程 T3 Code）下 Agent 只能访问主机文件系统，本地 Vault 只能通过 Context Pack 文本与本地 `t3c-edit` 审批交互——必须在远程 MVP 文档/设置中明示。
-- Branch 覆盖率 79.96%（距 80% 目标差 0.04pp，BL-008 统一覆盖率门禁时处理）。
-- 调度预算仍待用户确认（当前模型回退计价约 $5/M token，单次 `claude -p` 首请求约 $0.12–0.15）。
+- Branch 覆盖率 80.15%，首次达到 80% 目标；BL-008（统一覆盖率门禁 + 基准输出 p95）仍待做。
+- `main.js` 余量降至 18,499 B（6.3%），后续改动需继续关注包体积门禁。
+- 调度预算仍待用户确认（三档见 `SCHEDULER.md` §8；当前模型回退计价约 $5/M token，单次 `claude -p` 首请求约 $0.12–0.15）。
+- QA 复核代理在迭代 3 提交前未返回最终报告；若其后续报告新问题，下一轮先处理。

@@ -13,6 +13,7 @@
 | R2-01 | BL-001 README/zh-CN 失实规则、只读表述与隐私披露修正（5 个 P0 + 关联使用说明与 FAQ，共各 8 处） | 已完成并本地提交 `0cb3f17`：重叠保护方向/仅 Vault 根重叠/解锁路径、Agent 写入 vs 用户主动插入、data.json 与 Skills 读写披露、移除 decisions/openQuestions 宣称、RPC/CLI 默认与 FAQ。独立研究员两轮对照源码复核、Reviewer approve、QA pass（36 文件/299 用例，`main.js` 274,387 B） |
 | R2-02 | 修复 `threadBlocksSending` 在 `T3 项目目录` 留空时忽略高风险开关 `allowVaultNonApproval` 的问题（QA 第 2 轮发现） | 已完成并本地提交 `3c8d93a`：空路径分支遵守显式高风险开关；新增 sidebar-view 锁定/解锁回归用例（先红后绿）；CHANGELOG `[Unreleased]` 记录 |
 | R2-03 | 产品方向确认与 T3 Code server 能力复核（BL-048 / D-006） | 用户确认方向 A（坚持 T3 Code 后端，不自研直连后端）；完成 `research/2026-12-20/21-t3-server-capabilities.md` 与 `docs/adr/0010`；拆出 BL-050～BL-054 |
+| R3-01 | BL-049 CLI 降级模式下重叠 Vault 新会话的运行权限守卫缺口（安全） | 已完成并本地提交：视图 `threadBlocksSending` 对 CLI+重叠+无高风险的新会话 fail-closed，横幅/按钮标题给出准确原因；`T3BackendManager.executeSend` 在 CLI 新建线程 + 重叠 Vault + 非高风险时抛出 `VaultSecurityError`（第二道防线）；`resolveStatusBanner` 支持自定义 `blocksVaultMessage`；新增/增强 backend-manager、sidebar-model、sidebar-view 测试（先红后绿）；README/zh 与 CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 增加预算档位表。独立 Reviewer/QA 复核见 journal |
 
 ## Active — 按 Priority 排序（Round 2 起候选）
 
@@ -21,8 +22,7 @@
 | BL-002 | **`deploy-obsidian.ps1` 安全护栏**：默认目标不再指向真实 Vault；要求显式 `-AllowRealVault`（或强制 `-VaultPath`）才可写入，DryRun 提示风险 | 4 | 5 | 1 | 5 | 1 | 1 | 1 | **33.33** | 15 V2（已复核 `:2` 默认 `E:\Documents\Obsidian-Vault`）；与 CLAUDE.md 安全边界一致 |
 | BL-003 | **上手文档补全**：README 写清 T3 Code 获取方式、Agent 登录、协议 v2 版本要求、自检清单、英文排障；修正 issue 模板版本占位（`0.6.2`） | 5 | 4 | 0.9 | 5 | 1 | 1 | 1 | **30.00** | 20 F2/F6；需核对官方渠道，不虚构 |
 | BL-004 | **配置类错误横幅提供「打开设置」**：连接/配置错误时横幅有可操作入口；补回归测试 | 5 | 4 | 0.95 | 4 | 1 | 1 | 1 | **25.33** | 05 F2/B1 |
-| BL-049 | **CLI 降级模式下重叠 Vault 的运行权限守卫缺口（安全）**：`t3 thread start` 不能传 runtimeMode，CLI 后端忽略请求值（`src/t3/cli-backend.ts:270-283`），新会话按 T3 项目默认运行；视图/守卫却假定已强制 `approval-required`（`ObsidianT3CodeView.ts:4425-4431`、`backend-manager.ts:277-285`）。方向：重叠且未开启高风险时禁止 CLI 模式下新建/发送，或创建后校验实际 runtimeMode 并阻断 | 5 | 4 | 0.9 | 5 | 2 | 1 | 1 | **22.50** | 第 2 轮 Reviewer 发现（源码确认）；安全类优先处理 |
-| BL-050 | **双机/Tailscale 隔离 spike**：在隔离测试 Vault 环境用第二台设备/尾网与 `t3 serve --lan` / `--tailscale-serve` 实测配对 URL、descriptor、`/oauth/token`、wss ticket、Obsidian Electron 渲染层 HTTPS/WSS 与后台服务；另做“T3 Connect 隧道 host + `t3 pair` 码”只读可行性验证 | 4 | 4 | 0.85 | 5 | 2 | 1 | 1 | **17.00** | 21 报告 R1；未实测前不写死远程架构；需要用户配合第二台设备/尾网（待授权） |
+| BL-050 | **双机/Tailscale 隔离 spike**：在隔离测试 Vault 环境用第二台设备/尾网与 `t3 serve --lan` / `--tailscale-serve` 实测配对 URL、descriptor、`/oauth/token`、wss ticket、Obsidian Electron 渲染层 HTTPS/WSS 与后台服务；另做“T3 Connect 隧道 host + `t3 pair` 码”只读可行性验证 | 4 | 4 | 0.85 | 5 | 2 | 1 | 1 | **17.00** | 21 报告 R1；未实测前不写死远程架构；用户已提供一台 Ubuntu 第二机（SSH 可达、Tailscale 在线、未装 t3） |
 | BL-051 | **只读服务状态检测与引导**：读 `t3 status --json` 与 `server-runtime.json` 的 `serviceManaged`/`connectTunnel`，显示“桌面服务/后台服务/未运行、Connect、LAN、alwaysOn 与 service 的区别”，只给可复制命令（`t3 up --lan`、`t3 service install`、`t3 pair`），不代管安装/启动 | 4 | 3 | 0.9 | 4 | 2 | 1 | 1 | **10.80** | 21 报告 R3；解决“后台常驻/无人值守”认知与排障 |
 | BL-052 | **远程连接 MVP（方案 A）**：显式 `https` origin / 配对 URL / `t3code://pair` / 12 位码解析；先验 descriptor 与固定 `environmentId`；`/oauth/token` 收窄 `orchestration:read orchestration:operate`；wss + wsTicket；远程禁本机 CLI 签发/CLI 降级；显式 `projectId`、禁发本机路径、跳过本机重叠假设；跨机限制提示与错误分类 | 5 | 4 | 0.9 | 5 | 4 | 2 | 3 | **10.00** | 21 报告 R4；须在 BL-050 spike 通过后实施，ADR-0010 |
 | BL-053 | **DPoP 配对/续期硬化**：WebCrypto P-256 内存密钥；`token_type:"DPoP"`、1h token 自动续期、DPoP ticket 与 WS `dpop` query；旧服务端/无 WebCrypto 回退 Bearer | 3 | 3 | 0.9 | 4 | 3 | 2 | 2 | **4.63** | 21 报告 R5；安全硬化，非首版阻塞 |

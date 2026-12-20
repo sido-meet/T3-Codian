@@ -118,9 +118,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autonomous-dev/unins
 ## 8. 启用前需要用户确认的事项（一次性）
 
 1. 是否允许注册并启用计划任务 `T3-Codian-AutonomousDev`（每 4 小时检查一次，最多每日 4 轮，单轮最长 90 分钟）。
-2. 预算档位：`maxBudgetUsdPerRun` / `maxDailyBudgetUsd`（考虑上述回退计价与 20 子 Agent 波次的真实消耗）。
-3. 确认只在分支 `feat/autonomous-dev` 上本地提交、绝不 push/合并/发布。
+2. 预算档位：`maxBudgetUsdPerRun` / `maxDailyBudgetUsd`（见下表；考虑上述回退计价与 20 子 Agent 波次的真实消耗）。
+3. 确认调度轮次只在分支 `feat/autonomous-dev` 上本地提交，不 push/合并/发布（自主守卫会拦截；推送由主会话在用户授权后手动执行）。
 4. 确认 `.claude/settings.json` 的 SessionStart/PreToolUse Hooks 保留；如需移除可随时删除对应条目。
+
+### 预算档位参考（2026-12-20 校准）
+
+单次 `claude -p` 首请求约 29k 输入 token，按当前未识别模型的回退计价（约 $5/M token）≈ $0.12–0.15；多子 Agent 轮次显著更高（迭代 1 的 20 子 Agent 调研约 2.77M token，迭代 2 约 1.14M token，按 harness 汇报累计）。`--max-budget-usd` 按 Claude Code 计算值截断，触顶会以 `error_max_budget_usd` 结束并计为一次失败（进入退避/熔断）。
+
+| 档位 | `maxBudgetUsdPerRun` | `maxDailyBudgetUsd` | `maxRunsPerDay` | 适合 |
+| --- | ---: | ---: | ---: | --- |
+| 保守（当前默认） | $1.50 | $4 | 4 | 小步任务/少子 Agent，或先观察真实成本；20 子 Agent 大轮可能被截断 |
+| 标准（推荐启用起点） | $4.00 | $10 | 4 | 常规自主轮（含调研 + 审查 + QA 子 Agent） |
+| 积极 | $8.00 | $20 | 4 | 频繁的大型调研/20 子 Agent 波次，成本较高 |
+
+- 也可以不改高预算，而把调度轮次的子 Agent 并发/数量限制在 3–6 个，或只把 20 子 Agent 波次留给人工触发的迭代（`prompt.md` 中约束）。
+- 修改方式：编辑 `scripts/autonomous-dev/config.json` 的 `maxBudgetUsdPerRun` / `maxDailyBudgetUsd` / `maxRunsPerDay`（或 `--config <file>`），先 `node scripts/autonomous-dev/runner.mjs run --dry-run` 核对参数，再 `install-scheduled-task.ps1 -Enable`。
 
 用户确认后执行：
 

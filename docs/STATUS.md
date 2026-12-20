@@ -485,3 +485,14 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立复核**：researcher 对照源码两轮复核（README P0 失实 5→0）、reviewer approve、QA pass（Medium 已关闭）。
 - **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 299 用例全过**，**87.32% Stmts / 79.96% Branch / 89.86% Funcs / 87.32% Lines**；build 通过 `main.js` **274,387 B** < 294,912 B（余量 20,525 B），version 0.3.2。
 - **待用户执行/授权**：审阅并授权推送 `feat/autonomous-dev` / 创建 PR；处理 PR #67；确认调度器预算并授权启用；如推进远程连接，确认是否提供双机/Tailnet 环境做 BL-050 spike；社区目录提交与 Release 仍由用户执行。
+
+---
+
+## 2026-12-20 — 迭代 3：CLI 降级重叠 Vault 新会话 fail-closed（BL-049，分支 `feat/autonomous-dev`）
+
+- **状态**：迭代 3 已完成并本地提交 `4d73a2c`（+ 文档提交），**已获用户授权推送分支并创建 PR**（推送记录见对应 PR）；计划任务仍未启用；真实 Vault 未读写。
+- **修复（BL-049，安全）**：CLI 降级模式下 `t3 thread start` 不能设置运行权限，新会话按 T3 Code 项目默认权限运行，而原实现假定已强制 `approval-required`。现在：项目与 Vault 重叠且未开启高风险开关时，CLI 降级模式的**新会话**在视图层禁用发送（横幅区分“仅 CLI 模式”/“RPC 降级”并保留重试按钮、按钮 title、权限 Chip 显示「受限」、权限弹层与工作区标签同步说明），并在 `T3BackendManager.executeSend` 以 `VaultSecurityError` 作为第二道防线；已有 `approval-required` 线程仍可发送，已有非审批线程仍被阻止，开启高风险开关后可解锁。`resolveStatusBanner` 支持自定义 `blocksVaultMessage` 且在 `fallback-cli` 保留重试。
+- **测试**：新增/增强 backend-manager、sidebar-model、sidebar-view 用例（锁定/解锁、空目录、已有 approval-required 线程、`VaultSecurityError`、banner 覆盖与重试），TDD 先红后绿。README/zh、CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 增加预算档位表（保守 $1.5/$4、标准 $4/$10、积极 $8/$20）。
+- **独立审查**：reviewer 首轮 approve-with-fixes（fallback-cli 重试回归、权限 Chip/弹层展示失真、测试缺口、私有主机/IP 脱敏、文档同步）→ 全部修复；QA 复核未在提交前返回，主协调者已独立复跑门禁。
+- **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 300 用例全过**，**87.40% Stmts / 80.15% Branch / 89.89% Funcs / 87.40% Lines**（Branch 首次达到 80% 目标）；build 通过 `main.js` **276,413 B** < 294,912 B（余量 18,499 B），version 0.3.2。
+- **待用户确认**：调度预算档位（三档见 `SCHEDULER.md` §8）与是否启用计划任务；PR 审阅与合并；PR #67 冲突处理。

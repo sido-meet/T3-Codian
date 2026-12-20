@@ -91,4 +91,19 @@
 | 运行时依赖 | 0 | 0 | 持平 |
 | 新增代码行为修复 | — | 空 `T3 项目目录` + 高风险开关开启时已有非审批线程可发送（符合设置说明） | 先红后绿，见 `tests/sidebar-view.test.ts` |
 
-验证缺口：仍无隔离 Obsidian 桌面实机与真实 T3 Server 连接；新发现 CLI 降级模式下重叠 Vault 的运行时权限守卫缺口（BL-049）待后续修复。
+验证缺口：仍无隔离 Obsidian 桌面实机与真实 T3 Server 连接；CLI 降级模式下重叠 Vault 的运行时权限守卫缺口（BL-049）当轮已发现并在第 3 轮修复。
+
+## 第 3 轮变更后快照（2026-12-20，迭代 3，BL-049）
+
+变更范围：CLI 降级模式下与 Vault 重叠的新会话 fail-closed（视图禁用发送 + 横幅/按钮标题提示；`T3BackendManager.executeSend` 抛出 `VaultSecurityError` 作为第二道防线）；已有 `approval-required` CLI 会话仍可发送、已有非审批会话仍被阻止、显式高风险开关可解锁；README/zh 与 CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 补充预算档位表。
+
+| 指标 | 第 2 轮后 | 第 3 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint / lint:obsidian | 0 / 0 / 0 errors·1 warning | 0 / 0 / 0 errors·1 warning | 持平 |
+| 测试文件 / 用例 | 36 / 299 | **36 / 300** | +1（CLI 重叠新会话）；backend-manager / sidebar-model 断言增强 |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.32 / 79.96 / 89.86 / 87.32 | **87.40 / 80.15 / 89.89 / 87.40** | Branch 首次达到 80% 目标（+0.19） |
+| `main.js` 字节 | 274,387 | **276,413** | +2,026 B；余量 18,499 B（6.3%），低于 294,912 B 门禁 |
+| CLI 重叠守卫缺口（BL-049） | 存在 | **已关闭**（fail-closed + 回归测试） | 安全类修复 |
+| 运行时依赖 | 0 | 0 | 持平 |
+
+验证缺口：仍无隔离 Obsidian 桌面实机与真实 T3 Server 连接；远程连接能力仅完成调研与 ADR，未实机验证（BL-050 待做）。
