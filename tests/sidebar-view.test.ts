@@ -3461,4 +3461,101 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(draft.value).toBe('');
     await view.onClose();
   });
+
+  it('reports an unreadable attachment as unavailable instead of a budget overflow and blocks sending', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app } = setupView();
+    const currentFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
+    const missingFile = { path: 'Missing.md', name: 'Missing.md', basename: 'Missing' };
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [currentFile, missingFile];
+    (app.vault as unknown as { cachedRead: (file: unknown) => Promise<string> }).cachedRead = async (file) => {
+      if ((file as { path?: string }).path === 'Missing.md') throw new Error('ENOENT');
+      return '';
+    };
+    await view.onOpen();
+    await waitReady(view);
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '';
+    draft.selectionStart = 0;
+    draft.selectionEnd = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    draft.value = '@';
+    draft.selectionStart = 1;
+    draft.selectionEnd = 1;
+    draft.dispatchEvent(new FakeEvent('input'));
+    draft.value = '@mis';
+    draft.selectionStart = 4;
+    draft.selectionEnd = 4;
+    draft.dispatchEvent(new FakeEvent('input'));
+    const mentionItems = root.querySelectorAll('.t3c-mention-item');
+    expect(mentionItems).toHaveLength(1);
+    expect(mentionItems[0]!.getAttribute('data-path')).toBe('Missing.md');
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    const chips = root.querySelectorAll('.t3c-context-chip');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.textContent).toContain('Missing.md');
+
+    draft.value = '这条提问不应被发送';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => (root.querySelector('.t3c-banner-text')?.textContent ?? '').includes('无法读取'));
+
+    const tab = (view as unknown as {
+      activeTab: { contextPack?: { unavailableCount: number; omittedCount: number } };
+    }).activeTab;
+    expect(tab.contextPack?.unavailableCount).toBe(1);
+    expect(tab.contextPack?.omittedCount).toBe(0);
+    const bannerText = root.querySelector('.t3c-banner-text')?.textContent ?? '';
+    expect(bannerText).toContain('1 条上下文无法读取');
+    expect(bannerText).not.toContain('预算');
+    expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    const chip = root.querySelector('.t3c-context-chip')!;
+    expect(chip.textContent).toContain('不可用');
+    expect(chip.title).toContain('无法读取');
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    expect(cliMocks.sendTurn).not.toHaveBeenCalled();
+    await view.onClose();
+  });
+
+  it('marks a missing pinned knowledge binding as unavailable instead of silently dropping it', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 100,
+      activeIndex: 0,
+      tabs: [{ draft: '继续项目', notePaths: [], knowledgeBinding: { mode: 'pinned', notePath: 'Pinned.md' } }],
+    }]]);
+    const { view, root } = setupView({}, undefined, snapshots);
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    expect(draft.value).toBe('继续项目');
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => (root.querySelector('.t3c-banner-text')?.textContent ?? '').includes('无法读取'));
+
+    const tab = (view as unknown as {
+      activeTab: {
+        contextPack?: {
+          unavailableCount: number;
+          omittedCount: number;
+          items: Array<{ status: string; ref: { path: string }; retrievalReason: string[] }>;
+        };
+      };
+    }).activeTab;
+    expect(tab.contextPack?.unavailableCount).toBe(1);
+    expect(tab.contextPack?.omittedCount).toBe(0);
+    expect(tab.contextPack?.items[0]).toMatchObject({
+      status: 'unavailable',
+      ref: { path: 'Pinned.md' },
+      retrievalReason: ['pinned-note', 'read-error'],
+    });
+    expect(root.querySelector('.t3c-banner-text')?.textContent ?? '').not.toContain('预算');
+    expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    await view.onClose();
+  });
 });

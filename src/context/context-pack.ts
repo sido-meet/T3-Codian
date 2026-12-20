@@ -12,7 +12,7 @@ export type KnowledgeKind =
   | 'base-row'
   | 'task';
 export type ContextTrust = 'user' | 'vault' | 'external';
-export type ContextStatus = 'included' | 'truncated' | 'omitted';
+export type ContextStatus = 'included' | 'truncated' | 'omitted' | 'unavailable';
 export type RelationType = 'linked' | 'tagged' | 'property' | 'inferred';
 export type RelationSource = 'explicit' | 'metadata' | 'inferred';
 
@@ -51,6 +51,8 @@ export interface ContextItem {
   estimatedTokens: number;
   truncated: boolean;
   omitted: boolean;
+  /** True when the source was selected but could not be read; distinct from a budget omission. */
+  unavailable: boolean;
   status: ContextStatus;
 }
 
@@ -69,6 +71,7 @@ export interface ContextPack {
   items: ContextItem[];
   truncatedCount: number;
   omittedCount: number;
+  unavailableCount: number;
 }
 
 export interface BuildContextPackInput {
@@ -100,7 +103,7 @@ const KINDS = new Set<KnowledgeKind>([
   'note', 'section', 'block', 'selection', 'attachment', 'canvas-node', 'base-row', 'task',
 ]);
 const TRUST = new Set<ContextTrust>(['user', 'vault', 'external']);
-const STATUS = new Set<ContextStatus>(['included', 'truncated', 'omitted']);
+const STATUS = new Set<ContextStatus>(['included', 'truncated', 'omitted', 'unavailable']);
 
 export function countCharacters(text: string): number {
   return Array.from(text).length;
@@ -167,12 +170,15 @@ export function buildContextPack(input: BuildContextPackInput): ContextPack {
     seen.add(key);
     const characters = Array.from(source.content);
     const originalChars = characters.length;
-    const take = Math.min(remaining, originalChars);
+    const unavailable = source.unavailable === true;
+    // Unreadable sources stay visible in the inspector but never consume budget
+    // and are never reported as a budget overflow.
+    const take = unavailable ? 0 : Math.min(remaining, originalChars);
     const content = take > 0 ? characters.slice(0, take).join('') : '';
-    const omitted = source.unavailable === true || (take === 0 && originalChars > 0);
-    const truncated = take < originalChars && !omitted;
+    const omitted = !unavailable && take === 0 && originalChars > 0;
+    const truncated = !unavailable && take < originalChars && !omitted;
     remaining -= take;
-    const status: ContextStatus = omitted ? 'omitted' : truncated ? 'truncated' : 'included';
+    const status: ContextStatus = unavailable ? 'unavailable' : omitted ? 'omitted' : truncated ? 'truncated' : 'included';
     items.push({
       ref: source.ref,
       content,
@@ -184,6 +190,7 @@ export function buildContextPack(input: BuildContextPackInput): ContextPack {
       estimatedTokens: estimateTokens(take),
       truncated,
       omitted,
+      unavailable,
       status,
     });
   }
@@ -201,6 +208,7 @@ export function buildContextPack(input: BuildContextPackInput): ContextPack {
     items,
     truncatedCount: items.filter(item => item.truncated).length,
     omittedCount: items.filter(item => item.omitted).length,
+    unavailableCount: items.filter(item => item.unavailable).length,
   };
 }
 

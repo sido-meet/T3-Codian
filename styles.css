@@ -1556,6 +1556,7 @@
 .t3c-context-item-status { color: var(--text-muted); white-space: nowrap; }
 .t3c-context-item[data-status="truncated"] .t3c-context-item-status { color: var(--color-orange); }
 .t3c-context-item[data-status="omitted"] .t3c-context-item-status { color: var(--color-red); }
+.t3c-context-item[data-status="unavailable"] .t3c-context-item-status { color: var(--color-red); }
 .t3c-context-item-remove {
   width: 22px;
   height: 22px;

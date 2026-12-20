@@ -3273,13 +3273,15 @@ export default class ObsidianT3CodeView extends ItemView {
       const item = tab.contextPack?.items.find(entry => entry.ref.path === ref.path
         && entry.ref.kind === ref.kind
         && entry.ref.anchor === ref.anchor);
-      const status = item?.omitted
-        ? '排除'
-        : item?.truncated
-          ? '截断'
-          : item?.status === 'included'
-            ? `${item.chars.toLocaleString()} 字`
-            : '';
+      const status = item?.unavailable
+        ? '不可用'
+        : item?.omitted
+          ? '排除'
+          : item?.truncated
+            ? '截断'
+            : item?.status === 'included'
+              ? `${item.chars.toLocaleString()} 字`
+              : '';
       const label = `${ref.path}#${ref.kind === 'block' ? '^' : ''}${ref.anchor}${status ? ` · ${status}` : ''} ×`;
       const chip = this.button(this.contextTrayEl, label, () => {
         if (tab.submitting) return;
@@ -3290,24 +3292,28 @@ export default class ObsidianT3CodeView extends ItemView {
         this.scheduleContextRefresh();
       });
       chip.addClass('t3c-context-chip');
-      chip.title = item?.omitted
-        ? `${label} · 超出上下文预算，发送会被阻止`
-        : item?.truncated
-          ? `${label} · 内容已按 Context Pack 预算截断`
-          : `${ref.path}#${ref.anchor}`;
+      chip.title = item?.unavailable
+        ? `${ref.path}#${ref.anchor} · 无法读取（可能已删除、重命名或读取失败），发送会被阻止`
+        : item?.omitted
+          ? `${label} · 超出上下文预算，发送会被阻止`
+          : item?.truncated
+            ? `${label} · 内容已按 Context Pack 预算截断`
+            : `${ref.path}#${ref.anchor}`;
       chip.setAttribute('aria-label', `移除 ${ref.kind} ${ref.path}#${ref.anchor}`);
     }
     const implicitlyIncluded = this.activeNoteFullyIncluded(tab);
     for (const file of tab.notes) {
       if (file.path === implicitlyIncluded) continue;
       const item = tab.contextPack?.items.find(entry => entry.ref.path === file.path);
-      const status = item?.omitted
-        ? '排除'
-        : item?.truncated
-          ? '截断'
-          : item?.status === 'included'
-            ? `${item.chars.toLocaleString()} 字`
-            : '';
+      const status = item?.unavailable
+        ? '不可用'
+        : item?.omitted
+          ? '排除'
+          : item?.truncated
+            ? '截断'
+            : item?.status === 'included'
+              ? `${item.chars.toLocaleString()} 字`
+              : '';
       const label = `${file.path}${status ? ` · ${status}` : ''} ×`;
       const chip = this.button(this.contextTrayEl, label, () => {
         if (tab.submitting) return;
@@ -3318,11 +3324,13 @@ export default class ObsidianT3CodeView extends ItemView {
         this.scheduleContextRefresh();
       });
       chip.addClass('t3c-context-chip');
-      chip.title = item?.omitted
-        ? `${file.path} · 超出上下文预算，发送会被阻止`
-        : item?.truncated
-          ? `${file.path} · 内容已按 Context Pack 预算截断`
-          : file.path;
+      chip.title = item?.unavailable
+        ? `${file.path} · 无法读取（可能已删除、重命名或读取失败），发送会被阻止`
+        : item?.omitted
+          ? `${file.path} · 超出上下文预算，发送会被阻止`
+          : item?.truncated
+            ? `${file.path} · 内容已按 Context Pack 预算截断`
+            : file.path;
       chip.setAttribute('aria-label', '移除引用 ' + file.path);
     }
   }
@@ -3553,6 +3561,14 @@ export default class ObsidianT3CodeView extends ItemView {
             unavailable: true,
           });
         }
+      } else {
+        push({
+          ref: { kind: 'note', path: bindingPath },
+          content: '',
+          retrievalReason: ['pinned-note', 'read-error'],
+          trust: 'vault',
+          unavailable: true,
+        });
       }
     }
 
@@ -3574,7 +3590,16 @@ export default class ObsidianT3CodeView extends ItemView {
 
     for (const ref of tab.anchoredRefs) {
       const file = this.app.vault.getAbstractFileByPath(ref.path);
-      if (!isMarkdownFile(file)) continue;
+      if (!isMarkdownFile(file)) {
+        push({
+          ref: { kind: ref.kind, path: ref.path, anchor: ref.anchor },
+          content: '',
+          retrievalReason: [`explicit-${ref.kind}`, `${ref.kind}-missing`],
+          trust: 'vault',
+          unavailable: true,
+        });
+        continue;
+      }
       try {
         push({
           ref: {
@@ -4018,7 +4043,13 @@ export default class ObsidianT3CodeView extends ItemView {
             ].filter(Boolean).join(': ')),
           ].filter(Boolean).join(' · ');
           if (reasons) main.createSpan({ cls: 't3c-context-item-reason', text: reasons });
-          const status = item.status === 'included' ? '已包含' : item.status === 'truncated' ? '已截断' : '已排除';
+          const status = item.status === 'included'
+            ? '已包含'
+            : item.status === 'truncated'
+              ? '已截断'
+              : item.status === 'unavailable'
+                ? '无法读取'
+                : '已排除';
           row.createSpan({ cls: 't3c-context-item-status', text: status });
           const remove = row.createEl('button', {
             cls: 't3c-context-item-remove',
@@ -4028,6 +4059,12 @@ export default class ObsidianT3CodeView extends ItemView {
           remove.onclick = () => this.removeContextItem(item);
         }
       }
+    }
+    if (pack && pack.unavailableCount > 0) {
+      this.contextInspectorEl.createEl('p', {
+        cls: 't3c-context-warning',
+        text: `有 ${pack.unavailableCount} 条上下文无法读取（可能已删除、重命名或读取失败），发送已阻止。请移除条目后重试。`,
+      });
     }
     if (pack && pack.omittedCount > 0) {
       this.contextInspectorEl.createEl('p', {
@@ -4099,6 +4136,10 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!(await this.ensureVaultAccessDisclosure())) return;
     const pack = await this.rebuildContextPack(tab);
     if (!pack) return;
+    if (pack.unavailableCount > 0) {
+      this.setActionError(`本轮有 ${pack.unavailableCount} 条上下文无法读取（可能已删除、重命名或读取失败）。请移除条目后再发送。`);
+      return;
+    }
     if (pack.omittedCount > 0) {
       this.setActionError(`本轮有 ${pack.omittedCount} 条上下文超出 ${pack.budget.toLocaleString()} 字预算。请移除条目或清空上下文后再发送。`);
       return;
@@ -4552,15 +4593,19 @@ export default class ObsidianT3CodeView extends ItemView {
     const hasDraft = Boolean(this.draftEl.value.trim());
     const canStop = tab.busy && this.storeState.capabilities.supportsStop && Boolean(tab.threadId);
     const contextOverflow = (tab.contextPack?.omittedCount ?? 0) > 0;
+    const contextUnavailable = (tab.contextPack?.unavailableCount ?? 0) > 0;
+    const contextBlocked = contextOverflow || contextUnavailable;
     this.stopBtn.hidden = !canStop;
     this.stopBtn.disabled = !canStop;
     this.sendBtn.hidden = !hasDraft || canStop;
-    this.sendBtn.disabled = !this.ready || tab.busy || tab.checking || !hasDraft || blocksVault || contextOverflow;
-    this.sendBtn.title = contextOverflow
-      ? '本轮上下文超出预算，请先在 Context Inspector 中移除条目。'
-      : blocksVault
-        ? '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。'
-        : '发送';
+    this.sendBtn.disabled = !this.ready || tab.busy || tab.checking || !hasDraft || blocksVault || contextBlocked;
+    this.sendBtn.title = contextUnavailable
+      ? '本轮上下文有无法读取的条目，请先移除后再发送。'
+      : contextOverflow
+        ? '本轮上下文超出预算，请先在 Context Inspector 中移除条目。'
+        : blocksVault
+          ? '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。'
+          : '发送';
     this.draftEl.readOnly = tab.submitting;
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
   }
@@ -4914,7 +4959,13 @@ export default class ObsidianT3CodeView extends ItemView {
         cls: 't3c-user-context-meta',
         text: [
           item.kind ?? 'note',
-          item.status === 'truncated' ? '已截断' : item.status === 'omitted' ? '已排除' : '已包含',
+          item.status === 'truncated'
+            ? '已截断'
+            : item.status === 'omitted'
+              ? '已排除'
+              : item.status === 'unavailable'
+                ? '无法读取'
+                : '已包含',
           item.chars !== undefined ? `${item.chars.toLocaleString()} 字` : '',
           item.retrievalReason?.length ? item.retrievalReason.join(' · ') : '',
         ].filter(Boolean).join(' · '),
