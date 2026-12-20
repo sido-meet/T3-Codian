@@ -119,3 +119,30 @@
 - **MiniMax 公开资料**：M3.1-Flash 1M 上下文、默认/max 输出 128K/512K、thinking 默认开、全协议工具调用、自动前缀提示缓存（cache read≈10% 输入价）；本机经 magpie 网关路由，实际计费/effort 透传未验证。
 - **协议/安全**：审批命令须 `approval_request.nativeItemRef` 唯一关联 `command_execution.input`（真实 run-2 已走通该路径）；禁止在校验前剥离原始命令（尾随 `\ncwd` 行可藏负载）；白名单必须 allowlist-first；`t3 project add/remove` 前须做 live 预检避免 CLI 离线分支；`/api/projects` 核验须在 revoke 前。
 - **隔离 Obsidian 就绪**：9239 空闲、Obsidian 1.15.1 可用、agent-browser 0.45.0；真实实例持有每用户管道（禁用 obsidian CLI/按进程名杀进程）；应用内 Browse→Install 尚未实测。
+
+## 第 8 轮研究索引（2026-12-20，迭代 8：BL-004 配置错误横幅「打开设置」）
+
+| # | 报告 | 负责人 | 主题 |
+| --- | --- | --- | --- |
+| 51 | [R8 横幅流与配置错误审计](research/2026-12-20/51-r8-banner-flow-audit.md) | r8-banner-flow-auditor | `resolveStatusBanner` 9 级分支、错误来源、分类器正则与分支语义、首按钮回归风险 |
+| 52 | [R8 视图横幅审计](research/2026-12-20/52-r8-view-banner-audit.md) | r8-view-banner-auditor | 按钮 DOM 顺序/类/无障碍、`openPluginSettings`、测试夹具缺口、CSS 建议 |
+| 53 | [R8 设置保存重连流](research/2026-12-20/53-r8-settings-save-flow.md) | r8-settings-save-flow | 后端字段保存触发 `backendChanged()` 自动重连；G1 `actionError` 不清除等缺口 |
+| 54 | [R8 横幅文案/UX 审读](research/2026-12-20/54-r8-banner-copy-review.md) | r8-banner-copy-reviewer | 按钮标签/顺序/字段提示、分类先于显示、负向优先、高风险措辞边界 |
+| 55 | [R8 测试覆盖审计](research/2026-12-20/55-r8-test-coverage-audit.md) | r8-test-coverage-audit | 既有 62 条相关测试、11 处首按钮选择器、TDD 用例与夹具缺口 |
+| 56 | [R8 竞品错误交互](research/2026-12-20/56-r8-competitor-error-ux.md) | r8-competitor-error-ux | 错误横幅动作模式（配置类重试+设置、瞬态仅重试、无障碍 live region） |
+| 57 | [R8 错误消息矩阵](research/2026-12-20/57-r8-error-message-matrix.md) | r8-error-message-matrix | 50 条配置类/110 条非配置类可达消息矩阵与 7–8 组锚定正则 |
+| 58 | [R8 基线与包体预算](research/2026-12-20/58-r8-bundle-budget.md) | r8-bundle-budget | 迭代 7 后基线（40/481、87.39/80.48/90.07/87.39、282,801 B）与预估 |
+| 60 | [R8 QA 报告](research/2026-12-20/60-r8-qa.md) | r8-qa | 门禁、214/214 探针、D1/G1/G2 修复复核、pass-with-gaps |
+| 61 | [R8 事实核查](research/2026-12-20/61-r8-fact-check.md) | r8-fact-checker | 分类/视图/文档/数字核对与修复复检 |
+| 62 | [R8 包体审计](research/2026-12-20/62-r8-bundle-audit.md) | r8-bundle-auditor | 284,566→修复后 284,743 B、归因、余量 10,169 B/3.45% |
+| 63 | [R8 文档审计](research/2026-12-20/63-r8-docs-audit.md) | r8-docs-link-checker | README 英中对称、自动重连声明核实、措辞修正 |
+| 64 | [R8 发布卫生检查](research/2026-12-20/64-r8-release-check.md) | r8-release-checker | 范围/密钥/依赖/忽略规则——ready-to-commit |
+| 65 | [R8 回归面审计](research/2026-12-20/65-r8-regression-audit.md) | r8-regression-checker | 既有断言未削弱、首按钮顺序、新测试回退检测力 |
+
+### 第 8 轮关键发现
+
+- **配置类错误路由**：真实消息矩阵显示配置可修复错误集中在项目 ID/目录、T3 服务地址/后端模式、远程配对、CLI 路径/.cmd 启动器、远程缺项目 ID；协议 v2 过旧/版本不匹配、服务未运行、网络 TLS 超时、安全守卫（含高风险开关提示）应排除；拼接错误（`backend-manager.ts:246`）须负向优先（协议/版本不匹配 → 不显示设置；服务未运行+CLI 路径 → 显示设置）。
+- **截图行为**：`ready=true` 的配置类 `actionError`（远程缺项目 ID、未匹配项目、项目路径错误）此前无任何按钮；现在只显示「打开设置」（无重试）。`fallback-cli` 按原始原因分类；仅 CLI 模式重叠 Vault 新会话横幅此前显示无意义「重试」，现在显示「打开设置」并隐藏重试；自动 CLI 降级保留两者。
+- **保存即重连**：修改 `cliPath/projectPath/projectId/serverUrl/backendPreference` 保存后 `main.ts` `backendChanged()` → `resetForBackend()` → `check()` 自动重连并刷新横幅；`allowVaultNonApproval`/模型字段保存不重连，`actionError` 不被清除（BL-072）。
+- **可访问性**：横幅文字原用 `--text-error/--text-warning` 在默认浅色主题下对比度不足（约 3.89/2.73:1）；本轮改为 `--text-normal`、色调仅保留边框；`role="status"` 包裹按钮为既有问题（BL-070）；按钮加 `mod-cta` 主样式与 `aria-label`（label-in-name 保留可见文本前缀）。
+- **回归保护**：11 处既有视图测试以 `.t3c-banner-actions` 第一个按钮为「重试」，新按钮必须追加在重试之后；`StatusBanner.showSettings` 仅在 true 时输出以保留既有精确对象断言。

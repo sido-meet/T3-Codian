@@ -226,3 +226,20 @@ Turn 1 提示要求记住 `KV-MARKER-7421` 并仅回复 `EVAL-TURN-1`；Turn 2 �
 
 - 重跑：`node scripts/eval/t3-eval.mjs --provider codex --model minimax-cn/MiniMax-M3.1-Flash --out .autonomous-dev/eval/minimax-run-<ts>.json`（前置：本机 T3 Server 运行中、`codex` provider ready、目录含该模型、`t3` CLI 可用；离线检查 `--dry-run`/`--self-test`/`npx vitest run tests/t3-eval.test.ts`）。
 - 后续候选（待入 BACKLOG）：多轮 p50/p95 统计（`--repeat N`）、流式真 TTFT 观测、UI 缓存命中率展示、`turnTokenUsage` 解析与上游上下文用量口径对齐、审批行为矩阵、会话恢复成功率度量。
+
+## 第 8 轮变更后快照（2026-12-20，迭代 8，BL-004）
+
+变更范围：仅 UI/文案/测试（`src/ui/sidebar-model.ts`、`src/ui/ObsidianT3CodeView.ts`、`styles.css`、`tests/sidebar-model.test.ts`、`tests/sidebar-view.test.ts`、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`）——配置类错误横幅新增「打开设置」动作（7 组锚定正则 + 负向优先排除协议 v2 过旧/版本不匹配；`!ready` 错误、`input.error`、`threadError`、`fallback-cli` 原因分类；仅 CLI 模式重叠 Vault 新会话横幅显示设置并隐藏无效重试）；按钮 `t3c-banner-settings` 具有 `mod-cta`、`aria-label`、`title`，永不禁用并随横幅复位；横幅文字改 `--text-normal` 提升浅色主题对比度，色调仅保留边框。
+
+| 指标 | 第 7 轮后 | 第 8 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint | 0 / 0 | 0 / 0 | 持平 |
+| `lint:obsidian` | 0 errors / 1 warning | 0 errors / 1 warning（既有 `src/settings-tab.ts:6`） | 持平 |
+| 测试文件 / 用例 | 40 / 481 | **40 / 492** | +11（`sidebar-model` 15→22、`sidebar-view` 47→51） |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.39 / 80.48 / 90.07 / 87.39 | **87.51 / 80.60 / 90.24 / 87.51** | +0.12 / +0.12 / +0.17 / +0.12；`sidebar-model.ts` 100/97.64/100/100 |
+| `main.js` 字节 / 门禁余量 | 282,801 / 12,111 B（4.11%） | **284,743 / 10,169 B（3.45%）** | +1,942 B（分类器约 1.2 KB + 视图按钮/属性/测试） |
+| `styles.css` 字节 | 54,298 | **54,329** | +31 B（actions 换行 + 对比度修正） |
+| 运行时依赖 | 0 | 0 | 持平 |
+| 配置错误横幅 | 仅「重试」+ 外链；CLI 重叠新会话横幅显示无效重试 | **配置类显示「打开设置」主按钮（可同时有重试）；瞬态/上游/安全仅重试；仅 CLI 重叠 Vault 隐藏重试、显示设置** | BL-004 完成；文案/对比度同步 |
+
+验证缺口：未做隔离 Obsidian 桌面实测（240/300px 换行、默认/社区主题对比度、`app.setting.openTabById('t-three-codian')` 聚焦与返回、读屏对 `role="status"` 内按钮的播报）；TDD 红→绿日志不可从仓库独立复核（HEAD 缺少新导出/类名可静态证明测试在旧代码上会失败）；保存设置后的 `actionError` 清理/无变更重检缺口记为 BL-072；横幅 live region 重构记为 BL-070。
