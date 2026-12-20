@@ -62,15 +62,49 @@ A native Obsidian sidebar for [T3 Code](https://github.com/pingdotgg/t3code) —
 ## Requirements
 
 - **Obsidian 1.7.2 or later**, desktop only (Windows, macOS, Linux). Mobile is not supported.
-- **T3 Code**, running locally and exposing Orchestration Protocol v2, or an explicit HTTPS remote server that you pair with a one-time code (for example `t3 pair --tailscale` over Tailscale Serve). This plugin is a client; it does not start or bundle a T3 server.
-- **An agent signed in to T3 Code**, such as Codex, Claude Agent, or Antigravity.
-- **Node.js 22** only if you build from source.
+- **T3 Code with Orchestration Protocol v2**, running locally, or an explicit HTTPS remote server that you pair with a one-time code (for example `t3 pair --tailscale` over Tailscale Serve). Install the desktop app from [t3.codes/download](https://t3.codes/download) (macOS, Windows, Linux), a package manager (`brew install --cask t3-code`; `winget install T3Tools.T3Code`; `scoop install extras/t3code` after `scoop bucket add extras`; `.deb` from [T3 Code Releases](https://github.com/pingdotgg/t3code/releases); `yay -S t3code-bin`; Nix), or the `t3` CLI (`curl -fsSL https://t3.codes/install.sh | sh` on macOS/Linux; `irm https://t3.codes/install.ps1 | iex` in Windows PowerShell; or `npx t3@latest` without installing (requires Node.js)). The desktop app includes `t3` (**Settings → About → t3 command**); more channels and details are in the [upstream install docs](https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md). The v0.1.17 stable release and v0.1.18 nightly builds declare protocol 2 in source. This plugin is a client; it does not start or bundle a T3 server. T3-Codian does not install, bundle, or update T3 Code, AI agents, or Node.js; run these commands yourself.
+- **An agent signed in to T3 Code**, such as Codex, Claude Agent, or Antigravity — sign in through T3 Code **Settings → Providers** (or the Welcome page), or from a terminal with `claude auth login` (Claude Code) or `codex login` (Codex CLI).
+- **Node.js 22** if you build from source; the `npx t3@latest` option also requires Node.js.
+
+### Before you start: T3 Code self-check
+
+T3-Codian is a client for T3 Code. For the default local setup, confirm the following before installing the plugin. If you connect to a remote T3 Code server, T3 Code and the signed-in agent only need to be set up on the host — skip the local self-check and follow **Remote T3 Code (experimental)** below.
+
+- [ ] **T3 Code is installed and running.** Start the desktop app, or run `t3` (starts the server and opens the web app) or `t3 serve` (starts the server without opening the browser).
+- [ ] **The `t3` command is available** (local mode). On Windows the plugin looks for `%USERPROFILE%\.t3\bin\t3.cmd`. The desktop app includes `t3` and sets it up on first launch under **Settings → About → t3 command**, where you can add it to `PATH`.
+- [ ] **Orchestration Protocol v2 is declared.** Run `t3 --version` (if the command is not found, fix the `t3` command item first), then check the running server with the PowerShell snippet below (macOS/Linux note follows it): `orchestrationProtocolVersion` must be `2`. The v0.1.17 stable release and v0.1.18 nightly builds declare protocol 2 in source; if yours is older, run `t3 update` (updates the CLI and any installed background service only) or install a newer desktop build from [t3.codes/download](https://t3.codes/download).
+- [ ] **An agent is signed in.** Sign in through T3 Code **Settings → Providers** (or the Welcome page), or from a terminal with `claude auth login` (Claude Code) or `codex login` (Codex CLI).
+- [ ] **A project is registered in T3 Code**: your vault, or a separate code directory (for example with `t3 project add <path>` or in the T3 Code UI). If it overlaps the vault, keep the high-risk toggle off so sessions stay approval-required.
+
+In Windows PowerShell, check the running server:
+
+```powershell
+try {
+  $t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
+  $runtimePath = @((Join-Path $t3Home 'userdata\server-runtime.json'), (Join-Path $t3Home 'userdata\dev\server-runtime.json')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $runtimePath) { throw "server-runtime.json not found under $t3Home\userdata (start T3 Code first)" }
+  $runtime = Get-Content -LiteralPath $runtimePath -Raw | ConvertFrom-Json
+  Invoke-RestMethod "$($runtime.origin.TrimEnd('/'))/.well-known/t3/environment" -TimeoutSec 5 |
+    Select-Object serverVersion, orchestrationProtocolVersion
+} catch {
+  Write-Host "T3 Code self-check failed: $($_.Exception.Message)"
+}
+```
+
+The output must show `orchestrationProtocolVersion` = `2`; for example `serverVersion 0.1.18-nightly.20261219.6491` and `orchestrationProtocolVersion 2`. If the snippet prints `T3 Code self-check failed: ...`, start T3 Code and run it again. On macOS/Linux, read `origin` from `~/.t3/userdata/server-runtime.json` (or `$T3CODE_HOME/userdata/server-runtime.json`) and request `<origin>/.well-known/t3/environment`. Some dev setups use `userdata/dev/server-runtime.json` instead. `t3 status --json` reports only the `service`, `connect`, and `lan` fields and does not test the connection (`service.installed = false` does not mean the server is not running). `t3 update` updates the CLI and any installed background service only; update the desktop app through its own update flow or by installing a newer build.
 
 ## Installation
 
-T3-Codian is **not listed in Obsidian's Community Plugins directory yet**. Install it with BRAT or manually for now — both pull the same GitHub release assets.
+T3-Codian is listed in the Obsidian Community directory (plugin ID **`t-three-codian`**). Install it from **Settings → Community plugins → Browse**, or use one of the other options below.
 
-### Option A — BRAT (recommended)
+### Option A — Community plugins (recommended)
+
+1. Open **Settings → Community plugins** and click **Browse**.
+2. Search for **T3-Codian**, select **Install**, then **Enable**.
+
+The directory page is [community.obsidian.md/plugins/t-three-codian](https://community.obsidian.md/plugins/t-three-codian). The directory entry currently states that the plugin has not been manually reviewed by Obsidian staff.
+
+### Option B — BRAT
 
 1. Install and enable the **BRAT** community plugin.
 2. Run **BRAT: Add a beta plugin for testing** from the command palette.
@@ -79,7 +113,7 @@ T3-Codian is **not listed in Obsidian's Community Plugins directory yet**. Insta
 
 BRAT installs the latest GitHub release assets (`main.js`, `manifest.json`, `styles.css`).
 
-### Option B — Manual install
+### Option C — Manual install
 
 1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/sido-meet/T3-Codian/releases).
 2. Create `<your-vault>/.obsidian/plugins/t-three-codian/`.
@@ -88,7 +122,7 @@ BRAT installs the latest GitHub release assets (`main.js`, `manifest.json`, `sty
 
 > Test in a dedicated sandbox vault first, and back up `.obsidian` before replacing files.
 
-### Option C — From source
+### Option D — From source
 
 ```bash
 git clone https://github.com/sido-meet/T3-Codian.git
@@ -99,20 +133,31 @@ npm run build
 
 Copy the generated `main.js`, together with `manifest.json` and `styles.css`, into `.obsidian/plugins/t-three-codian/`.
 
-On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1) (`-DryRun` supported, backs up `data.json`, verifies SHA-256) and [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) to roll back. If an earlier local install still lives in `.obsidian/plugins/t3-codian` (the former plugin ID), the script refuses to deploy until you pass `-MigrateLegacy`, which backs up the old folder outside the vault, copies its `data.json` into the new folder, and removes the old one.
+On Windows you can use [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps1) (`-DryRun` supported, backs up existing plugin files and verifies SHA-256) and [scripts/rollback-obsidian.ps1](scripts/rollback-obsidian.ps1) to roll back. The scripts have no default vault: `-VaultPath` is required, so point it at a test vault unless you really intend to update your real vault. Both scripts work in Windows PowerShell 5.1 and PowerShell 7 (`pwsh`); on Windows PowerShell 5.1 use `powershell` instead of `pwsh`. From the repository root:
 
-### Community Plugins
+```powershell
+pwsh -NoProfile -File scripts/deploy-obsidian.ps1 -VaultPath 'C:\path\to\test-vault' -DryRun
+pwsh -NoProfile -File scripts/deploy-obsidian.ps1 -VaultPath 'C:\path\to\test-vault'
+pwsh -NoProfile -File scripts/rollback-obsidian.ps1 -VaultPath 'C:\path\to\test-vault' -Latest
+```
 
-Not listed yet. The plugin ID is **`t-three-codian`** and the directory entry will be published as **T3-Codian** once the submission is accepted. Until then, use BRAT or a manual install.
+If an earlier local install still lives in `.obsidian/plugins/t3-codian` (the former plugin ID), the script refuses to deploy until you pass `-MigrateLegacy`, which backs up the old folder outside the vault, copies its `data.json` into the new folder, and removes the old one.
 
 ## Quick start
 
-1. **Start T3 Code** on the same computer and sign in to at least one agent.
-2. **Register a project.** Add your vault — or a separate code directory — as a project in T3 Code. If the directory overlaps your vault, leave the high-risk permission toggle off so the plugin keeps approval-required.
+1. **Start T3 Code** on the same computer and sign in to at least one agent (open the desktop app, or run `t3` / `t3 serve`; if T3 Code is not set up yet, complete the self-check above first). For a remote server, T3 Code and the agent run on the host instead — see **Remote T3 Code (experimental)** below.
+2. **Register a project.** Add your vault — or a separate code directory — as a project in T3 Code (for example with `t3 project add <path>` or in the T3 Code UI; on a remote host, run it there). If the directory overlaps your vault, leave the high-risk permission toggle off so the plugin keeps approval-required.
 3. **Install the plugin** using one of the options above.
 4. **Open the sidebar** from the ribbon icon, or run the command **打开聊天面板** (*Open chat panel*).
 5. **Ask something.** Toggle the note button to attach the current note or selection, type `@` to mount another note, then press Enter.
 6. **Approve, copy, or insert.** Tool calls appear inline; finished replies can be copied as Markdown or inserted at the cursor.
+
+### First-run checklist
+
+- [ ] The sidebar shows no error or CLI-fallback banner. If it fell back to CLI, complete the T3 Code self-check above and click **重试** (*Retry*).
+- [ ] The **Agent** and **Model** pickers list the agent you signed in to and its models. Until real entries are chosen, the selection may show the plugin defaults (`codex` / `gpt-6-astra`); pick an available agent/model if those are missing.
+- [ ] Your vault (or separate code directory) is registered in T3 Code and matched by the plugin; if a send reports no registered project, set **T3 项目目录** / **T3 项目 ID** accordingly.
+- [ ] In a test vault, send a short message with a note attached and confirm that any note edit arrives as an approvable `t3c-edit` diff.
 
 ## Usage
 
@@ -163,10 +208,10 @@ Open **Settings → Community plugins → T3-Codian**. The plugin UI is currentl
 | Setting (UI label) | What it does |
 | --- | --- |
 | **后端连接模式** | Defaults to **RPC first + CLI fallback**. Use **CLI only** if you do not want WebSocket RPC. |
-| **T3 服务地址（可选）** | Leave empty to auto-discover the local runtime from `<T3CODE_HOME>/userdata/server-runtime.json`. A custom URL may be loopback (`127.0.0.1`, `localhost`, or `[::1]`) or an explicit `https://` remote server (for example a Tailscale Serve address); plain `http://` is only allowed on loopback. Remote servers must be paired below and require **T3 项目 ID**. |
-| **T3 CLI 路径** | Windows defaults to `%USERPROFILE%\.t3\bin\t3.cmd`; other platforms use `t3` from `PATH`. |
+| **T3 服务地址（可选）** | Leave empty to auto-discover the local runtime from `<T3CODE_HOME>/userdata/server-runtime.json` (or `userdata/dev/server-runtime.json`; `T3CODE_HOME` defaults to `~/.t3`). A custom URL may be loopback (`127.0.0.1`, `localhost`, or `[::1]`) or an explicit `https://` remote server (for example a Tailscale Serve address); plain `http://` is only allowed on loopback. Remote servers must be paired below and require **T3 项目 ID**. |
+| **T3 CLI 路径** | Windows defaults to `%USERPROFILE%\.t3\bin\t3.cmd`; other platforms search `~/.local/bin/t3`, `/usr/local/bin/t3`, and `/opt/homebrew/bin/t3`, then `PATH`. |
 | **T3 项目目录** | Empty means the vault root. Set an absolute path to bind a separate project outside the vault. For remote servers this directory is still used for local context and edit review only. |
-| **T3 项目 ID** | Optional for local RPC servers (resolved by directory); **required for remote servers** and recommended in CLI mode to avoid matching a parent project. |
+| **T3 项目 ID** | Optional for local RPC servers, which match a registered project by exact directory path. **Required for remote servers and in CLI mode** (including CLI fallback). Set it explicitly for local RPC if your directory is nested under a registered project; in CLI mode it also avoids resolving to a parent project. |
 | **允许在知识库目录使用非「需要审批」权限（高风险）** | Off by default. While the T3 project overlaps the vault, only approval-required is allowed. Enabling this unlocks auto-accept-edits, auto, and full-access modes, including for new sessions; the agent may edit notes without per-action confirmation. Only enable it for isolated code directories or repositories you trust. |
 | **默认 Provider 实例 ID** | Provider instance used for new sessions, for example `codex`. |
 | **默认模型** | Model used for new sessions, for example `gpt-6-astra`. |
@@ -178,19 +223,21 @@ Open **Settings → Community plugins → T3-Codian**. The plugin UI is currentl
 By default T3-Codian talks to a local T3 Code server. You can also connect to an explicit remote T3 Code server over HTTPS (for example a `t3 pair --tailscale --scope orchestration:read --scope orchestration:operate` pairing URL on the host):
 
 1. Put the host and this computer in the same tailnet (or share the host both ways) so the host's MagicDNS name resolves and is reachable; `t3 pair --tailscale` publishes the running server over Tailscale Serve HTTPS on a dedicated port.
-2. Paste the pairing URL (or the 12-character code with the `https://` origin already saved) into **手动一次性配对码** and click **配对连接**. The plugin verifies `/.well-known/t3/environment` (protocol v2), exchanges the code for a memory-only Bearer token narrowed to `orchestration:read` and `orchestration:operate`, and opens a `wss://` RPC connection.
+2. Open the T3-Codian sidebar at least once first (ribbon icon or command **打开聊天面板**); pairing from settings requires an open chat panel. Paste the pairing URL (or the 12-character code with the `https://` origin already saved) into **手动一次性配对码** and click **配对连接**. The plugin verifies `/.well-known/t3/environment` (protocol v2), exchanges the code for a memory-only Bearer token narrowed to `orchestration:read` and `orchestration:operate`, and opens a `wss://` RPC connection.
 3. Remote servers are RPC-only: they never use the local `t3` CLI for sign-in or fallback, and you must fill **T3 项目 ID**. Plain `http://` remote URLs are rejected.
 4. Cross-machine boundary: the Agent's terminal and file tools only see the **host's** file system. Your local vault is shared only as Context Pack text you send, and `t3c-edit` proposals still require local Diff approval before writing. Pair again after restarting Obsidian; the host can list and revoke sessions with `t3 auth session list` / `t3 auth session revoke`.
 
 ## Privacy & security
 
+- **Account required.** Full functionality requires T3 Code and a signed-in AI agent provider account (for example OpenAI/Codex or Anthropic/Claude). T3-Codian itself has no account system; agent providers may charge for usage under their own terms. T3-Codian is free and open source (MIT).
+- **Security reports.** Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 - **Default read-only; Agent writes need approval.** Notes are resolved through Obsidian's API and the vault file list. The plugin never edits a note on its own: agent writes go only through `t3c-edit` proposals you approve in the Diff review (see **Structured native edits** above). You can also insert a reply or a history reply yourself via the editor API; those edits are undoable with Ctrl/Cmd+Z.
 - **Explicit sends only.** A request contains your message plus the note or selection you attached (capped at 8,000 characters). It goes to the configured T3 Code server (local by default, or the explicit remote server you paired), which forwards it to the provider you configured there.
 - **No persisted credentials; local metadata in plugin data.** Local CLI-issued session tickets are short-lived; a remote pairing token is a memory-only Bearer token with the server-provided expiry (normally about 30 days) and is dropped when the plugin reloads. Pairing codes are not written to `data.json`, the vault, or logs. Plugin `data.json` stores settings, session snapshots (keyed by vault path and project ID or path; tabs, thread IDs, drafts, note paths, anchored refs, context mode, relation depth, include-current-note flag, knowledge binding, model selection and whether it was set explicitly, and extra options), knowledge-session metadata (bindings, note/project paths, task titles, status, approved output paths and kinds, last-visited times), and the last 100 edit-audit entries (paths, times, proposal IDs, kinds, results, undoable flags). Note bodies are not stored.
 - **Vault overlap guard (high-risk unlock off by default).** If the bound project is the vault root, sends in non-approval runtime modes are blocked while `approval-required` sessions can still send; in RPC mode new sessions default to `approval-required`, while in CLI fallback **new** sessions on an overlapping vault are blocked (CLI threads follow the T3 Code project default and cannot be set to approval-required by the plugin). An explicit high-risk plugin setting unlocks the other modes; leave it off unless you trust the project with direct note edits.
 - **Sanitized rendering.** Assistant Markdown is pre-sanitized and DOM-hardened; executable fences and unsafe embeds are blocked. Very large replies fall back to plain text.
 - **Network access.** By default the plugin only contacts loopback addresses on this computer (`127.0.0.1`, `localhost`, or `[::1]`). If you explicitly configure an `https://` remote T3 Code server (or paste a remote pairing URL), the plugin contacts only that origin over HTTPS/WSS; plain `http://` remote origins are rejected. It checks the configured T3 Code server over HTTP (`/.well-known/t3/environment`, `/api/auth/session`, `/oauth/token`, `/api/auth/websocket-ticket/rpc` (with `/api/auth/websocket-ticket` fallback), `/api/orchestration/shell` and `/api/orchestration/threads/.../bounded`), streams over WebSocket (`/ws` for local, `wss://…/ws` for remote), and—in local mode only—falls back to the local `t3` CLI. Your messages and attachments are sent to the configured T3 Code server, which forwards them to the AI provider you configured there (Codex, Claude Agent, Antigravity, or another ACP agent). The plugin does not contact any other server. The **在 T3 Code 中调整权限** link opens `https://app.t3.codes` in your browser only when you click it.
-- **Files outside the vault.** In local mode, to find and drive the local T3 Code runtime, the plugin reads `<T3CODE_HOME>/userdata/server-runtime.json` (or `userdata/dev/server-runtime.json`) and the T3 CLI launcher (the configured path; on Windows `%USERPROFILE%\.t3\bin\t3.cmd` or `t3.exe` and the bundled T3 desktop `resources\t3.exe`; elsewhere `~/.local/bin/t3`, `/usr/local/bin/t3`, `/opt/homebrew/bin/t3`, or `t3` from `PATH`). It launches the T3 CLI (`t3 auth session issue` / `revoke`, and CLI-fallback thread commands) with `shell: false`, and on Windows may run `taskkill.exe` to stop a timed-out or cancelled CLI process. In remote mode it does not read the local runtime file or launch the local T3 CLI. It also resolves the real path of the vault and of the configured T3 project directory to detect overlap. When you open the Skills panel or confirm installing the bundled Knowledge-work Skills, it checks for and (after confirmation) writes `SKILL.md` files at `<workspace>/.agents/skills/<skill-id>/SKILL.md`; if the bound local workspace is outside the vault, those files are read/written outside the vault. No other files outside the vault are accessed.
+- **Files outside the vault.** In local mode, to find and drive the local T3 Code runtime, the plugin reads `<T3CODE_HOME>/userdata/server-runtime.json` (or `userdata/dev/server-runtime.json`) and the T3 CLI launcher (the configured path; on Windows `%USERPROFILE%\.t3\bin\t3.cmd` or `t3.exe` and the bundled T3 desktop `resources\t3.exe`; elsewhere `~/.local/bin/t3`, `/usr/local/bin/t3`, `/opt/homebrew/bin/t3`, or `t3` from `PATH`). It launches the T3 CLI (`t3 auth session issue` / `revoke`, and CLI-fallback thread commands) with `shell: false`, and on Windows may run `taskkill.exe` to stop a timed-out or cancelled CLI process. In remote mode it does not read the local runtime file or launch the local T3 CLI. It also resolves the real path of the vault and of the configured T3 project directory to detect overlap. When you open the Skills panel or confirm installing the bundled Knowledge-work Skills, it checks for and (after confirmation) writes `SKILL.md` files at `<workspace>/.agents/skills/<skill-id>/SKILL.md` so T3 Code can load them as agent skills; if the bound local workspace is outside the vault, those files are read/written outside the vault. Beyond the paths listed above, the plugin reads or writes no other files outside the vault.
 - **No telemetry.** The plugin contains no analytics, crash reporting, ads, or self-update mechanism, and no background network calls beyond the configured T3 Code connection (loopback, or the explicit HTTPS remote origin you paired).
 
 <picture>
@@ -204,11 +251,14 @@ By default T3-Codian talks to a local T3 Code server. You can also connect to an
 
 | Symptom | What to check |
 | --- | --- |
-| **No service found / automatic CLI fallback** | Confirm T3 Code is running. If it listens on a custom port, set **T3 服务地址** (for example `http://127.0.0.1:3425`) and save. Then click **Retry** in the banner. |
-| **"Orchestration protocol v2 is not supported"** | The local T3 Code is too old. Upgrade to a build that reports `orchestrationProtocolVersion === 2`. |
+| **No service found / automatic CLI fallback** | Confirm T3 Code is installed and running (open the desktop app, or run `t3` / `t3 serve`), then run the self-check above. If the server listens on a custom port, set **T3 服务地址** (for example `http://127.0.0.1:<port>`) and click **保存设置** (*Save settings*). Then click **重试** (*Retry*) in the banner. |
+| **"本地 T3 Code 服务不支持 Orchestrator 协议 v2。"** (*The local T3 Code server does not support Orchestrator protocol v2.*) | The T3 Code server is too old. Upgrade the CLI with `t3 update` (updates the CLI and any installed background service only), or install a newer desktop app from [t3.codes/download](https://t3.codes/download) — the v0.1.17 stable release and v0.1.18 nightly builds declare protocol 2 in source — then re-run the self-check above. For remote servers the message starts with `远程 T3 Code 服务不支持 Orchestrator 协议 v2。`, and the upgrade applies on the host. |
+| **No agents or models available** | T3 Code has no signed-in agent. The plugin may show "尚未发现可用 Provider；请先在 T3 Code 中完成配置并连接。" (*No provider found; configure and connect one in T3 Code first.*) or "当前模型 … 未在目录中找到" (*the current model was not found in the catalog*). Sign in through T3 Code **Settings → Providers** (or the Welcome page), or run `claude auth login` (Claude Code) or `codex login` (Codex CLI) in a terminal, then reopen the chat panel or reload Obsidian. Pick an available agent and model, or update **默认 Provider 实例 ID** / **默认模型** and click **保存设置** (*Save settings*). |
+| **`t3` command not found / CLI fallback fails** | The plugin launches the CLI path from **T3 CLI 路径** (Windows default `%USERPROFILE%\.t3\bin\t3.cmd`; macOS/Linux default `t3` from `PATH`). In RPC mode, when the setting is literally `t3`, macOS/Linux additionally checks `~/.local/bin/t3`, `/usr/local/bin/t3`, and `/opt/homebrew/bin/t3` first. A missing CLI shows up as "无法运行 T3 CLI，请检查插件设置中的 CLI 路径。" (*cannot run the T3 CLI; check the CLI path in settings*). The T3 Code desktop app includes `t3`: open **Settings → About → t3 command**, click **Add to PATH**, then reopen Obsidian. To install the CLI yourself, run `irm https://t3.codes/install.ps1 \| iex` in Windows PowerShell or `curl -fsSL https://t3.codes/install.sh \| sh` on macOS/Linux; you can also point **T3 CLI 路径** at the executable directly. |
 | **Pairing code cannot switch to RPC in CLI-only mode** | CLI-only mode does not open WebSocket RPC. Switch **后端连接模式** to **RPC first + CLI fallback**, save, then pair. |
 | **Send is disabled and asks for approval** | The bound project overlaps the vault. In RPC mode, switch this session to `approval-required` in the permission popover or open a new session. In CLI fallback, restore RPC or use an existing `approval-required` session; new CLI sessions on an overlapping vault are blocked. Alternatively point **T3 项目目录** and the T3 Code project at a directory outside the vault, or explicitly enable the high-risk plugin setting if you accept the risk. |
-| **"The directory resolved to another project"** | Make **T3 项目目录** and **T3 项目 ID** point at the same registered project. |
+| **Project not registered** | Sending reports "未匹配到已注册的 T3 项目…" or "请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。". Register the directory in T3 Code on the host (`t3 project add <path>` or the T3 Code UI), then make **T3 项目目录** / **T3 项目 ID** match that project. Remote servers and CLI mode (including CLI fallback) require a project ID. |
+| **Directory resolved to another project** | The plugin reports "当前目录解析到了其他项目…" (*The current directory resolved to another project…*). Make **T3 项目目录** and **T3 项目 ID** point at the same registered project. |
 
 ## Development
 
@@ -216,6 +266,7 @@ By default T3-Codian talks to a local T3 Code server. You can also connect to an
 npm ci
 npm run typecheck
 npm run lint
+npm run lint:obsidian
 npm run test:coverage
 npm run build
 ```
@@ -231,8 +282,8 @@ Project documentation is currently in Chinese: [PRD](docs/PRD.md) · [Architectu
 
 ## Contributing
 
-Issues and focused pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Every PR must include real typecheck, lint, test, and build output — see the pull request template.
+Issues and focused pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Every PR must include real typecheck, lint, lint:obsidian, test:coverage, and build output — see the pull request template. Please report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
 ## License
 
-[MIT](LICENSE) © 2026 T3-Codian Team
+[MIT](LICENSE) © 2026 T3-Codian Team. T3-Codian is an independent project and is not affiliated with or endorsed by T3 Tools, Inc. (T3 Code) or Obsidian.

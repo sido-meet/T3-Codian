@@ -1,6 +1,38 @@
+<#
+.SYNOPSIS
+Restores T3-Codian plugin files from a backup created by deploy-obsidian.ps1.
+
+.DESCRIPTION
+Verifies every backup manifest entry with SHA-256 before writing, then restores the
+files into <vault>\.obsidian\plugins\t-three-codian and verifies them again.
+-VaultPath is required and has no default; prefer a throwaway test vault.
+
+.PARAMETER VaultPath
+Required. Path to the target Obsidian vault. There is no default; pass a test vault
+unless you really intend to update your real Obsidian vault.
+
+.PARAMETER BackupDir
+Path to a specific backup folder containing backup-manifest.json. When omitted with
+-Latest, the newest valid backup under BackupRoot is used.
+
+.PARAMETER BackupRoot
+Directory searched for backups when -Latest is used. Defaults to %LOCALAPPDATA%\T3-Codian\backups.
+
+.PARAMETER Latest
+Selects the most recent backup folder under BackupRoot that contains backup-manifest.json.
+
+.PARAMETER DryRun
+Verifies backup integrity and prints what would be restored without writing anything.
+
+.EXAMPLE
+pwsh -NoProfile -File .\scripts\rollback-obsidian.ps1 -VaultPath 'C:\path\to\test-vault' -Latest -DryRun
+
+.NOTES
+Compatible with Windows PowerShell 5.1 and PowerShell 7+.
+#>
 [CmdletBinding()]
 param(
-  [string]$VaultPath = 'E:\Documents\Obsidian-Vault',
+  [string]$VaultPath = '',
   [string]$BackupDir = '',
   [string]$BackupRoot = (Join-Path $env:LOCALAPPDATA 'T3-Codian\backups'),
   [switch]$Latest,
@@ -8,6 +40,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($VaultPath)) { throw "Missing required -VaultPath. Pass -VaultPath <path-to-vault> explicitly; use a throwaway test vault unless you really intend to update your real Obsidian vault (target plugin folder: <vault>\.obsidian\plugins\t-three-codian)." }
 
 $TargetPluginDir = Join-Path $VaultPath '.obsidian\plugins\t-three-codian'
 
@@ -18,7 +52,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $VaultPath '.obsidian') -PathType Co
   throw "Target does not look like an Obsidian Vault (missing '.obsidian' folder): $VaultPath"
 }
 
-if (-not $BackupDir) {
+if ([string]::IsNullOrWhiteSpace($BackupDir)) {
   if (-not $Latest) {
     throw 'Specify -BackupDir <path> or -Latest to select the most recent backup.'
   }
@@ -64,6 +98,8 @@ foreach ($entry in $RestoreFiles) {
 
 if ($DryRun) {
   Write-Output '[rollback-obsidian] DRY RUN (zero writes performed)'
+  Write-Output '  WARNING: A real run restores backup files into the plugin folder shown below. Unless this is a throwaway test vault, it modifies your real Obsidian vault; keep -DryRun or point -VaultPath at a test vault.'
+  Write-Output "  Target vault     : $VaultPath"
   Write-Output "  Backup dir : $BackupDir"
   Write-Output "  Target dir : $TargetPluginDir"
   foreach ($entry in $RestoreFiles) {
