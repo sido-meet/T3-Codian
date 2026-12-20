@@ -14,6 +14,8 @@ import type {
   ProviderWorkspaceSnapshot,
   RuntimeRequestItem,
   ThreadDetail,
+  TokenUsageBreakdown,
+  TokenUsageTotals,
   TurnItemSummary,
 } from './backend';
 import type { CliThread } from './cli';
@@ -28,6 +30,10 @@ function str(v: unknown): string | undefined {
 
 function num(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function nonNegNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
 }
 
 function parseOptionDescriptor(raw: unknown): ModelOptionDescriptor | undefined {
@@ -330,7 +336,7 @@ export function parseShellSnapshot(raw: unknown): {
 
 function buildContextSnapshot(
   raw: Record<string, unknown>,
-  source: 'providerTurn' | 'providerThread',
+  source: 'providerTurn' | 'providerThread' | 'contextTransfer',
 ): ContextUsageSnapshot | undefined {
   const usedTokens = num(raw.usedTokens);
   if (usedTokens === undefined) return undefined;
@@ -352,8 +358,96 @@ function buildContextSnapshot(
   };
 }
 
-function findLatestTurnUsage(turns: unknown[], filterPtId?: string): ContextUsageSnapshot | undefined {
-  let latestTurnUsage: ContextUsageSnapshot | undefined;
+const TURN_USAGE_FIELDS = [
+  'inputTokens',
+  'cachedInputTokens',
+  'outputTokens',
+  'reasoningTokens',
+  'cacheCreationTokens',
+] as const;
+
+function parseUsageStatus(raw: unknown): string | undefined {
+  if (raw == null) return undefined;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  return 'unknown';
+}
+
+function parseTurnTokenUsage(
+  raw: unknown,
+): { parsed: NonNullable<TokenUsageBreakdown['latestTurn']>; hasNumber: boolean; rawStatus: unknown } | undefined {
+  const rec = record(raw);
+  const parsed: NonNullable<TokenUsageBreakdown['latestTurn']> = {};
+  let hasNumber = false;
+  for (const key of TURN_USAGE_FIELDS) {
+    const value = nonNegNum(rec[key]);
+    if (value !== undefined) {
+      parsed[key] = value;
+      hasNumber = true;
+    }
+  }
+  const rawStatus = rec.usageStatus;
+  const usageStatus = parseUsageStatus(rawStatus);
+  if (!hasNumber && (usageStatus === undefined || usageStatus === 'complete' || usageStatus === 'unknown')) {
+    return undefined;
+  }
+  if (usageStatus !== undefined) parsed.usageStatus = usageStatus;
+  if (Array.isArray(rec.models)) {
+    const models = rec.models.filter((m): m is string => typeof m === 'string' && m.length > 0);
+    if (models.length > 0) parsed.models = models;
+  }
+  return { parsed, hasNumber, rawStatus };
+}
+
+function isSessionStatusEligible(rawStatus: unknown): boolean {
+  if (rawStatus == null) return true;
+  return typeof rawStatus === 'string' && rawStatus.trim() === 'complete';
+}
+
+function sumSessionTurnUsage(turns: unknown[], filterPtId?: string): TokenUsageBreakdown['session'] | undefined {
+  const totals: TokenUsageTotals = {};
+  const seenIds = new Set<string>();
+  let count = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = record(turns[i]);
+    const ptId = str(turn.providerThreadId);
+    if (filterPtId && ptId && ptId !== filterPtId) continue;
+    const id = str(turn.id);
+    if (id) {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+    }
+    const entry = parseTurnTokenUsage(turn.turnTokenUsage);
+    if (!entry || !entry.hasNumber) continue;
+    if (!isSessionStatusEligible(entry.rawStatus)) continue;
+    for (const key of TURN_USAGE_FIELDS) {
+      const value = entry.parsed[key];
+      if (value !== undefined) totals[key] = (totals[key] ?? 0) + value;
+    }
+    count++;
+  }
+  if (count === 0) return undefined;
+  return { ...totals, turns: count };
+}
+
+function buildUsageBreakdown(
+  latestTurnRaw: unknown,
+  turns: unknown[],
+  filterPtId?: string,
+): TokenUsageBreakdown | undefined {
+  const latestTurn = parseTurnTokenUsage(latestTurnRaw)?.parsed;
+  const session = sumSessionTurnUsage(turns, filterPtId);
+  if (!latestTurn && !session) return undefined;
+  return {
+    ...(latestTurn ? { latestTurn } : {}),
+    ...(session ? { session } : {}),
+  };
+}
+
+function findLatestTurnEntry(
+  turns: unknown[],
+  filterPtId?: string,
+): { snap: ContextUsageSnapshot; turn: Record<string, unknown> } | undefined {
+  let latestEntry: { snap: ContextUsageSnapshot; turn: Record<string, unknown> } | undefined;
   let latestUpdatedMs = -1;
   for (const rawTurn of turns) {
     const turn = record(rawTurn);
@@ -365,10 +459,10 @@ function findLatestTurnUsage(turns: unknown[], filterPtId?: string): ContextUsag
     const orderKey = Number.isNaN(ts) ? 0 : ts;
     if (orderKey >= latestUpdatedMs) {
       latestUpdatedMs = orderKey;
-      latestTurnUsage = snap;
+      latestEntry = { snap, turn };
     }
   }
-  return latestTurnUsage;
+  return latestEntry;
 }
 
 /**
@@ -383,15 +477,21 @@ export function extractContextUsage(projectionRaw: unknown): ContextUsageSnapsho
   const activePtId = str(thread.activeProviderThreadId);
   const turns = Array.isArray(proj.providerTurns) ? proj.providerTurns : [];
 
-  const latestTurnUsage = findLatestTurnUsage(turns, activePtId)
-    ?? (activePtId ? findLatestTurnUsage(turns) : undefined);
-  if (latestTurnUsage) return latestTurnUsage;
+  const activeEntry = activePtId ? findLatestTurnEntry(turns, activePtId) : undefined;
+  const latestEntry = activePtId ? activeEntry ?? findLatestTurnEntry(turns) : findLatestTurnEntry(turns);
+  if (latestEntry) {
+    const filterPtId = activeEntry
+      ? activePtId
+      : (str(latestEntry.turn.providerThreadId) || activePtId || undefined);
+    const breakdown = buildUsageBreakdown(latestEntry.turn.turnTokenUsage, turns, filterPtId);
+    return breakdown ? { ...latestEntry.snap, usageBreakdown: breakdown } : latestEntry.snap;
+  }
 
   const transfers = Array.isArray(proj.contextTransfers) ? proj.contextTransfers : [];
   for (let i = transfers.length - 1; i >= 0; i--) {
     const tr = record(transfers[i]);
     if (tr.sourceTokenUsage) {
-      const snap = buildContextSnapshot(record(tr.sourceTokenUsage), 'providerTurn');
+      const snap = buildContextSnapshot(record(tr.sourceTokenUsage), 'contextTransfer');
       if (snap) return snap;
     }
   }
@@ -991,9 +1091,11 @@ export function reduceThreadStreamItem(
     const existingTurns = (Array.isArray(acc.rawProjection.providerTurns) ? acc.rawProjection.providerTurns : [])
       .map(t => record(t));
     const prevTurn = id ? existingTurns.find(t => str(t.id) === id) : undefined;
-    const mergedPayload = payload.tokenUsage == null && prevTurn?.tokenUsage != null
-      ? { ...payload, tokenUsage: prevTurn.tokenUsage }
-      : payload;
+    const mergedPayload = {
+      ...payload,
+      ...(payload.tokenUsage == null && prevTurn?.tokenUsage != null ? { tokenUsage: prevTurn.tokenUsage } : {}),
+      ...(payload.turnTokenUsage == null && prevTurn?.turnTokenUsage != null ? { turnTokenUsage: prevTurn.turnTokenUsage } : {}),
+    };
     const nextTurns = id
       ? upsertById(existingTurns as Array<{ id: string }>, mergedPayload as { id: string })
       : [...existingTurns, mergedPayload];

@@ -433,7 +433,7 @@ describe('protocol-v2 normalizers', () => {
     // Context transfer fallback
     expect(extractContextUsage({
       contextTransfers: [{ sourceTokenUsage: { usedTokens: 80, maxTokens: 200 } }],
-    })).toMatchObject({ status: 'available', usedTokens: 80, percent: 40, source: 'providerTurn' });
+    })).toMatchObject({ status: 'available', usedTokens: 80, percent: 40, source: 'contextTransfer' });
 
     // 2. ProviderThread fallback
     expect(extractContextUsage({
@@ -815,5 +815,907 @@ describe('protocol-v2 normalizers', () => {
     const res = reduceThreadStreamItem(acc, { kind: 'snapshot-required' }, 'th-init');
     expect(res.resyncRequired).toBe(true);
     expect(res.detail).toBeUndefined();
+  });
+});
+
+describe('context usage breakdown (BL-066)', () => {
+  const MODELS = ['minimax-cn/MiniMax-M3.1-Flash'];
+  const turnTokenUsage = (overrides: Record<string, unknown> = {}) => ({
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    cacheCreationTokens: 0,
+    usageScope: 'main_agent',
+    hasSubagents: false,
+    models: MODELS,
+    usageStatus: 'complete',
+    ...overrides,
+  });
+  const tokenUsage = (
+    inputTokens: number,
+    cachedInputTokens: number,
+    outputTokens: number,
+    updatedAt: string,
+    usedTokens = inputTokens + outputTokens,
+  ) => ({
+    usedTokens,
+    maxTokens: 950000,
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+    reasoningOutputTokens: 0,
+    cacheCreationTokens: null,
+    updatedAt,
+  });
+
+  it('derives usageBreakdown latestTurn and session from two real-shaped provider turns', () => {
+    const usage = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'turn-1',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          tokenUsage: tokenUsage(15119, 189, 8, '2026-12-20T09:00:01.000Z', 15127),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 15119, cachedInputTokens: 189, outputTokens: 8 }),
+        },
+        {
+          id: 'turn-2',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          tokenUsage: tokenUsage(18411, 18391, 9, '2026-12-20T09:00:03.000Z', 18420),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 18411, cachedInputTokens: 18391, outputTokens: 9 }),
+        },
+      ],
+    });
+    // Top-level snapshot stays the latest response (not the turn cumulative).
+    expect(usage).toMatchObject({
+      status: 'available',
+      usedTokens: 18420,
+      maxTokens: 950000,
+      inputTokens: 18411,
+      cachedInputTokens: 18391,
+      outputTokens: 9,
+      reasoningOutputTokens: 0,
+      source: 'providerTurn',
+      updatedAt: '2026-12-20T09:00:03.000Z',
+    });
+    expect(usage.percent).toBeCloseTo((18420 / 950000) * 100);
+    expect(usage.usageBreakdown?.latestTurn).toStrictEqual({
+      inputTokens: 18411,
+      cachedInputTokens: 18391,
+      outputTokens: 9,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      usageStatus: 'complete',
+      models: MODELS,
+    });
+    expect(usage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 33530,
+      cachedInputTokens: 18580,
+      outputTokens: 17,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 2,
+    });
+  });
+
+  it('keeps top-level response usage separate from latestTurn on a tool turn', () => {
+    const usage = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-2' },
+      providerTurns: [
+        {
+          id: 'turn-tool',
+          providerThreadId: 'pt-2',
+          status: 'completed',
+          tokenUsage: tokenUsage(16870, 16640, 11, '2026-12-20T09:00:27.000Z', 16881),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 33645, cachedInputTokens: 20992, outputTokens: 48 }),
+        },
+      ],
+    });
+    expect(usage).toMatchObject({
+      status: 'available',
+      usedTokens: 16881,
+      maxTokens: 950000,
+      inputTokens: 16870,
+      cachedInputTokens: 16640,
+      outputTokens: 11,
+      reasoningOutputTokens: 0,
+      source: 'providerTurn',
+      updatedAt: '2026-12-20T09:00:27.000Z',
+    });
+    expect(usage.percent).toBeCloseTo((16881 / 950000) * 100);
+    expect(usage.usageBreakdown?.latestTurn).toStrictEqual({
+      inputTokens: 33645,
+      cachedInputTokens: 20992,
+      outputTokens: 48,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      usageStatus: 'complete',
+      models: MODELS,
+    });
+    expect(usage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 33645,
+      cachedInputTokens: 20992,
+      outputTokens: 48,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+  });
+
+  it('exposes usageBreakdown through parseThreadSnapshot', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 5,
+      projection: {
+        thread: { id: 'th-1', title: 'T', status: 'waiting', activeProviderThreadId: 'pt-1' },
+        messages: [],
+        turnItems: [],
+        providerTurns: [
+          {
+            id: 'turn-1',
+            providerThreadId: 'pt-1',
+            status: 'completed',
+            tokenUsage: tokenUsage(15119, 189, 8, '2026-12-20T09:00:01.000Z', 15127),
+            turnTokenUsage: turnTokenUsage({ inputTokens: 15119, cachedInputTokens: 189, outputTokens: 8 }),
+          },
+        ],
+        providerThreads: [],
+      },
+    }, 'th-1');
+    expect(snapshot.detail.contextUsage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 15119 });
+    expect(snapshot.detail.contextUsage.usageBreakdown?.session).toMatchObject({ inputTokens: 15119, turns: 1 });
+    expect(snapshot.detail).not.toHaveProperty('usageBreakdown');
+  });
+
+  it('filters session and latest turn by activeProviderThreadId and follows the selected thread on fallback', () => {
+    const active = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 't1',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          tokenUsage: tokenUsage(100, 50, 10, '2026-12-20T09:00:01.000Z', 110),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 }),
+        },
+        {
+          id: 't2',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          tokenUsage: tokenUsage(120, 60, 12, '2026-12-20T09:00:02.000Z', 132),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 120, cachedInputTokens: 60, outputTokens: 12 }),
+        },
+        {
+          id: 't3',
+          providerThreadId: 'pt-2',
+          status: 'completed',
+          tokenUsage: tokenUsage(800, 700, 100, '2026-12-20T09:00:09.000Z', 900),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 800, cachedInputTokens: 700, outputTokens: 100 }),
+        },
+      ],
+    });
+    expect(active).toMatchObject({ usedTokens: 132, inputTokens: 120, source: 'providerTurn', updatedAt: '2026-12-20T09:00:02.000Z' });
+    expect(active.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 120, cachedInputTokens: 60, outputTokens: 12 });
+    expect(active.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 220,
+      cachedInputTokens: 110,
+      outputTokens: 22,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 2,
+    });
+
+    // Active thread has no turn usage -> fallback picks any turn, session follows that turn's thread.
+    const fallback = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-missing' },
+      providerTurns: [
+        {
+          id: 'old-1',
+          providerThreadId: 'pt-old',
+          tokenUsage: tokenUsage(100, 20, 5, '2026-12-20T09:00:01.000Z', 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 20, outputTokens: 5 }),
+        },
+        {
+          id: 'old-2',
+          providerThreadId: 'pt-old',
+          tokenUsage: tokenUsage(200, 40, 7, '2026-12-20T09:00:02.000Z', 207),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 200, cachedInputTokens: 40, outputTokens: 7 }),
+        },
+      ],
+    });
+    expect(fallback).toMatchObject({ usedTokens: 207, updatedAt: '2026-12-20T09:00:02.000Z' });
+    expect(fallback.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 200 });
+    expect(fallback.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 300,
+      cachedInputTokens: 60,
+      outputTokens: 12,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 2,
+    });
+
+    // Cross-thread fallback: selected turn on pt-A -> session only sums pt-A turns, never pt-B.
+    const crossThread = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-new' },
+      providerTurns: [
+        {
+          id: 'a-1',
+          providerThreadId: 'pt-A',
+          tokenUsage: tokenUsage(100, 20, 5, '2026-12-20T09:00:01.000Z', 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 20, outputTokens: 5 }),
+        },
+        {
+          id: 'b-1',
+          providerThreadId: 'pt-B',
+          tokenUsage: tokenUsage(500, 400, 50, '2026-12-20T09:00:05.000Z', 550),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 500, cachedInputTokens: 400, outputTokens: 50 }),
+        },
+        {
+          id: 'a-2',
+          providerThreadId: 'pt-A',
+          tokenUsage: tokenUsage(300, 80, 7, '2026-12-20T09:00:09.000Z', 307),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 300, cachedInputTokens: 80, outputTokens: 7 }),
+        },
+      ],
+    });
+    expect(crossThread).toMatchObject({ usedTokens: 307, updatedAt: '2026-12-20T09:00:09.000Z' });
+    expect(crossThread.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 300 });
+    expect(crossThread.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 400,
+      cachedInputTokens: 100,
+      outputTokens: 12,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 2,
+    });
+
+    // No activeProviderThreadId -> latest turn's thread bounds the session.
+    const noActive = extractContextUsage({
+      providerTurns: [
+        {
+          id: 'a',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 50, 10, '2026-12-20T09:00:01.000Z', 110),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 }),
+        },
+        {
+          id: 'b',
+          providerThreadId: 'pt-2',
+          tokenUsage: tokenUsage(900, 800, 99, '2026-12-20T09:00:09.000Z', 999),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 900, cachedInputTokens: 800, outputTokens: 99 }),
+        },
+      ],
+    });
+    expect(noActive.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 900 });
+    expect(noActive.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 900,
+      cachedInputTokens: 800,
+      outputTokens: 99,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+  });
+
+  it('retains non-complete latestTurn status but excludes those turns from session', () => {
+    const partial = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'complete-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 50, 10, '2026-12-20T09:00:01.000Z', 110),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 }),
+        },
+        {
+          id: 'partial-2',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(200, 10, 20, '2026-12-20T09:00:02.000Z', 220),
+          turnTokenUsage: turnTokenUsage({
+            inputTokens: 200,
+            cachedInputTokens: 10,
+            outputTokens: 20,
+            reasoningTokens: 5,
+            usageStatus: 'partial',
+          }),
+        },
+      ],
+    });
+    expect(partial).toMatchObject({ usedTokens: 220 });
+    expect(partial.usageBreakdown?.latestTurn).toStrictEqual({
+      inputTokens: 200,
+      cachedInputTokens: 10,
+      outputTokens: 20,
+      reasoningTokens: 5,
+      cacheCreationTokens: 0,
+      usageStatus: 'partial',
+      models: MODELS,
+    });
+    expect(partial.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 100,
+      cachedInputTokens: 50,
+      outputTokens: 10,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+
+    const unavailable = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'unavail-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(50, 5, 5, '2026-12-20T09:00:01.000Z', 55),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 50, cachedInputTokens: 5, outputTokens: 5, usageStatus: 'unavailable' }),
+        },
+      ],
+    });
+    expect(unavailable.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 50, usageStatus: 'unavailable' });
+    expect(unavailable.usageBreakdown).not.toHaveProperty('session');
+
+    // Real upstream shape: unavailable/partial turns carry no numeric fields.
+    const statusOnlyUnavailable = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'complete-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 50, 10, '2026-12-20T09:00:01.000Z', 110),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 }),
+        },
+        {
+          id: 'unavail-2',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(120, 60, 12, '2026-12-20T09:00:02.000Z', 132),
+          turnTokenUsage: { usageScope: 'main_agent', hasSubagents: false, usageStatus: 'unavailable' },
+        },
+      ],
+    });
+    expect(statusOnlyUnavailable.usageBreakdown?.latestTurn).toStrictEqual({ usageStatus: 'unavailable' });
+    expect(statusOnlyUnavailable.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 100,
+      cachedInputTokens: 50,
+      outputTokens: 10,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+
+    const statusOnlyPartial = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'partial-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(120, 60, 12, '2026-12-20T09:00:02.000Z', 132),
+          turnTokenUsage: { usageScope: 'main_agent', hasSubagents: false, usageStatus: 'partial' },
+        },
+      ],
+    });
+    expect(statusOnlyPartial.usageBreakdown?.latestTurn).toStrictEqual({ usageStatus: 'partial' });
+    expect(statusOnlyPartial.usageBreakdown).not.toHaveProperty('session');
+
+    // Raw status handles empty strings and non-strings: represented as 'unknown' and excluded from session.
+    const invalidStatus = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'empty-status',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 10, 5, '2026-12-20T09:00:01.000Z', 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5, usageStatus: '' }),
+        },
+        {
+          id: 'numeric-status',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(200, 20, 6, '2026-12-20T09:00:02.000Z', 206),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 200, cachedInputTokens: 20, outputTokens: 6, usageStatus: 42 }),
+        },
+      ],
+    });
+    expect(invalidStatus.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 200, usageStatus: 'unknown' });
+    expect(invalidStatus.usageBreakdown).not.toHaveProperty('session');
+
+    // Missing usageStatus with numeric fields is included in session.
+    const missingStatus = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'legacy-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(40, 10, 4, '2026-12-20T09:00:01.000Z', 44),
+          turnTokenUsage: { inputTokens: 40, cachedInputTokens: 10, outputTokens: 4 },
+        },
+      ],
+    });
+    expect(missingStatus.usageBreakdown?.latestTurn).toStrictEqual({ inputTokens: 40, cachedInputTokens: 10, outputTokens: 4 });
+    expect(missingStatus.usageBreakdown?.session).toStrictEqual({ inputTokens: 40, cachedInputTokens: 10, outputTokens: 4, turns: 1 });
+
+    // Whitespace-padded complete status displays trimmed and remains eligible for the session total.
+    const paddedStatus = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'padded-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(60, 12, 6, '2026-12-20T09:00:01.000Z', 66),
+          turnTokenUsage: { inputTokens: 60, cachedInputTokens: 12, outputTokens: 6, usageStatus: ' complete ' },
+        },
+      ],
+    });
+    expect(paddedStatus.usageBreakdown?.latestTurn).toStrictEqual({
+      inputTokens: 60,
+      cachedInputTokens: 12,
+      outputTokens: 6,
+      usageStatus: 'complete',
+    });
+    expect(paddedStatus.usageBreakdown?.session).toStrictEqual({ inputTokens: 60, cachedInputTokens: 12, outputTokens: 6, turns: 1 });
+  });
+
+  it('ignores invalid turnTokenUsage fields and rejects negative values', () => {
+    const invalid = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'invalid-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 10, 5, '2026-12-20T09:00:01.000Z', 105),
+          turnTokenUsage: {
+            inputTokens: -5,
+            cachedInputTokens: '50',
+            outputTokens: null,
+            reasoningTokens: Number.NaN,
+            cacheCreationTokens: Number.POSITIVE_INFINITY,
+            usageStatus: 'complete',
+            models: MODELS,
+          },
+        },
+        {
+          id: 'empty-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(200, 20, 6, '2026-12-20T09:00:02.000Z', 206),
+          turnTokenUsage: {},
+        },
+      ],
+    });
+    expect(invalid).toMatchObject({ usedTokens: 206 });
+    expect(invalid).not.toHaveProperty('usageBreakdown');
+
+    const partialFields = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'mixed-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(300, 30, 7, '2026-12-20T09:00:03.000Z', 307),
+          turnTokenUsage: {
+            inputTokens: 300,
+            cachedInputTokens: '30',
+            outputTokens: null,
+            reasoningTokens: -1,
+            cacheCreationTokens: Number.NaN,
+            models: ['minimax-cn/MiniMax-M3.1-Flash', 42, ''],
+          },
+        },
+      ],
+    });
+    expect(partialFields.usageBreakdown?.latestTurn).toStrictEqual({
+      inputTokens: 300,
+      models: MODELS,
+    });
+    expect(partialFields.usageBreakdown?.session).toStrictEqual({ inputTokens: 300, turns: 1 });
+  });
+
+  it('omits the usageBreakdown key when no valid turnTokenUsage exists', () => {
+    const usage = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 't1',
+          providerThreadId: 'pt-1',
+          tokenUsage: { usedTokens: 250, maxTokens: 1000, inputTokens: 200, cachedInputTokens: 50, outputTokens: 50, reasoningOutputTokens: 10, updatedAt: '2026-12-20T02:00:00Z' },
+        },
+      ],
+    });
+    expect(usage).toStrictEqual({
+      status: 'available',
+      usedTokens: 250,
+      maxTokens: 1000,
+      inputTokens: 200,
+      cachedInputTokens: 50,
+      outputTokens: 50,
+      reasoningOutputTokens: 10,
+      percent: 25,
+      source: 'providerTurn',
+      updatedAt: '2026-12-20T02:00:00Z',
+    });
+    expect(usage).not.toHaveProperty('usageBreakdown');
+  });
+
+  it('does not attach usageBreakdown to providerThread, contextTransfer, compaction, or unknown sources', () => {
+    const ttuOnlyTurn = {
+      id: 'ttu-only',
+      providerThreadId: 'pt-1',
+      turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5 }),
+    };
+    const transfer = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [ttuOnlyTurn],
+      contextTransfers: [{ sourceTokenUsage: { usedTokens: 80, maxTokens: 200 } }],
+    });
+    expect(transfer).toStrictEqual({ status: 'available', usedTokens: 80, maxTokens: 200, percent: 40, source: 'contextTransfer' });
+    expect(transfer).not.toHaveProperty('usageBreakdown');
+
+    const providerThread = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [ttuOnlyTurn],
+      providerThreads: [{ id: 'pt-1', contextUsage: { usedTokens: 300, maxTokens: 600 } }],
+    });
+    expect(providerThread).toStrictEqual({ status: 'available', usedTokens: 300, maxTokens: 600, percent: 50, source: 'providerThread' });
+    expect(providerThread).not.toHaveProperty('usageBreakdown');
+
+    const compaction = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [ttuOnlyTurn],
+      turnItems: [{ id: 'c1', type: 'compaction', afterTokenCount: 4096 }],
+    });
+    expect(compaction).toStrictEqual({ status: 'available', usedTokens: 4096, source: 'compaction' });
+    expect(compaction).not.toHaveProperty('usageBreakdown');
+
+    const unknown = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [ttuOnlyTurn],
+    });
+    expect(unknown).toStrictEqual({ status: 'unknown' });
+  });
+
+  it('recomputes usageBreakdown on provider-turn.updated and preserves turnTokenUsage across null updates', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 1,
+      projection: {
+        thread: { id: 'th-usage', title: 'Usage', status: 'running', activeProviderThreadId: 'pt-1' },
+        runs: [],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+        providerTurns: [],
+        providerThreads: [],
+      },
+    }, 'th-usage');
+
+    const running = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 2,
+      event: {
+        id: 'ev-run-1',
+        type: 'provider-turn.updated',
+        payload: {
+          id: 'turn-1',
+          providerThreadId: 'pt-1',
+          status: 'running',
+          tokenUsage: tokenUsage(16870, 16640, 11, '2026-12-20T09:00:27.000Z', 16881),
+        },
+      },
+    }, 'th-usage');
+    expect(running.detail?.contextUsage).toMatchObject({ status: 'available', usedTokens: 16881 });
+    expect(running.detail?.contextUsage).not.toHaveProperty('usageBreakdown');
+
+    const completed = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 3,
+      event: {
+        id: 'ev-done-1',
+        type: 'provider-turn.updated',
+        payload: {
+          id: 'turn-1',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          turnTokenUsage: turnTokenUsage({ inputTokens: 33645, cachedInputTokens: 20992, outputTokens: 48 }),
+        },
+      },
+    }, 'th-usage');
+    expect(completed.detail?.contextUsage).toMatchObject({
+      status: 'available',
+      usedTokens: 16881,
+      inputTokens: 16870,
+      cachedInputTokens: 16640,
+      outputTokens: 11,
+    });
+    expect(completed.detail?.contextUsage.usageBreakdown?.latestTurn).toMatchObject({
+      inputTokens: 33645,
+      cachedInputTokens: 20992,
+      outputTokens: 48,
+      usageStatus: 'complete',
+    });
+    expect(completed.detail?.contextUsage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 33645,
+      cachedInputTokens: 20992,
+      outputTokens: 48,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+
+    // Explicit null tokenUsage + turnTokenUsage preserves both prior values and the breakdown.
+    const nullUpdate = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 4,
+      event: {
+        id: 'ev-null-1',
+        type: 'provider-turn.updated',
+        payload: { id: 'turn-1', providerThreadId: 'pt-1', status: 'completed', tokenUsage: null, turnTokenUsage: null },
+      },
+    }, 'th-usage');
+    expect(nullUpdate.detail?.contextUsage).toMatchObject({ usedTokens: 16881, inputTokens: 16870 });
+    expect(nullUpdate.detail?.contextUsage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 33645 });
+    expect(nullUpdate.detail?.contextUsage.usageBreakdown?.session).toMatchObject({ inputTokens: 33645, turns: 1 });
+
+    // Updating turnTokenUsage on the same turn recomputes the breakdown.
+    const updatedSameTurn = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 5,
+      event: {
+        id: 'ev-upd-1',
+        type: 'provider-turn.updated',
+        payload: {
+          id: 'turn-1',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          turnTokenUsage: turnTokenUsage({ inputTokens: 34000, cachedInputTokens: 21000, outputTokens: 50 }),
+        },
+      },
+    }, 'th-usage');
+    expect(updatedSameTurn.detail?.contextUsage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 34000 });
+    expect(updatedSameTurn.detail?.contextUsage.usageBreakdown?.session).toMatchObject({ inputTokens: 34000, turns: 1 });
+
+    // A new turn accumulates into the session total.
+    const nextTurn = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 6,
+      event: {
+        id: 'ev-new-2',
+        type: 'provider-turn.updated',
+        payload: {
+          id: 'turn-2',
+          providerThreadId: 'pt-1',
+          status: 'completed',
+          tokenUsage: tokenUsage(18411, 18391, 9, '2026-12-20T09:00:30.000Z', 18420),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 18411, cachedInputTokens: 18391, outputTokens: 9 }),
+        },
+      },
+    }, 'th-usage');
+    expect(nextTurn.detail?.contextUsage).toMatchObject({ usedTokens: 18420 });
+    expect(nextTurn.detail?.contextUsage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 18411 });
+    expect(nextTurn.detail?.contextUsage.usageBreakdown?.session).toMatchObject({ inputTokens: 34000 + 18411, turns: 2 });
+  });
+
+  it('breaks updatedAt ties in favor of the later array entry for snapshot and latestTurn', () => {
+    const sameTimestamp = '2026-12-20T09:00:05.000Z';
+    const forward = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'first',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 10, 5, sameTimestamp, 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5 }),
+        },
+        {
+          id: 'second',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(200, 20, 7, sameTimestamp, 207),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 200, cachedInputTokens: 20, outputTokens: 7 }),
+        },
+      ],
+    });
+    expect(forward).toMatchObject({ usedTokens: 207, inputTokens: 200 });
+    expect(forward.usageBreakdown?.latestTurn).toStrictEqual({
+      inputTokens: 200,
+      cachedInputTokens: 20,
+      outputTokens: 7,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      usageStatus: 'complete',
+      models: MODELS,
+    });
+
+    // Reversed order: the later array entry ('first') wins the tie.
+    const reversed = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'second',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(200, 20, 7, sameTimestamp, 207),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 200, cachedInputTokens: 20, outputTokens: 7 }),
+        },
+        {
+          id: 'first',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 10, 5, sameTimestamp, 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5 }),
+        },
+      ],
+    });
+    expect(reversed).toMatchObject({ usedTokens: 105, inputTokens: 100 });
+    expect(reversed.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 100 });
+    expect(reversed.usageBreakdown?.session).toMatchObject({ inputTokens: 300, turns: 2 });
+
+    // Missing updatedAt ties at 0 as well: later array entry wins.
+    const missingTimestamp = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        { id: 'no-ts-1', providerThreadId: 'pt-1', tokenUsage: { usedTokens: 100, maxTokens: 1000 }, turnTokenUsage: turnTokenUsage({ inputTokens: 100 }) },
+        { id: 'no-ts-2', providerThreadId: 'pt-1', tokenUsage: { usedTokens: 200, maxTokens: 1000 }, turnTokenUsage: turnTokenUsage({ inputTokens: 200 }) },
+      ],
+    });
+    expect(missingTimestamp).toMatchObject({ usedTokens: 200 });
+    expect(missingTimestamp.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 200 });
+  });
+
+  it('emits a session-only breakdown when the selected turn has no turnTokenUsage', () => {
+    const usage = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'older',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 50, 10, '2026-12-20T09:00:01.000Z', 110),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 }),
+        },
+        {
+          id: 'latest',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(200, 150, 20, '2026-12-20T09:00:02.000Z', 220),
+        },
+      ],
+    });
+    expect(usage).toMatchObject({ usedTokens: 220, inputTokens: 200 });
+    expect(usage.usageBreakdown).toStrictEqual({
+      session: {
+        inputTokens: 100,
+        cachedInputTokens: 50,
+        outputTokens: 10,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        turns: 1,
+      },
+    });
+    expect(usage.usageBreakdown).not.toHaveProperty('latestTurn');
+  });
+
+  it('dedupes session turns by non-empty id with last occurrence winning', () => {
+    const usage = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'dup-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 10, 5, '2026-12-20T09:00:01.000Z', 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5 }),
+        },
+        {
+          id: 'dup-1',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(300, 30, 7, '2026-12-20T09:00:02.000Z', 307),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 300, cachedInputTokens: 30, outputTokens: 7 }),
+        },
+      ],
+    });
+    expect(usage).toMatchObject({ usedTokens: 307 });
+    expect(usage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 300 });
+    expect(usage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 300,
+      cachedInputTokens: 30,
+      outputTokens: 7,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+  });
+
+  it('does not let an out-of-scope duplicate id suppress an in-scope turn', () => {
+    const usage = extractContextUsage({
+      thread: { activeProviderThreadId: 'pt-1' },
+      providerTurns: [
+        {
+          id: 'dup-cross',
+          providerThreadId: 'pt-1',
+          tokenUsage: tokenUsage(100, 10, 5, '2026-12-20T09:00:01.000Z', 105),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5 }),
+        },
+        {
+          id: 'dup-cross',
+          providerThreadId: 'pt-2',
+          tokenUsage: tokenUsage(500, 400, 50, '2026-12-20T09:00:05.000Z', 550),
+          turnTokenUsage: turnTokenUsage({ inputTokens: 500, cachedInputTokens: 400, outputTokens: 50 }),
+        },
+      ],
+    });
+    expect(usage).toMatchObject({ usedTokens: 105 });
+    expect(usage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 100 });
+    expect(usage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 100,
+      cachedInputTokens: 10,
+      outputTokens: 5,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+  });
+
+  it('recomputes usageBreakdown when provider-thread.updated switches activeProviderThreadId', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 1,
+      projection: {
+        thread: { id: 'th-switch', title: 'Switch', status: 'running', activeProviderThreadId: 'pt-1' },
+        runs: [],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+        providerTurns: [
+          {
+            id: 'turn-pt1',
+            providerThreadId: 'pt-1',
+            tokenUsage: tokenUsage(100, 10, 5, '2026-12-20T09:00:01.000Z', 105),
+            turnTokenUsage: turnTokenUsage({ inputTokens: 100, cachedInputTokens: 10, outputTokens: 5 }),
+          },
+          {
+            id: 'turn-pt2',
+            providerThreadId: 'pt-2',
+            tokenUsage: tokenUsage(500, 400, 50, '2026-12-20T09:00:05.000Z', 550),
+            turnTokenUsage: turnTokenUsage({ inputTokens: 500, cachedInputTokens: 400, outputTokens: 50 }),
+          },
+        ],
+        providerThreads: [],
+      },
+    }, 'th-switch');
+
+    const initial = reduceThreadStreamItem(acc, { kind: 'synchronized' }, 'th-switch');
+    expect(initial.detail?.contextUsage).toMatchObject({ usedTokens: 105, inputTokens: 100 });
+    expect(initial.detail?.contextUsage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 100 });
+    expect(initial.detail?.contextUsage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 100,
+      cachedInputTokens: 10,
+      outputTokens: 5,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
+
+    const switched = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 2,
+      event: {
+        id: 'ev-pt-switch',
+        type: 'provider-thread.updated',
+        payload: {
+          id: 'pt-2',
+          appThreadId: 'th-switch',
+          status: 'active',
+          firstRunOrdinal: 1,
+          nativeThreadRef: 'native-2',
+          providerSessionId: 'sess-2',
+        },
+      },
+    }, 'th-switch');
+    expect((acc.rawProjection.thread as Record<string, unknown>).activeProviderThreadId).toBe('pt-2');
+    expect(switched.detail?.contextUsage).toMatchObject({ usedTokens: 550, inputTokens: 500 });
+    expect(switched.detail?.contextUsage.usageBreakdown?.latestTurn).toMatchObject({ inputTokens: 500 });
+    expect(switched.detail?.contextUsage.usageBreakdown?.session).toStrictEqual({
+      inputTokens: 500,
+      cachedInputTokens: 400,
+      outputTokens: 50,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      turns: 1,
+    });
   });
 });

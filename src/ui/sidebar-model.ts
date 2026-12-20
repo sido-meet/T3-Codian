@@ -4,6 +4,7 @@ import type {
   ContextUsageSnapshot,
   ModelOptionDescriptor,
   ProviderDescriptor,
+  TokenUsageTotals,
 } from '../t3/backend';
 import type { CliThread, ModelSelection } from '../t3/cli';
 
@@ -221,7 +222,7 @@ export function formatContextUsage(usage?: ContextUsageSnapshot): {
   ];
   if (usage.inputTokens !== undefined) {
     lines.push(
-      `输入 ${usage.inputTokens.toLocaleString('en-US')}${usage.cachedInputTokens !== undefined ? `（缓存 ${usage.cachedInputTokens.toLocaleString('en-US')}）` : ''}`,
+      `输入 ${usage.inputTokens.toLocaleString('en-US')}${usage.cachedInputTokens !== undefined ? `（提示缓存 ${usage.cachedInputTokens.toLocaleString('en-US')}）` : ''}`,
     );
   }
   if (usage.outputTokens !== undefined) {
@@ -229,7 +230,111 @@ export function formatContextUsage(usage?: ContextUsageSnapshot): {
       `输出 ${usage.outputTokens.toLocaleString('en-US')}${usage.reasoningOutputTokens !== undefined ? `（思考 ${usage.reasoningOutputTokens.toLocaleString('en-US')}）` : ''}`,
     );
   }
+  const hitRateLine = formatPromptCacheHitLine(usage);
+  if (hitRateLine) lines.push(hitRateLine);
+  const latestTurn = usage.usageBreakdown?.latestTurn;
+  if (latestTurn) {
+    const latestLine = formatLatestTurnLine(latestTurn);
+    if (latestLine) lines.push(latestLine);
+  }
+  const session = usage.usageBreakdown?.session;
+  if (session && isNonNegativeFinite(session.turns) && session.turns > 0
+    && !isDuplicateFirstTurnSession(session, latestTurn)) {
+    const sessionLine = formatUsageBreakdownLine(
+      `会话累计 ${session.turns.toLocaleString('en-US')} 轮：`,
+      session,
+      true,
+    );
+    if (sessionLine) lines.push(sessionLine);
+  }
   return { shortLabel, ...(pct !== undefined ? { percent: pct } : {}), detailLines: lines };
+}
+
+function isNonNegativeFinite(value: number | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function formatPromptCacheHitPercent(
+  cached: number | undefined,
+  input: number | undefined,
+  allowRatio: boolean,
+): string | undefined {
+  if (!allowRatio || !isNonNegativeFinite(cached) || !isNonNegativeFinite(input) || input <= 0 || cached > input) {
+    return undefined;
+  }
+  return `${((cached / input) * 100).toFixed(2)}%`;
+}
+
+function formatPromptCacheHitLine(usage: ContextUsageSnapshot): string | undefined {
+  const { inputTokens, cachedInputTokens } = usage;
+  if (!isNonNegativeFinite(inputTokens) || !isNonNegativeFinite(cachedInputTokens)
+    || inputTokens <= 0 || cachedInputTokens > inputTokens) {
+    return undefined;
+  }
+  const scope = usage.source === 'providerTurn' ? '最近一次响应 ' : '';
+  const percent = ((cachedInputTokens / inputTokens) * 100).toFixed(2);
+  return `提示缓存命中率 ${percent}%（${scope}${cachedInputTokens.toLocaleString('en-US')} / ${inputTokens.toLocaleString('en-US')} 输入 tokens）`;
+}
+
+function formatUsageTotalParts(totals: TokenUsageTotals, allowRatio: boolean): string[] {
+  const parts: string[] = [];
+  if (isNonNegativeFinite(totals.inputTokens)) {
+    const cached = isNonNegativeFinite(totals.cachedInputTokens) ? totals.cachedInputTokens : undefined;
+    const percent = formatPromptCacheHitPercent(cached, totals.inputTokens, allowRatio);
+    const cachedPart = cached !== undefined
+      ? `（提示缓存 ${cached.toLocaleString('en-US')}${percent ? `，命中率 ${percent}` : ''}）`
+      : '';
+    parts.push(`输入 ${totals.inputTokens.toLocaleString('en-US')}${cachedPart}`);
+  }
+  const reasoning = isNonNegativeFinite(totals.reasoningTokens) && totals.reasoningTokens > 0
+    ? totals.reasoningTokens
+    : undefined;
+  if (isNonNegativeFinite(totals.outputTokens)) {
+    parts.push(
+      `输出 ${totals.outputTokens.toLocaleString('en-US')}${reasoning !== undefined ? `（思考 ${reasoning.toLocaleString('en-US')}）` : ''}`,
+    );
+  } else if (reasoning !== undefined) {
+    parts.push(`思考 ${reasoning.toLocaleString('en-US')}`);
+  }
+  return parts;
+}
+
+function formatUsageBreakdownLine(
+  prefix: string,
+  totals: TokenUsageTotals,
+  allowRatio: boolean,
+): string | undefined {
+  const hasNumericField = [totals.inputTokens, totals.cachedInputTokens, totals.outputTokens, totals.reasoningTokens]
+    .some(isNonNegativeFinite);
+  if (!hasNumericField) return undefined;
+  const parts = formatUsageTotalParts(totals, allowRatio);
+  return parts.length > 0 ? `${prefix}${parts.join(' · ')}` : undefined;
+}
+
+function formatLatestTurnLine(latest: TokenUsageTotals & { usageStatus?: string }): string | undefined {
+  const status = latest.usageStatus;
+  if (status === 'unavailable') return '本轮累计：未上报';
+  if (status === undefined || status === 'complete') {
+    return formatUsageBreakdownLine('本轮累计：', latest, true);
+  }
+  if (status === 'partial') {
+    return formatUsageBreakdownLine('本轮累计（部分上报）：', latest, false);
+  }
+  return formatUsageBreakdownLine('本轮累计（未知状态）：', latest, false);
+}
+
+function isDuplicateFirstTurnSession(
+  session: TokenUsageTotals & { turns?: number },
+  latest: (TokenUsageTotals & { usageStatus?: string }) | undefined,
+): boolean {
+  if (!latest || session.turns !== 1) return false;
+  if (latest.usageStatus !== undefined && latest.usageStatus !== 'complete') return false;
+  const displayed = (value: number | undefined) => (isNonNegativeFinite(value) ? value : undefined);
+  const displayedReasoning = (value: number | undefined) => (isNonNegativeFinite(value) && value > 0 ? value : undefined);
+  return displayed(session.inputTokens) === displayed(latest.inputTokens)
+    && displayed(session.cachedInputTokens) === displayed(latest.cachedInputTokens)
+    && displayed(session.outputTokens) === displayed(latest.outputTokens)
+    && displayedReasoning(session.reasoningTokens) === displayedReasoning(latest.reasoningTokens);
 }
 
 /** Formats account quota windows or honest unsupported/unknown states. */

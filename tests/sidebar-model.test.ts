@@ -395,13 +395,15 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       outputTokens: 5_000,
       reasoningOutputTokens: 1_000,
       percent: 25.4,
+      source: 'providerTurn',
     })).toEqual({
       shortLabel: '25%',
       percent: 25,
       detailLines: [
         '已用 25,000 / 100,000 tokens',
-        '输入 20,000（缓存 5,000）',
+        '输入 20,000（提示缓存 5,000）',
         '输出 5,000（思考 1,000）',
+        '提示缓存命中率 25.00%（最近一次响应 5,000 / 20,000 输入 tokens）',
       ],
     });
     expect(formatContextUsage({ status: 'available', inputTokens: 10, outputTokens: 2 })).toEqual({
@@ -803,6 +805,518 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
       tone: 'warning',
       message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
       showRetry: false,
+    });
+  });
+});
+
+describe('sidebar-model context usage prompt cache and totals (BL-066)', () => {
+  const available = {
+    status: 'available' as const,
+    usedTokens: 100,
+  };
+
+  const hitLineFor = (
+    inputTokens: number,
+    cachedInputTokens: number,
+    source?: 'providerTurn' | 'providerThread' | 'compaction' | 'contextTransfer',
+  ) =>
+    formatContextUsage({
+      status: 'available',
+      usedTokens: inputTokens,
+      inputTokens,
+      cachedInputTokens,
+      ...(source ? { source } : {}),
+    }).detailLines.at(-1);
+
+  it('shows prompt-cache hit rate without breakdown and omits scope for non-providerTurn sources', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 15_127,
+      maxTokens: 950_000,
+      inputTokens: 15_119,
+      cachedInputTokens: 189,
+      source: 'providerTurn',
+    })).toEqual({
+      shortLabel: '15127',
+      detailLines: [
+        '已用 15,127 / 950,000 tokens',
+        '输入 15,119（提示缓存 189）',
+        '提示缓存命中率 1.25%（最近一次响应 189 / 15,119 输入 tokens）',
+      ],
+    });
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 18_420,
+      maxTokens: 950_000,
+      inputTokens: 18_411,
+      cachedInputTokens: 18_391,
+      outputTokens: 9,
+      reasoningOutputTokens: 0,
+      percent: 1.9389,
+      source: 'providerTurn',
+    })).toEqual({
+      shortLabel: '2%',
+      percent: 2,
+      detailLines: [
+        '已用 18,420 / 950,000 tokens',
+        '输入 18,411（提示缓存 18,391）',
+        '输出 9（思考 0）',
+        '提示缓存命中率 99.89%（最近一次响应 18,391 / 18,411 输入 tokens）',
+      ],
+    });
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 16_881,
+      maxTokens: 950_000,
+      inputTokens: 16_870,
+      cachedInputTokens: 16_640,
+      outputTokens: 11,
+      reasoningOutputTokens: 0,
+      source: 'providerTurn',
+    }).detailLines).toEqual([
+      '已用 16,881 / 950,000 tokens',
+      '输入 16,870（提示缓存 16,640）',
+      '输出 11（思考 0）',
+      '提示缓存命中率 98.64%（最近一次响应 16,640 / 16,870 输入 tokens）',
+    ]);
+
+    // Two decimals, including trailing zeros and exact rounding.
+    expect(hitLineFor(20_000, 5_000, 'providerTurn')).toBe('提示缓存命中率 25.00%（最近一次响应 5,000 / 20,000 输入 tokens）');
+    expect(hitLineFor(1_000, 0, 'providerTurn')).toBe('提示缓存命中率 0.00%（最近一次响应 0 / 1,000 输入 tokens）');
+    expect(hitLineFor(3, 2, 'providerTurn')).toBe('提示缓存命中率 66.67%（最近一次响应 2 / 3 输入 tokens）');
+    expect(hitLineFor(200_000, 200_000, 'providerTurn')).toBe('提示缓存命中率 100.00%（最近一次响应 200,000 / 200,000 输入 tokens）');
+
+    // Fallback sources do not claim "最近一次响应" and never add cumulative lines.
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 300,
+      maxTokens: 600,
+      inputTokens: 200,
+      cachedInputTokens: 50,
+      source: 'providerThread',
+    }).detailLines).toEqual([
+      '已用 300 / 600 tokens',
+      '输入 200（提示缓存 50）',
+      '提示缓存命中率 25.00%（50 / 200 输入 tokens）',
+    ]);
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 300,
+      maxTokens: 600,
+      inputTokens: 200,
+      cachedInputTokens: 50,
+      source: 'contextTransfer',
+    }).detailLines).toEqual([
+      '已用 300 / 600 tokens',
+      '输入 200（提示缓存 50）',
+      '提示缓存命中率 25.00%（50 / 200 输入 tokens）',
+    ]);
+    expect(hitLineFor(10, 5)).toBe('提示缓存命中率 50.00%（5 / 10 输入 tokens）');
+  });
+
+  it('formats current-turn and session cumulative lines from breakdown', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 18_420,
+      maxTokens: 950_000,
+      inputTokens: 18_411,
+      cachedInputTokens: 18_391,
+      outputTokens: 9,
+      reasoningOutputTokens: 0,
+      percent: 1.9389,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 18_411,
+          cachedInputTokens: 18_391,
+          outputTokens: 9,
+          reasoningTokens: 0,
+          usageStatus: 'complete',
+          models: ['minimax-cn/MiniMax-M3.1-Flash'],
+        },
+        session: {
+          inputTokens: 33_530,
+          cachedInputTokens: 18_580,
+          outputTokens: 17,
+          reasoningTokens: 0,
+          turns: 2,
+        },
+      },
+    })).toEqual({
+      shortLabel: '2%',
+      percent: 2,
+      detailLines: [
+        '已用 18,420 / 950,000 tokens',
+        '输入 18,411（提示缓存 18,391）',
+        '输出 9（思考 0）',
+        '提示缓存命中率 99.89%（最近一次响应 18,391 / 18,411 输入 tokens）',
+        '本轮累计：输入 18,411（提示缓存 18,391，命中率 99.89%） · 输出 9',
+        '会话累计 2 轮：输入 33,530（提示缓存 18,580，命中率 55.41%） · 输出 17',
+      ],
+    });
+
+    // A first turn whose session totals duplicate latestTurn does not repeat the session line.
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 16_881,
+      maxTokens: 950_000,
+      inputTokens: 16_870,
+      cachedInputTokens: 16_640,
+      outputTokens: 11,
+      reasoningOutputTokens: 0,
+      percent: 1.7769,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 33_645,
+          cachedInputTokens: 20_992,
+          outputTokens: 48,
+          reasoningTokens: 0,
+          usageStatus: 'complete',
+        },
+        session: {
+          inputTokens: 33_645,
+          cachedInputTokens: 20_992,
+          outputTokens: 48,
+          reasoningTokens: 0,
+          turns: 1,
+        },
+      },
+    })).toEqual({
+      shortLabel: '2%',
+      percent: 2,
+      detailLines: [
+        '已用 16,881 / 950,000 tokens',
+        '输入 16,870（提示缓存 16,640）',
+        '输出 11（思考 0）',
+        '提示缓存命中率 98.64%（最近一次响应 16,640 / 16,870 输入 tokens）',
+        '本轮累计：输入 33,645（提示缓存 20,992，命中率 62.39%） · 输出 48',
+      ],
+    });
+
+    // Missing status also counts as complete for first-turn deduplication.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, reasoningTokens: 0 },
+        session: { turns: 1, inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    // Empty-string status is not treated as complete: the turn is marked and not deduplicated.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, usageStatus: '' },
+        session: { turns: 1, inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计（未知状态）：输入 100（提示缓存 50） · 输出 10',
+      '会话累计 1 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    // session without latestTurn still renders; no current-turn line is invented.
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 500,
+      maxTokens: 1_000,
+      inputTokens: 200,
+      cachedInputTokens: 20,
+      outputTokens: 5,
+      source: 'providerThread',
+      usageBreakdown: {
+        session: {
+          inputTokens: 200,
+          cachedInputTokens: 20,
+          outputTokens: 5,
+          turns: 1,
+        },
+      },
+    }).detailLines).toEqual([
+      '已用 500 / 1,000 tokens',
+      '输入 200（提示缓存 20）',
+      '输出 5',
+      '提示缓存命中率 10.00%（20 / 200 输入 tokens）',
+      '会话累计 1 轮：输入 200（提示缓存 20，命中率 10.00%） · 输出 5',
+    ]);
+  });
+
+  it('includes positive reasoning, omits zero, and labels non-complete statuses', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 32_047,
+      inputTokens: 32_047,
+      cachedInputTokens: 11_257,
+      outputTokens: 67,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 32_047,
+          cachedInputTokens: 11_257,
+          outputTokens: 67,
+          reasoningTokens: 18,
+          usageStatus: 'complete',
+        },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 32,047（提示缓存 11,257，命中率 35.13%） · 输出 67（思考 18）');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          reasoningTokens: 0,
+        },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 100（提示缓存 50，命中率 50.00%） · 输出 10');
+
+    const partialLines = formatContextUsage({
+      status: 'available',
+      usedTokens: 220,
+      inputTokens: 200,
+      cachedInputTokens: 10,
+      outputTokens: 20,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 32_047,
+          cachedInputTokens: 11_257,
+          outputTokens: 67,
+          reasoningTokens: 18,
+          usageStatus: 'partial',
+        },
+        session: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          turns: 1,
+        },
+      },
+    }).detailLines;
+    expect(partialLines.at(-2)).toBe('本轮累计（部分上报）：输入 32,047（提示缓存 11,257） · 输出 67（思考 18）');
+    expect(partialLines.at(-2)).not.toContain('命中率');
+    expect(partialLines.at(-1)).toBe('会话累计 1 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10');
+
+    // Even when a non-complete latestTurn has the same numbers as a 1-turn session, keep the session line.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, usageStatus: 'partial' },
+        session: { turns: 1, inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计（部分上报）：输入 100（提示缓存 50） · 输出 10',
+      '会话累计 1 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    // Unavailable shows only the status, and sessions from completed turns still render.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 50,
+          cachedInputTokens: 5,
+          outputTokens: 5,
+          usageStatus: 'unavailable',
+        },
+        session: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          turns: 2,
+        },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计：未上报',
+      '会话累计 2 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { usageStatus: 'unavailable' },
+      },
+    }).detailLines).toEqual(['已用 100 tokens', '本轮累计：未上报']);
+
+    const unknownStatusLine = formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          usageStatus: 'degraded',
+        },
+      },
+    }).detailLines.at(-1);
+    expect(unknownStatusLine).toBe('本轮累计（未知状态）：输入 100（提示缓存 50）');
+    expect(unknownStatusLine).not.toContain('degraded');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          usageStatus: '',
+        },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计（未知状态）：输入 100（提示缓存 50） · 输出 10');
+  });
+
+  it('omits ratio for zero input or cached above input, skips missing parts, and requires turns > 0', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 100,
+      inputTokens: 0,
+      cachedInputTokens: 5,
+    }).detailLines).toEqual(['已用 100 tokens', '输入 0（提示缓存 5）']);
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 100,
+      inputTokens: 100,
+      cachedInputTokens: 200,
+    }).detailLines).toEqual(['已用 100 tokens', '输入 100（提示缓存 200）']);
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 100,
+      inputTokens: 100,
+      cachedInputTokens: -1,
+    }).detailLines).toEqual(['已用 100 tokens', '输入 100（提示缓存 -1）']);
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 5,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 5 },
+        session: { turns: 2, inputTokens: 0, cachedInputTokens: 0, outputTokens: 5 },
+      },
+    }).detailLines).toEqual([
+      '已用 0 tokens',
+      '输入 0（提示缓存 0）',
+      '输出 5',
+      '本轮累计：输入 0（提示缓存 0） · 输出 5',
+      '会话累计 2 轮：输入 0（提示缓存 0） · 输出 5',
+    ]);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 200, outputTokens: 5 },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 100（提示缓存 200） · 输出 5');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 1_000 },
+        session: { turns: 2, inputTokens: 1_000 },
+      },
+    }).detailLines.slice(-2)).toEqual([
+      '本轮累计：输入 1,000',
+      '会话累计 2 轮：输入 1,000',
+    ]);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { turns: 2, inputTokens: 100, cachedInputTokens: 200, outputTokens: 5 },
+      },
+    }).detailLines.at(-1)).toBe('会话累计 2 轮：输入 100（提示缓存 200） · 输出 5');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { outputTokens: 20, usageStatus: 'partial' },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计（部分上报）：输出 20');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { reasoningTokens: 5 },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：思考 5');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, outputTokens: 10 },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 100 · 输出 10');
+
+    // Empty/valueless breakdowns and non-positive turns render no extra lines.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {},
+        session: { turns: 2 },
+      },
+    }).detailLines).toEqual(['已用 100 tokens']);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { turns: 0, inputTokens: 5 },
+      },
+    }).detailLines).toEqual(['已用 100 tokens']);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { inputTokens: 5 },
+      },
+    }).detailLines).toEqual(['已用 100 tokens']);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { turns: 2, outputTokens: 20 },
+      },
+    }).detailLines.at(-1)).toBe('会话累计 2 轮：输出 20');
+  });
+
+  it('keeps unknown and undefined states unchanged and leaves the gauge percentage untouched', () => {
+    const unknown = { shortLabel: '—', detailLines: ['当前会话暂无上下文窗口用量数据'] };
+    expect(formatContextUsage(undefined)).toEqual(unknown);
+    expect(formatContextUsage({ status: 'unknown' })).toEqual(unknown);
+    expect(formatContextUsage({
+      status: 'unknown',
+      usageBreakdown: { latestTurn: { inputTokens: 5, usageStatus: 'partial' } },
+    })).toEqual(unknown);
+
+    const gauge = formatContextUsage({
+      status: 'available',
+      usedTokens: 18_420,
+      maxTokens: 950_000,
+      inputTokens: 18_411,
+      cachedInputTokens: 18_391,
+      percent: 1.9389,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: { inputTokens: 33_645, cachedInputTokens: 20_992, outputTokens: 48 },
+        session: { turns: 2, inputTokens: 33_530, cachedInputTokens: 18_580, outputTokens: 17 },
+      },
+    });
+    expect(gauge.shortLabel).toBe('2%');
+    expect(gauge.percent).toBe(2);
+    expect(formatContextUsage({ status: 'available', usedTokens: 4_096 })).toEqual({
+      shortLabel: '4096',
+      detailLines: ['已用 4,096 tokens'],
     });
   });
 });
