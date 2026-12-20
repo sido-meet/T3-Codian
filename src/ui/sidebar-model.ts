@@ -387,6 +387,7 @@ export function resolveStatusBanner(input: {
   supportsApprovals?: boolean;
   hasUncertainDispatch?: boolean;
   blocksVaultSend: boolean;
+  blocksVaultMessage?: string;
   thread?: CliThread;
   safeLink?: string;
 }): StatusBanner | null {
@@ -428,8 +429,8 @@ export function resolveStatusBanner(input: {
   if (input.blocksVaultSend) {
     return {
       tone: 'warning',
-      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
-      showRetry: false,
+      message: input.blocksVaultMessage || '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
+      showRetry: input.connectionPhase === 'fallback-cli',
       ...(input.safeLink ? { link: input.safeLink } : {}),
     };
   }

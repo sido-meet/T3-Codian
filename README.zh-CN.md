@@ -50,7 +50,7 @@
 - **会话历史搜索。** 从命令面板搜索会话历史（如需快捷键，可在 **设置 → 热键** 中自行绑定）；更早的已结算会话按需加载。
 - **草稿保护。** 切换会话时，未发送草稿与 `@` 附件按会话暂存，可一键返回继续编辑。
 - **重载恢复。** 按「Vault + T3 项目」恢复标签、活动标签、草稿与 `@` 笔记路径；不保存笔记正文、配对码或任何凭据。
-- **知识库安全边界。** 重叠目录默认强制「需要审批」；另有独立的高风险开关可解锁其他运行模式，并在界面内提示直接修改笔记的风险。
+- **知识库安全边界。** 重叠目录默认强制「需要审批」（CLI 降级会阻止重叠目录的新会话）；另有独立的高风险开关可解锁其他运行模式，并在界面内提示直接修改笔记的风险。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-illustration-dark.svg">
@@ -178,7 +178,7 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 - **默认只读，Agent 写入必须获批。** 笔记通过 Obsidian API 与 Vault 文件列表读取；插件不会自行改写笔记：Agent 写入只会通过你在 Diff 审阅中批准的 `t3c-edit` 提案执行（见上文「结构化原生编辑」）。你也可以主动通过编辑器 API 插入回复或历史回复，这类写入可用 Ctrl/Cmd+Z 撤销。
 - **仅显式发送。** 请求只包含你的消息与主动附带的笔记/选区（上限 8,000 字符），发往本机 T3 Code，再由其转发给你配置的 Provider。
 - **凭据不落盘，插件数据只存本地元数据。** 会话票据短期有效且仅存内存；配对码不会写入 `data.json`、Vault 或日志。插件 `data.json` 保存设置、按 Vault 路径与项目 ID/路径索引的会话快照（标签、会话 ID、草稿、笔记路径、锚定引用、上下文模式、关系深度、附带当前笔记开关、知识会话绑定、模型选择及是否显式选择、额外选项）、知识会话元数据（绑定、笔记/项目路径、任务标题、状态、已批准产出路径与类型、最近访问时间）以及最近 100 条编辑审计记录（路径、时间、提案 ID、类型、结果、可撤销标记）；不保存笔记正文。
-- **知识库重叠保护（高风险解锁默认关闭）。** 当绑定项目为 Vault 根目录时，非审批运行模式的发送会被阻止，`approval-required` 会话仍可发送；RPC 模式下新会话默认锁定为 `approval-required`（CLI 降级继承 T3 Code 项目默认权限）。只有在插件设置中显式开启高风险开关后，才可选择自动接受编辑 / 自动 / 完全访问。除非你信任该项目直接修改笔记，否则请保持关闭。
+- **知识库重叠保护（高风险解锁默认关闭）。** 当绑定项目为 Vault 根目录时，非审批运行模式的发送会被阻止，`approval-required` 会话仍可发送；RPC 模式下新会话默认锁定为 `approval-required`，而 CLI 降级模式在重叠 Vault 上会阻止新会话（CLI 会话跟随 T3 Code 项目默认权限，插件无法将其设为需要审批）。只有在插件设置中显式开启高风险开关后，才可选择自动接受编辑 / 自动 / 完全访问。除非你信任该项目直接修改笔记，否则请保持关闭。
 - **渲染净化。** 助手 Markdown 会预净化并做 DOM 加固，阻止可执行代码块与不安全嵌入；超长回复降级为纯文本。
 - **网络访问。** 插件只连接本机回环地址（`127.0.0.1`、`localhost` 或 `[::1]`），自定义服务地址也受此限制。它通过 HTTP（`/.well-known/t3/environment`、`/api/auth/session`、`/oauth/token`、`/api/auth/websocket-ticket/rpc`（失败时回退 `/api/auth/websocket-ticket`）、`/api/orchestration/shell` 与 `/api/orchestration/threads/.../bounded`）访问本机 T3 Code 服务，通过 WebSocket（`/ws`）接收流式输出，并在服务不可用时降级调用本机 `t3` CLI。你的消息与附带内容发送给本机 T3 Code，再由其转发给你在 T3 Code 中配置的 AI Provider（Codex、Claude Agent、Antigravity 或其他 ACP Agent）。插件不会连接其他服务器；界面中的「在 T3 Code 中调整权限」链接仅在你点击时于浏览器打开 `https://app.t3.codes`。
 - **知识库以外的文件。** 为发现并驱动本机 T3 Code 运行时，插件会读取 `<T3CODE_HOME>/userdata/server-runtime.json`（或 `userdata/dev/server-runtime.json`）以及 T3 CLI 启动器（设置中的路径；Windows 上为 `%USERPROFILE%\.t3\bin\t3.cmd` 或 `t3.exe` 以及 T3 桌面端内置的 `resources\t3.exe`；其他平台依次查找 `~/.local/bin/t3`、`/usr/local/bin/t3`、`/opt/homebrew/bin/t3` 与 `PATH` 中的 `t3`）。插件以 `shell: false` 启动 T3 CLI（`t3 auth session issue` / `revoke` 及 CLI 降级模式下的会话命令），在 Windows 上还可能调用 `taskkill.exe` 终止超时或已取消的 CLI 进程；同时会解析当前知识库与所配置 T3 项目目录的真实路径以检测目录重叠。当你打开 Skills 面板或确认安装内置的知识工作 Skills 时，插件会检查并（在确认后）写入 `<workspace>/.agents/skills/<skill-id>/SKILL.md`；若绑定的 T3 工作区位于 Vault 之外，这些文件也会在 Vault 之外读写。除此之外不会访问知识库以外的文件。
@@ -198,7 +198,7 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 | **未发现服务 / 自动进入 CLI 降级** | 确认 T3 Code 已启动；若监听自定义端口，填写 **T3 服务地址**（如 `http://127.0.0.1:3425`）并保存，然后点击横幅「重试」。 |
 | **提示不支持 Orchestration Protocol v2** | 本地 T3 Code 版本过旧，请升级到报告 `orchestrationProtocolVersion === 2` 的版本。 |
 | **仅 CLI 模式下配对码无法切换 RPC** | CLI-only 不会启用 WebSocket RPC。先切换为 **RPC 优先 + CLI 降级** 并保存，再配对。 |
-| **发送按钮禁用并要求审批** | 绑定的项目与 Vault 重叠。RPC 模式下，可在权限弹层把当前会话切回 `approval-required`（需要审批）或新建会话；CLI 降级模式下，请先在 T3 Code 中将项目默认权限设为「需要审批」或在 T3 Code 中切换当前会话。也可以将 **T3 项目目录** 与 T3 Code 项目都指向 Vault 外的目录，或在接受风险的前提下显式开启插件高风险开关。 |
+| **发送按钮禁用并要求审批** | 绑定的项目与 Vault 重叠。RPC 模式下，可在权限弹层把当前会话切回 `approval-required`（需要审批）或新建会话。CLI 降级模式下，请恢复 RPC 或使用已处于 `approval-required` 的会话；重叠 Vault 上不允许新建 CLI 会话。也可以将 **T3 项目目录** 与 T3 Code 项目都指向 Vault 外的目录，或在接受风险的前提下显式开启插件高风险开关。 |
 | **提示目录解析到了其他项目** | 检查 **T3 项目目录** 与 **T3 项目 ID** 是否指向同一个已登记项目。 |
 
 ## 开发

@@ -279,7 +279,20 @@ export class T3BackendManager {
       : (input.runtimeMode ?? input.knownRuntimeMode);
 
     if (!this.allowsVaultNonApproval()) {
-      for (const ctx of await this.getGuardContexts()) {
+      const contexts = await this.getGuardContexts();
+      // CLI fallback cannot set or verify a runtime mode: `t3 thread start`
+      // follows the T3 Code project default. On an overlapping Vault we cannot
+      // guarantee approval-required for a brand-new thread, so fail closed.
+      if (targetBackend.mode === 'cli' && flags.createdNewThread) {
+        for (const ctx of contexts) {
+          if (await this.vaultGuard.isOverlapping(ctx.vaultPath, ctx.projectWorkspacePath)) {
+            throw new VaultSecurityError(
+              'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限（t3 CLI 会按 T3 Code 项目默认权限创建会话）。请恢复 RPC 连接；若你接受直接修改笔记的风险，可在插件设置中开启高风险开关后重试。',
+            );
+          }
+        }
+      }
+      for (const ctx of contexts) {
         await this.vaultGuard.assertCanSend(ctx, effectiveRuntimeMode);
       }
     }

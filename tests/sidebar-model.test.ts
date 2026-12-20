@@ -203,6 +203,27 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
+      blocksVaultSend: true,
+      blocksVaultMessage: 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限。',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限。',
+      showRetry: false,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      connectionPhase: 'fallback-cli',
+      blocksVaultSend: true,
+      blocksVaultMessage: 'CLI 降级模式提示',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式提示',
+      showRetry: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
       blocksVaultSend: false,
       thread: { threadId: 't1', title: 'T', status: 'waiting' },
       safeLink: 'https://app.t3.codes/threads/local/t1',

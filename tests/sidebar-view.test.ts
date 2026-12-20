@@ -3563,6 +3563,74 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('fails closed for new CLI-fallback sessions on an overlapping Vault unless the high-risk toggle is on', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const locked = setupView({ projectPath: vaultDir });
+    await locked.view.onOpen();
+    await waitReady(locked.view);
+    const lockedDraft = locked.root.querySelector('.t3c-textarea')!;
+    lockedDraft.value = 'CLI 重叠项目新会话';
+    lockedDraft.dispatchEvent(new FakeEvent('input'));
+    const lockedSend = locked.root.querySelector('.t3c-send-btn')!;
+    expect(lockedSend.disabled).toBe(true);
+    expect(lockedSend.title).toContain('CLI 降级模式无法为重叠 Vault 的新会话保证');
+    const bannerText = locked.root.querySelector('.t3c-banner-text')?.textContent ?? '';
+    expect(bannerText).toContain('CLI');
+    expect(bannerText).toContain('需要审批');
+    const permChip = locked.root.querySelector('.t3c-perm-chip')!;
+    expect(permChip.textContent).toContain('受限');
+    expect(permChip.getAttribute('aria-label')).toContain('CLI 降级模式');
+    permChip.click();
+    await flush();
+    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('发送已禁用');
+    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('CLI 降级模式');
+    expect(locked.root.querySelector('.t3c-workspace-scope')?.textContent).toContain('CLI 受限');
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    await locked.view.onClose();
+
+    // An empty T3 项目目录 resolves to the Vault root, so it is blocked the same way.
+    const lockedRoot = setupView({ projectPath: '' });
+    await lockedRoot.view.onOpen();
+    await waitReady(lockedRoot.view);
+    const rootDraft = lockedRoot.root.querySelector('.t3c-textarea')!;
+    rootDraft.value = '空目录 CLI 新会话';
+    rootDraft.dispatchEvent(new FakeEvent('input'));
+    expect(lockedRoot.root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    await lockedRoot.view.onClose();
+
+    // An existing approval-required CLI thread on the overlapping Vault can still send.
+    const approvalThread = makeThread({ threadId: 'th-cli-approval', runtimeMode: 'approval-required', projectId: 'proj-1' });
+    cliMocks.listThreads.mockResolvedValue([approvalThread]);
+    cliMocks.readThread.mockResolvedValue({ thread: approvalThread, messages: [] });
+    cliMocks.sendTurn.mockClear();
+    const existing = setupView({ projectPath: vaultDir });
+    await existing.view.onOpen();
+    await waitReady(existing.view);
+    await (existing.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(approvalThread);
+    await flush();
+    const existingDraft = existing.root.querySelector('.t3c-textarea')!;
+    existingDraft.value = '已有审批线程继续发送';
+    existingDraft.dispatchEvent(new FakeEvent('input'));
+    const existingSend = existing.root.querySelector('.t3c-send-btn')!;
+    expect(existingSend.disabled).toBe(false);
+    existingSend.click();
+    await waitUntil(() => cliMocks.sendTurn.mock.calls.length > 0);
+    await existing.view.onClose();
+
+    cliMocks.startThread.mockClear();
+    const unlocked = setupView({ projectPath: vaultDir, allowVaultNonApproval: true });
+    await unlocked.view.onOpen();
+    await waitReady(unlocked.view);
+    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    draft.value = '允许高风险后发送';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sendBtn = unlocked.root.querySelector('.t3c-send-btn')!;
+    expect(sendBtn.disabled).toBe(false);
+    sendBtn.click();
+    await waitUntil(() => cliMocks.startThread.mock.calls.length > 0);
+    await unlocked.view.onClose();
+  });
+
   it('marks a missing pinned knowledge binding as unavailable instead of silently dropping it', async () => {
     cliMocks.listThreads.mockResolvedValue([]);
     const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });

@@ -2644,7 +2644,8 @@ export default class ObsidianT3CodeView extends ItemView {
     const caps = this.storeState.capabilities;
     const isOverlapping = this.vaultOverlapCache?.overlaps === true;
     const allowVaultNonApproval = this.plugin.settings.allowVaultNonApproval === true;
-    const currentMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
+    const cliBlocked = this.cliVaultNewSessionBlocked(tab);
+    const currentMode = cliBlocked ? undefined : (tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab));
     const activeProvider = this.storeState.providers.find(
       p => p.instanceId === (tab.thread?.providerInstanceId ?? tab.selection?.provider),
     );
@@ -2662,9 +2663,11 @@ export default class ObsidianT3CodeView extends ItemView {
       const banner = panel.createDiv({ cls: 't3c-perm-lock-banner', attr: { id: lockBannerId, role: 'note' } });
       setIcon(banner.createSpan({ cls: 't3c-perm-lock-ico' }), 'lock');
       banner.createSpan({
-        text: canPreselectNew
-          ? '知识库锁定：当前绑定知识库目录，新会话仅允许「需要审批」。'
-          : '知识库锁定：当前绑定知识库目录，已锁定仅允许「需要审批」。',
+        text: cliBlocked
+          ? 'CLI 降级模式：重叠 Vault 的新会话无法保证「需要审批」，发送已禁用。请恢复 RPC 连接，或开启高风险权限选择。'
+          : canPreselectNew
+            ? '知识库锁定：当前绑定知识库目录，新会话仅允许「需要审批」。'
+            : '知识库锁定：当前绑定知识库目录，已锁定仅允许「需要审批」。',
       });
     }
 
@@ -2712,7 +2715,9 @@ export default class ObsidianT3CodeView extends ItemView {
     }
 
     let note: string;
-    if (isOverlapping && allowVaultNonApproval) {
+    if (cliBlocked) {
+      note = '当前为 CLI 降级模式：t3 CLI 无法为重叠 Vault 的新会话设置或核验运行权限；请恢复 RPC 连接，或在设置中开启高风险开关。';
+    } else if (isOverlapping && allowVaultNonApproval) {
       note = '已解锁知识库目录权限：Agent 可能未经逐项确认直接修改笔记（高风险）。建议仅在独立代码目录使用非审批权限。';
     } else if (isOverlapping) {
       note = canPreselectNew
@@ -4430,19 +4435,34 @@ export default class ObsidianT3CodeView extends ItemView {
     return tab.pendingRuntimeMode;
   }
 
-  private threadBlocksSending(tab = this.activeTab): boolean {
-    if (!tab.thread) return false;
+  private overlapsCurrentVault(): boolean {
     const adapter = this.app.vault.adapter;
-    if (!(adapter instanceof FileSystemAdapter)) return true;
+    if (!(adapter instanceof FileSystemAdapter)) return false;
     const path = this.plugin.settings.projectPath;
     const vaultPath = adapter.getBasePath();
-    // An empty project path resolves to the vault root, so it always overlaps;
-    // the explicit high-risk toggle still applies here like in the bounds check below.
-    if (!path) return tab.thread.runtimeMode !== 'approval-required' && this.plugin.settings.allowVaultNonApproval !== true;
-    const isVault = this.vaultOverlapCache?.vaultPath === vaultPath && this.vaultOverlapCache?.projectPath === path
+    if (!path) return true;
+    return this.vaultOverlapCache?.vaultPath === vaultPath && this.vaultOverlapCache?.projectPath === path
       ? this.vaultOverlapCache.overlaps
       : workspacesOverlap(resolveWorkspacePath(path, vaultPath), vaultPath);
-    return isVault && tab.thread.runtimeMode !== 'approval-required' && this.plugin.settings.allowVaultNonApproval !== true;
+  }
+
+  private cliVaultNewSessionBlocked(tab = this.activeTab): boolean {
+    return !tab.thread
+      && this.backendManager?.activeMode === 'cli'
+      && this.plugin.settings.allowVaultNonApproval !== true
+      && this.overlapsCurrentVault();
+  }
+
+  private threadBlocksSending(tab = this.activeTab): boolean {
+    if (!tab.thread) {
+      // CLI fallback cannot set a runtime mode for a new session, so an
+      // overlapping Vault cannot be guaranteed approval-required without the opt-in.
+      return this.cliVaultNewSessionBlocked(tab);
+    }
+    if (!(this.app.vault.adapter instanceof FileSystemAdapter)) return true;
+    return this.overlapsCurrentVault()
+      && tab.thread.runtimeMode !== 'approval-required'
+      && this.plugin.settings.allowVaultNonApproval !== true;
   }
 
   private tabDisplayTitle(tab: SidebarTab): string {
@@ -4538,7 +4558,9 @@ export default class ObsidianT3CodeView extends ItemView {
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
     const workspace = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
-    const mode = this.activeTab.thread?.runtimeMode ?? this.newSessionRuntimeMode(this.activeTab) ?? '继承 T3 项目默认';
+    const mode = this.cliVaultNewSessionBlocked(this.activeTab)
+      ? 'CLI 受限'
+      : (this.activeTab.thread?.runtimeMode ?? this.newSessionRuntimeMode(this.activeTab) ?? '继承 T3 项目默认');
     const overlap = Boolean(this.vaultOverlapCache?.overlaps);
     this.workspaceScopeEl.setText(
       overlap
@@ -4563,6 +4585,8 @@ export default class ObsidianT3CodeView extends ItemView {
     const displayError = this.storeState.connectionPhase === 'reconnecting'
       ? (this.storeState.connectionError ?? this.actionError)
       : (this.actionError ?? (this.storeState.connectionPhase === 'disconnected' ? this.storeState.connectionError : undefined));
+    const cliVaultBlock = blocksVault && !tab.thread && this.backendManager?.activeMode === 'cli';
+    const cliOnlyMode = this.plugin.settings.backendPreference === 'cli';
     const banner = resolveStatusBanner({
       ready: this.ready,
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',
@@ -4573,6 +4597,13 @@ export default class ObsidianT3CodeView extends ItemView {
       supportsApprovals: this.storeState.capabilities.supportsApprovals,
       hasUncertainDispatch: Boolean(tab.uncertainCommandId),
       blocksVaultSend: blocksVault,
+      ...(cliVaultBlock
+        ? {
+          blocksVaultMessage: cliOnlyMode
+            ? '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。'
+            : 'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。',
+        }
+        : {}),
       thread: tab.thread,
       safeLink,
     });
@@ -4606,7 +4637,9 @@ export default class ObsidianT3CodeView extends ItemView {
       : contextOverflow
         ? '本轮上下文超出预算，请先在 Context Inspector 中移除条目。'
         : blocksVault
-          ? '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。'
+          ? (!tab.thread && this.backendManager?.activeMode === 'cli'
+            ? 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限，请恢复 RPC 连接或开启高风险设置。'
+            : '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。')
           : '发送';
     this.draftEl.readOnly = tab.submitting;
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
@@ -4710,14 +4743,17 @@ export default class ObsidianT3CodeView extends ItemView {
     const activeProvider = (tab.thread?.providerInstanceId ?? tab.selection?.provider ?? '').toLowerCase();
     setIcon(this.modelIconEl, activeProvider.includes('claude') ? 'sparkles' : 'cpu');
 
-    const previewMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
+    const cliBlocked = this.cliVaultNewSessionBlocked(this.activeTab);
+    const previewMode = cliBlocked ? undefined : (tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab));
     const modeMeta = RUNTIME_MODES.find(m => m.id === previewMode);
-    setIcon(this.permIconEl, modeMeta?.icon ?? 'lock');
-    this.permLabelEl.setText(modeMeta?.shortLabel ?? (previewMode ? '权限未知' : '权限'));
-    this.permChipBtn.toggleClass('is-alert', previewMode === 'full-access');
-    const permAccessibleName = modeMeta
-      ? `运行权限：${modeMeta.label}`
-      : (previewMode ? '运行权限：未知' : '运行权限：新会话将继承 T3 Code 项目默认权限');
+    setIcon(this.permIconEl, cliBlocked ? 'lock' : (modeMeta?.icon ?? 'lock'));
+    this.permLabelEl.setText(cliBlocked ? '受限' : (modeMeta?.shortLabel ?? (previewMode ? '权限未知' : '权限')));
+    this.permChipBtn.toggleClass('is-alert', !cliBlocked && previewMode === 'full-access');
+    const permAccessibleName = cliBlocked
+      ? '运行权限：CLI 降级模式无法为重叠 Vault 的新会话保证需要审批'
+      : modeMeta
+        ? `运行权限：${modeMeta.label}`
+        : (previewMode ? '运行权限：未知' : '运行权限：新会话将继承 T3 Code 项目默认权限');
     this.permChipBtn.setAttribute('aria-label', permAccessibleName);
     this.permChipBtn.title = permAccessibleName;
 
