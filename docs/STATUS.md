@@ -490,7 +490,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 
 ## 2026-12-20 — 迭代 3：CLI 降级重叠 Vault 新会话 fail-closed（BL-049，分支 `feat/autonomous-dev`）
 
-- **状态**：迭代 3 已完成并本地提交 `4d73a2c`（+ 文档提交），**已获用户授权推送分支并创建 PR**（推送记录见对应 PR）；计划任务仍未启用；真实 Vault 未读写。
+- **状态**：迭代 3 已完成并本地提交 `4d73a2c`（+ 文档提交），已推送分支并创建 [PR #82](https://github.com/sido-meet/T3-Codian/pull/82)（未合并）；计划任务仍未启用；真实 Vault 未读写。
 - **修复（BL-049，安全）**：CLI 降级模式下 `t3 thread start` 不能设置运行权限，新会话按 T3 Code 项目默认权限运行，而原实现假定已强制 `approval-required`。现在：项目与 Vault 重叠且未开启高风险开关时，CLI 降级模式的**新会话**在视图层禁用发送（横幅区分“仅 CLI 模式”/“RPC 降级”并保留重试按钮、按钮 title、权限 Chip 显示「受限」、权限弹层与工作区标签同步说明），并在 `T3BackendManager.executeSend` 以 `VaultSecurityError` 作为第二道防线；已有 `approval-required` 线程仍可发送，已有非审批线程仍被阻止，开启高风险开关后可解锁。`resolveStatusBanner` 支持自定义 `blocksVaultMessage` 且在 `fallback-cli` 保留重试。
 - **测试**：新增/增强 backend-manager、sidebar-model、sidebar-view 用例（锁定/解锁、空目录、已有 approval-required 线程、`VaultSecurityError`、banner 覆盖与重试），TDD 先红后绿。README/zh、CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 增加预算档位表（保守 $1.5/$4、标准 $4/$10、积极 $8/$20）。
 - **独立审查**：reviewer 首轮 approve-with-fixes（fallback-cli 重试回归、权限 Chip/弹层展示失真、测试缺口、私有主机/IP 脱敏、文档同步）→ 全部修复；QA 复核未在提交前返回，主协调者已独立复跑门禁。
