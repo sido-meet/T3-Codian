@@ -122,6 +122,48 @@ describe('discovery', () => {
     })).toBe(join(mockHome, '.t3'));
   });
 
+  it('discovers explicit https remote servers without local runtime files and rejects insecure remote URLs', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      environmentId: 'env-remote',
+      serverVersion: '0.1.18',
+      orchestrationProtocolVersion: 2,
+      capabilities: { threadStop: true },
+    }), { status: 200 }));
+    const server = await discoverLocalServer({ serverUrl: 'https://host.tailnet.ts.net:8443' }, {
+      existsFn: () => false,
+      fetcher,
+    });
+    expect(server).toMatchObject({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-remote',
+      orchestrationProtocolVersion: 2,
+    });
+    expect(String(fetcher.mock.calls[0]![0])).toBe('https://host.tailnet.ts.net:8443/.well-known/t3/environment');
+
+    await expect(discoverLocalServer({ serverUrl: 'http://host.tailnet.ts.net:8443' }, { fetcher })).rejects.toThrow('HTTPS');
+
+    const failing = vi.fn<typeof fetch>().mockRejectedValue(new Error('getaddrinfo ENOTFOUND host.tailnet.ts.net'));
+    await expect(discoverLocalServer({ serverUrl: 'https://host.tailnet.ts.net:8443' }, { fetcher: failing }))
+      .rejects.toThrow('无法解析远程 T3 Code 主机名');
+    const tlsFailing = vi.fn<typeof fetch>().mockRejectedValue(new Error('self-signed certificate in certificate chain'));
+    await expect(discoverLocalServer({ serverUrl: 'https://host.tailnet.ts.net:8443' }, { fetcher: tlsFailing }))
+      .rejects.toThrow('证书校验失败');
+    const timedOut = Object.assign(new Error('The operation was aborted'), { name: 'TimeoutError' });
+    await expect(discoverLocalServer({ serverUrl: 'https://host.tailnet.ts.net:8443' }, {
+      fetcher: vi.fn<typeof fetch>().mockRejectedValue(timedOut),
+    })).rejects.toThrow('超时');
+    const badStatus = vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status: 502 }));
+    await expect(discoverLocalServer({ serverUrl: 'https://host.tailnet.ts.net:8443' }, { fetcher: badStatus }))
+      .rejects.toThrow('远程 T3 Code 服务探测失败（HTTP 502）');
+    const v1 = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      environmentId: 'env-remote',
+      serverVersion: '0.1.0',
+      orchestrationProtocolVersion: 1,
+    }), { status: 200 }));
+    await expect(discoverLocalServer({ serverUrl: 'https://host.tailnet.ts.net:8443' }, { fetcher: v1 }))
+      .rejects.toThrow('远程 T3 Code 服务不支持 Orchestrator 协议 v2');
+  });
+
   it('discovers local protocol v2 server and enforces PID liveness, JSON validity, and version checks', async () => {
     const mockHome = resolve('/alice');
     const runtimePath = join(mockHome, '.t3', 'userdata', 'server-runtime.json');

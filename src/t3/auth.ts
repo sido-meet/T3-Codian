@@ -2,7 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { cliInvocation } from './cli';
-import { parseT3CmdLauncher, validateLoopbackOrigin } from './discovery';
+import { parseT3CmdLauncher } from './discovery';
+import { isLoopbackOrigin, validateServerOrigin } from './remote';
 import { record, redactSensitiveText } from './rpc';
 export { redactSensitiveText };
 
@@ -164,7 +165,7 @@ export class T3AuthManager {
     }
     const body = record(await res.json());
     if (body.authenticated !== true) {
-      throw new Error('本地 T3 服务未认可签发的会话凭据。');
+      throw new Error(`${isLoopbackOrigin(origin) ? '本地' : '远程'} T3 服务未认可签发的会话凭据。`);
     }
     const granted = new Set([
       ...(Array.isArray(body.scopes) ? body.scopes.filter((s): s is string => typeof s === 'string') : []),
@@ -191,9 +192,12 @@ export class T3AuthManager {
     cliPath?: string;
     t3Home?: string;
   }): Promise<AuthSession> {
-    const origin = validateLoopbackOrigin(options.origin);
+    const origin = validateServerOrigin(options.origin);
     if (this.session && this.isUsable(this.session, origin, options.environmentId)) {
       return this.session;
+    }
+    if (!isLoopbackOrigin(origin)) {
+      throw new Error('远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。');
     }
     if (this.inflight) return this.inflight;
     if (this.lastFailureAt !== undefined && this.now() - this.lastFailureAt < FAILURE_COOLDOWN_MS) {
@@ -254,7 +258,7 @@ export class T3AuthManager {
     environmentId: string;
     pairingCode: string;
   }): Promise<AuthSession> {
-    const origin = validateLoopbackOrigin(options.origin);
+    const origin = validateServerOrigin(options.origin);
     const code = options.pairingCode.trim();
     if (!code) throw new Error('请输入配对码。');
 
@@ -277,7 +281,7 @@ export class T3AuthManager {
         signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) {
-        throw new Error(`配对码兑换失败（HTTP ${res.status}）。请重新在 T3 Code 生成配对码。`);
+        throw new Error(`配对码兑换失败（HTTP ${res.status}）：配对码无效、已过期或已被使用。请重新在 T3 Code 生成配对码。`);
       }
       const reply = record(await res.json());
       if (reply.token_type !== 'Bearer' || typeof reply.access_token !== 'string' || !reply.access_token) {

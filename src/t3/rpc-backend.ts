@@ -17,6 +17,7 @@ import type {
 } from './backend';
 import type { CliThread } from './cli';
 import { discoverCliPath, discoverLocalServer, resolveT3Home, type DiscoveredServer } from './discovery';
+import { isLoopbackOrigin } from './remote';
 import {
   parseOlderSettledPage,
   parseServerProviders,
@@ -122,6 +123,7 @@ export class RpcBackend implements T3Backend {
   private readonly clearTimer: (id: number) => void;
 
   private server?: DiscoveredServer;
+  private remote = false;
   private capabilities: BackendCapabilities = toBackendCapabilities({});
   private serverCapabilities: Record<string, unknown> = {};
   private rpc?: T3Rpc;
@@ -177,15 +179,33 @@ export class RpcBackend implements T3Backend {
     }
   }
 
-  private async ensureSession(): Promise<{ origin: string; environmentId: string; token: string }> {
-    if (!this.server) throw new Error('尚未连接到本地 T3 Code 服务。');
+  private async clearAuth(): Promise<void> {
+    // A remote pairing token is memory-only and single-use to obtain; transient
+    // socket failures or reconnect exhaustion must not drop it (only a 401 or
+    // plugin reload should require re-pairing).
+    if (this.remote) return;
     const { cliPath, t3Home } = this.getCliContext();
-    const session = await this.auth.ensureSession({
-      origin: this.server.origin,
-      environmentId: this.server.environmentId,
-      cliPath,
-      t3Home,
-    });
+    await this.auth.revokeAndClear(cliPath, t3Home);
+  }
+
+  private serverLabel(): string {
+    return this.remote ? '远程' : '本地';
+  }
+
+  private async ensureSession(): Promise<{ origin: string; environmentId: string; token: string }> {
+    if (!this.server) throw new Error(`尚未连接到${this.serverLabel()} T3 Code 服务。`);
+    // Remote servers authenticate only through a one-time pairing code; never
+    // invoke the local t3 CLI to issue (or renew) credentials for another host.
+    const session = this.remote
+      ? await this.auth.ensureSession({
+        origin: this.server.origin,
+        environmentId: this.server.environmentId,
+      })
+      : await this.auth.ensureSession({
+        origin: this.server.origin,
+        environmentId: this.server.environmentId,
+        ...this.getCliContext(),
+      });
     return { origin: session.origin, environmentId: session.environmentId, token: session.token };
   }
 
@@ -193,8 +213,7 @@ export class RpcBackend implements T3Backend {
     path: string,
     init: RequestInit & { isOrchestration?: boolean } = {},
   ): Promise<Response> {
-    if (!this.server) throw new Error('尚未连接到本地 T3 Code 服务。');
-    const { cliPath, t3Home } = this.getCliContext();
+    if (!this.server) throw new Error(`尚未连接到${this.serverLabel()} T3 Code 服务。`);
     const doFetch = async (token: string): Promise<Response> => {
       const headers = new Headers(init.headers);
       headers.set('Authorization', `Bearer ${token}`);
@@ -216,8 +235,7 @@ export class RpcBackend implements T3Backend {
       const renewed = await this.auth.renewOnUnauthorized({
         origin: this.server.origin,
         environmentId: this.server.environmentId,
-        cliPath,
-        t3Home,
+        ...(this.remote ? {} : this.getCliContext()),
       });
       res = await doFetch(renewed.token);
     }
@@ -248,7 +266,7 @@ export class RpcBackend implements T3Backend {
   }
 
   private async openRpcSocket(ticket: string): Promise<T3Rpc> {
-    if (!this.server) throw new Error('尚未发现本地 T3 Code 服务。');
+    if (!this.server) throw new Error(`尚未发现${this.serverLabel()} T3 Code 服务。`);
     const wsUrl = new URL('/ws', this.server.origin);
     wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
     wsUrl.searchParams.set('orchestrationProtocol', '2');
@@ -264,7 +282,7 @@ export class RpcBackend implements T3Backend {
         settled = true;
         cleanup();
         socket.close();
-        rejectReady(new Error('连接本地 T3 WebSocket 超时。'));
+        rejectReady(new Error(`连接${this.serverLabel()} T3 WebSocket 超时。`));
       }, WS_CONNECT_TIMEOUT_MS);
 
       const cleanup = () => {
@@ -305,6 +323,12 @@ export class RpcBackend implements T3Backend {
     if (this.requestedProjectId) {
       this.resolvedProjectId = this.requestedProjectId;
       this.resolvedProjectWorkspaceRoot = this.shellProjects.find(p => p.id === this.requestedProjectId)?.workspaceRoot;
+      return;
+    }
+    if (this.remote) {
+      // A remote workspace root lives on another machine; never match it by a local path.
+      this.resolvedProjectId = '';
+      this.resolvedProjectWorkspaceRoot = undefined;
       return;
     }
     const target = await this.normalizeFsPath(this.workspacePath);
@@ -383,7 +407,7 @@ export class RpcBackend implements T3Backend {
     await this.resolveEffectiveProjectId();
     if (epoch !== this.connectEpoch) return;
     this.shellProjectResolved = true;
-    if (!this.resolvedProjectId && this.workspacePath && !this.recoveringShell) {
+    if (!this.resolvedProjectId && this.workspacePath && !this.remote && !this.recoveringShell) {
       await this.recoverShellSnapshot(epoch);
       return;
     }
@@ -700,7 +724,7 @@ export class RpcBackend implements T3Backend {
       this.reconnectTimer = undefined;
     }
     if (attempt >= MAX_RECONNECT_ATTEMPTS) {
-      this.options.onReconnectExhausted?.('与本地 T3 Code 服务断线且重连次数已达上限。');
+      this.options.onReconnectExhausted?.(`与${this.serverLabel()} T3 Code 服务断线且重连次数已达上限。`);
       return;
     }
     const baseMs = Math.min(1000 * (2 ** attempt), 30_000);
@@ -782,14 +806,14 @@ export class RpcBackend implements T3Backend {
     this.requestedProjectId = projectId.trim();
 
     const discover = this.options.discoverFn ?? discoverLocalServer;
-    const { cliPath, t3Home } = this.getCliContext();
     const discovered = await discover({
       serverUrl: this.options.getSettings().serverUrl?.trim() || undefined,
-      cliPath,
+      cliPath: this.options.getSettings().cliPath,
     });
+    this.remote = !isLoopbackOrigin(discovered.origin);
     if (epoch !== this.connectEpoch) {
       if (this.explicitDisconnect) {
-        await this.auth.revokeAndClear(cliPath, t3Home).catch(() => undefined);
+        await this.clearAuth().catch(() => undefined);
       }
       throw new Error('T3 RPC 连接已被取消或替代。');
     }
@@ -800,7 +824,7 @@ export class RpcBackend implements T3Backend {
     await this.ensureSession();
     if (epoch !== this.connectEpoch) {
       if (this.explicitDisconnect) {
-        await this.auth.revokeAndClear(cliPath, t3Home).catch(() => undefined);
+        await this.clearAuth().catch(() => undefined);
       }
       throw new Error('T3 RPC 连接已被取消或替代。');
     }
@@ -818,7 +842,7 @@ export class RpcBackend implements T3Backend {
     if (epoch !== this.connectEpoch || !this.rpc) {
       this.cleanupSocketAndSubs();
       if (this.explicitDisconnect) {
-        await this.auth.revokeAndClear(cliPath, t3Home).catch(() => undefined);
+        await this.clearAuth().catch(() => undefined);
       }
       throw new Error('T3 RPC 连接已被取消或替代。');
     }
@@ -840,15 +864,14 @@ export class RpcBackend implements T3Backend {
     this.olderSettledInfo = undefined;
     this.shellProjectResolved = false;
     this.options.store?.setOlderSettled(undefined);
-    const { cliPath, t3Home } = this.getCliContext();
-    await this.auth.revokeAndClear(cliPath, t3Home);
+    await this.clearAuth();
   }
 
   async getProviders(refresh = false): Promise<ProviderDescriptor[]> {
     if (!this.rpc) throw new Error('T3 RPC 尚未建立连接。');
     if (refresh && this.capabilities.supportsProviderRefresh) {
       await this.rpc.request('server.refreshProviders', {
-        ...(this.workspacePath ? { cwd: this.workspacePath } : {}),
+        ...(this.remote || !this.workspacePath ? {} : { cwd: this.workspacePath }),
         fresh: true,
         refreshModels: true,
       }).result;
@@ -1000,7 +1023,9 @@ export class RpcBackend implements T3Backend {
   async sendMessage(input: SendMessageInput): Promise<{ threadId: string; runId?: string; sequence?: number }> {
     const projectId = input.projectId.trim() || this.resolvedProjectId;
     if (!projectId) {
-      throw new Error('未匹配到已注册的 T3 项目，请在设置中填写项目 ID 或先在 T3 Code 中添加该项目目录。');
+      throw new Error(this.remote
+        ? '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。'
+        : '未匹配到已注册的 T3 项目，请在设置中填写项目 ID 或先在 T3 Code 中添加该项目目录。');
     }
 
     let threadId = input.threadId?.trim();

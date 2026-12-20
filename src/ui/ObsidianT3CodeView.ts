@@ -49,6 +49,7 @@ import {
 } from '../t3/backend';
 import { T3BackendManager } from '../t3/backend-manager';
 import type { CliThread, ModelSelection } from '../t3/cli';
+import { isLoopbackOrigin, isRemoteServerUrl } from '../t3/remote';
 import { UncertainWriteError } from '../t3/rpc-backend';
 import type { T3StoreState } from '../t3/store';
 import type { Message } from '../t3/transcript';
@@ -523,16 +524,37 @@ export default class ObsidianT3CodeView extends ItemView {
     this.togglePopover('history');
   }
 
-  async pairWithCode(code: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
-    if (this.plugin.settings.backendPreference === 'cli') {
+  async pairWithCode(code: string, pairingOrigin?: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+    const remotePairing = pairingOrigin
+      ? !isLoopbackOrigin(pairingOrigin)
+      : isRemoteServerUrl(this.plugin.settings.serverUrl);
+    if (this.plugin.settings.backendPreference === 'cli' && !remotePairing) {
       throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
     }
     const manager = this.ensureManager();
-    const paired = await manager.pairWithCode(code);
+    const paired = await manager.pairWithCode(code, pairingOrigin);
+    if (pairingOrigin && (pairingOrigin !== this.plugin.settings.serverUrl || (remotePairing && this.plugin.settings.backendPreference === 'cli'))) {
+      const adopt = (this.plugin as { adoptPairedServer?: (origin: string) => Promise<void> }).adoptPairedServer;
+      if (typeof adopt === 'function') {
+        await adopt.call(this.plugin, pairingOrigin);
+      } else {
+        this.plugin.settings.serverUrl = pairingOrigin;
+        if (remotePairing) this.plugin.settings.backendPreference = 'auto';
+      }
+    }
+    if (pairingOrigin || remotePairing) {
+      // Never report success based on a previous local connection.
+      this.workspaceValidated = false;
+      this.ready = false;
+    }
     this.actionError = undefined;
     await this.check(true);
     const snap = manager.store.getSnapshot();
-    const fallbackReason = this.actionError ?? paired.fallbackReason ?? (manager.activeMode === 'cli' ? snap.connectionError : undefined);
+    const fallbackReason = this.actionError ?? paired.fallbackReason
+      ?? (manager.activeMode === 'cli' || remotePairing ? snap.connectionError : undefined);
+    if (remotePairing && !(this.ready && manager.activeMode === 'rpc' && snap.connectionPhase === 'connected-rpc')) {
+      throw new Error(fallbackReason ?? '无法连接远程 T3 Code 服务，请检查地址、同 tailnet 连通与配对状态。');
+    }
     const mode = this.ready && manager.activeMode === 'rpc' ? 'rpc' : 'cli';
     return {
       mode,

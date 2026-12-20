@@ -4,6 +4,9 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 
 ## [Unreleased]
 
+### Added
+- **Remote T3 Code (experimental)**: configure an explicit `https://` server origin or paste a `t3 pair` pairing URL / `t3code://pair?pairingUrl=…` link / one-time code in settings. The plugin verifies `/.well-known/t3/environment` (protocol v2), exchanges the code for a memory-only Bearer token narrowed to `orchestration:read` and `orchestration:operate`, and connects over `wss://`. Remote servers are RPC-only (no local `t3` CLI issuance or fallback), require an explicit **T3 项目 ID**, reject plain-http remote origins, and never send the local workspace `cwd` to the remote host.
+
 ### Fixed
 - Context Pack now reports unreadable attachments, missing pinned knowledge notes, and missing heading/block anchors as `unavailable` instead of counting them as budget `omitted` entries. Sending is blocked with a "cannot read" message and per-item status instead of a misleading budget-overflow error, and unreadable items no longer consume the 8,000-character budget.
 - The explicit high-risk Vault setting now also unlocks non-approval threads when **T3 项目目录** is left empty (the vault root), matching the setting's description; previously such existing threads were blocked after the first send.

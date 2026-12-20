@@ -517,4 +517,127 @@ describe('T3BackendManager', () => {
     expect(mgr.activeMode).toBe('rpc');
     expect(rpcResult).toEqual({ mode: 'rpc' });
   });
+
+  it('keeps remote https servers on RPC only and never falls back to the local CLI', async () => {
+    const cliConnect = vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES }));
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => { throw new Error('getaddrinfo ENOTFOUND host.tailnet.ts.net'); }),
+      disconnect: vi.fn(async () => undefined),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: cliConnect,
+      disconnect: vi.fn(async () => undefined),
+    } as unknown as CliBackend;
+    const store = new T3Store();
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings({ serverUrl: 'https://host.tailnet.ts.net:8443' }),
+      store,
+      rpcBackend,
+      cliBackend,
+    });
+    await expect(mgr.connect('E:\\Vault', 'E:\\Repo', 'proj-1')).rejects.toThrow('ENOTFOUND');
+    expect(cliConnect).not.toHaveBeenCalled();
+    expect(store.getSnapshot().connectionPhase).toBe('disconnected');
+
+    const cliOnlyStore = new T3Store();
+    const cliOnly = new T3BackendManager({
+      getSettings: () => makeSettings({ serverUrl: 'https://host.tailnet.ts.net:8443', backendPreference: 'cli' }),
+      store: cliOnlyStore,
+      rpcBackend,
+      cliBackend,
+    });
+    await expect(cliOnly.connect('E:\\Vault', 'E:\\Repo', 'proj-1')).rejects.toThrow('必须使用 RPC 模式');
+    expect(cliConnect).not.toHaveBeenCalled();
+
+    // A non-loopback plain-http (invalid) serverUrl must surface the error, not fall back to CLI.
+    const badStore = new T3Store();
+    const bad = new T3BackendManager({
+      getSettings: () => makeSettings({ serverUrl: 'http://host.tailnet.ts.net:8443' }),
+      store: badStore,
+      rpcBackend,
+      cliBackend,
+    });
+    await expect(bad.connect('E:\\Vault', 'E:\\Repo', 'proj-1')).rejects.toThrow('ENOTFOUND');
+    expect(cliConnect).not.toHaveBeenCalled();
+  });
+
+  it('keeps a remote workspace root out of local path logic and resolves local workspace instead', async () => {
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => '/home/ubuntu/repo'),
+    } as unknown as RpcBackend;
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings({ serverUrl: 'https://host.tailnet.ts.net:8443' }),
+      rpcBackend,
+      cliBackend: { mode: 'cli', disconnect: vi.fn(async () => undefined) } as unknown as CliBackend,
+    });
+    await mgr.connect('E:\\Vault', 'E:\\Repo', 'proj-remote');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Repo');
+    expect(await mgr.isVaultOverlapping()).toBe(false);
+  });
+
+  it('accepts a pairing URL origin override without touching the local CLI', async () => {
+    const auth = {
+      pairWithCode: vi.fn(async () => ({
+        token: 'p-remote',
+        environmentId: 'env-r',
+        origin: 'https://host.tailnet.ts.net:8443',
+        issuedByCli: false,
+      })),
+    } as unknown as T3AuthManager;
+    const cliConnect = vi.fn();
+    const cliBackend = { mode: 'cli', connect: cliConnect, disconnect: vi.fn(async () => undefined) } as unknown as CliBackend;
+    const discoverFn = vi.fn(async () => ({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      serverVersion: '0.1.18',
+      orchestrationProtocolVersion: 2,
+      capabilities: {},
+    }));
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: 'cli', serverUrl: '' }),
+      auth,
+      rpcBackend: { mode: 'rpc', connect: vi.fn(), disconnect: vi.fn(async () => undefined) } as unknown as RpcBackend,
+      cliBackend,
+      discoverFn,
+    });
+
+    const result = await mgr.pairWithCode('remote-code-1', 'https://host.tailnet.ts.net:8443');
+    expect(discoverFn).toHaveBeenCalledWith({ serverUrl: 'https://host.tailnet.ts.net:8443', cliPath: '/usr/bin/t3' });
+    expect(auth.pairWithCode).toHaveBeenCalledWith({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      pairingCode: 'remote-code-1',
+    });
+    expect(result).toEqual({ mode: 'rpc' });
+    expect(cliConnect).not.toHaveBeenCalled();
+
+    // A loopback pairing URL override also returns before connecting so the caller
+    // can persist the new origin and run the normal check flow.
+    const loopbackDiscover = vi.fn(async () => ({
+      origin: 'http://127.0.0.1:3999',
+      environmentId: 'env-l',
+      serverVersion: '0.1.18',
+      orchestrationProtocolVersion: 2,
+      capabilities: {},
+    }));
+    const loopbackRpcConnect = vi.fn();
+    const loopbackMgr = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: 'auto', serverUrl: 'http://127.0.0.1:3773' }),
+      auth,
+      rpcBackend: { mode: 'rpc', connect: loopbackRpcConnect, disconnect: vi.fn(async () => undefined) } as unknown as RpcBackend,
+      cliBackend,
+      discoverFn: loopbackDiscover,
+    });
+    const loopbackResult = await loopbackMgr.pairWithCode('local-code', 'http://127.0.0.1:3999');
+    expect(loopbackDiscover).toHaveBeenCalledWith({ serverUrl: 'http://127.0.0.1:3999', cliPath: '/usr/bin/t3' });
+    expect(loopbackResult).toEqual({ mode: 'rpc' });
+    expect(loopbackRpcConnect).not.toHaveBeenCalled();
+  });
 });

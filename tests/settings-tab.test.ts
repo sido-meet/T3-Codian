@@ -100,4 +100,62 @@ describe('SettingsTab pairing feedback (#19)', () => {
     expect(MockNotice.messages.at(-1)).toContain('WebSocket 不可达');
     expect(saveDataSpy).not.toHaveBeenCalled();
   });
+
+  it('adopts paired remote origins and requires RPC mode for remote https server URLs', async () => {
+    const { plugin, saveDataSpy } = setupTab({ backendPreference: 'cli', serverUrl: '' });
+    await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(plugin.settings.backendPreference).toBe('auto');
+    expect(saveDataSpy).toHaveBeenCalled();
+
+    const auto = setupTab({ backendPreference: 'auto' });
+    auto.tab.display();
+    const urlSetting = MockSetting.records.find(r => r.name.includes('T3 服务地址'))!;
+    const saveSetting = MockSetting.records.find(r => r.buttons.some(b => b.text === '保存设置'))!;
+    urlSetting.textInputs[0]!.triggerChange('http://host.tailnet.ts.net:8443');
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(auto.plugin.settings.serverUrl).toBe('');
+    expect(MockNotice.messages.at(-1)).toContain('HTTPS');
+
+    urlSetting.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443');
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(auto.plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(MockNotice.messages.at(-1)).toBe('T3-Codian 设置已保存。');
+
+    const cli = setupTab({ backendPreference: 'cli' });
+    cli.tab.display();
+    const cliUrl = MockSetting.records.find(r => r.name.includes('T3 服务地址'))!;
+    const cliSave = MockSetting.records.find(r => r.buttons.some(b => b.text === '保存设置'))!;
+    cliUrl.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443');
+    await cliSave.buttons[0]!.triggerClick();
+    expect(cli.plugin.settings.serverUrl).toBe('');
+    expect(MockNotice.messages.at(-1)).toContain('必须使用 RPC 模式');
+  });
+
+  it('accepts remote pairing URLs in CLI-only mode and rejects insecure ones before calling the plugin', async () => {
+    const { plugin, tab } = setupTab({ backendPreference: 'cli' });
+    const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockImplementation(async () => {
+      await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+      return { mode: 'rpc' } as never;
+    });
+    tab.display();
+    let pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'))!;
+    pairingSetting.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443/pair#token=PAIRCODE2345');
+    await pairingSetting.buttons[0]!.triggerClick();
+    expect(pairSpy).toHaveBeenCalledWith('https://host.tailnet.ts.net:8443/pair#token=PAIRCODE2345');
+    expect(MockNotice.messages.at(-1)).toContain('已保存远程服务地址并切换至 RPC');
+
+    // The form reloads after pairing so a later save keeps the adopted origin instead of stale fields.
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(plugin.settings.backendPreference).toBe('auto');
+    const refreshedUrl = MockSetting.records.filter(r => r.name.includes('T3 服务地址')).at(-1)!;
+    expect(refreshedUrl.textInputs[0]!.value).toBe('https://host.tailnet.ts.net:8443');
+
+    pairSpy.mockClear();
+    pairingSetting = MockSetting.records.filter(r => r.name.includes('配对码')).at(-1)!;
+    pairingSetting.textInputs[0]!.triggerChange('http://host.tailnet.ts.net:8443/pair#token=PAIRCODE2345');
+    await pairingSetting.buttons[0]!.triggerClick();
+    expect(pairSpy).not.toHaveBeenCalled();
+    expect(MockNotice.messages.at(-1)).toContain('HTTPS');
+  });
 });

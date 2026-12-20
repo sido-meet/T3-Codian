@@ -3,6 +3,7 @@ import type { App, PluginManifest, WorkspaceLeaf } from 'obsidian';
 import { normalizeSettings } from './settings';
 import type { Settings } from './settings';
 import { SettingsTab } from './settings-tab';
+import { isLoopbackOrigin, parsePairingInput } from './t3/remote';
 import ObsidianT3CodeView, { VIEW_TYPE_OBSIDIAN_T3_CODE } from './ui/ObsidianT3CodeView';
 import { EditAuditModal } from './ui/edit-audit-modal';
 import { sanitizeSessionSnapshot, sanitizeSnapshotMap, type SessionSnapshot } from './ui/session-snapshot';
@@ -195,12 +196,34 @@ export default class ObsidianT3CodePlugin extends Plugin {
       .find((candidate): candidate is ObsidianT3CodeView => candidate instanceof ObsidianT3CodeView);
   }
 
-  async pairWithCode(code: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+  async pairWithCode(input: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
     const view = this.findChatView();
     if (!view) {
       throw new Error('请先在右侧栏打开 T3-Codian 面板后再执行配对连接。');
     }
-    return view.pairWithCode(code);
+    const parsed = parsePairingInput(input);
+    return view.pairWithCode(parsed.code, parsed.origin);
+  }
+
+  /**
+   * Persists the server origin extracted from a pairing URL without resetting
+   * the chat view; remote origins also switch the backend preference to RPC.
+   */
+  async adoptPairedServer(origin: string): Promise<void> {
+    const serverUrl = origin.trim();
+    const remote = !isLoopbackOrigin(serverUrl);
+    const next = normalizeSettings({
+      ...this.settings,
+      serverUrl,
+      backendPreference: remote ? 'auto' : this.settings.backendPreference,
+    });
+    if (next.serverUrl === this.settings.serverUrl && next.backendPreference === this.settings.backendPreference) return;
+    const write = this.saving.then(async () => {
+      await this.persistData(next);
+      this.settings = next;
+    });
+    this.saving = write.catch(() => undefined);
+    await write;
   }
 
   async searchSessionsFromCommand(): Promise<void> {

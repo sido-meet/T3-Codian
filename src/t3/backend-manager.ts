@@ -15,6 +15,7 @@ import {
 import type { CliThread } from './cli';
 import { CliBackend } from './cli-backend';
 import { discoverLocalServer } from './discovery';
+import { isLoopbackOrigin, isRemoteServerUrl, validateServerOrigin } from './remote';
 import { RpcBackend, UncertainWriteError } from './rpc-backend';
 import { T3Store } from './store';
 import { VaultSafetyGuard } from './vault-guard';
@@ -113,6 +114,12 @@ export class T3BackendManager {
   private async handleRpcDropped(reason: string): Promise<void> {
     if (this.activeBackend !== this.rpcBackend) return;
     await this.rpcBackend.disconnect().catch(() => undefined);
+    if (this.isRemoteServer()) {
+      // Remote servers authenticated with a one-time pairing code; local CLI
+      // fallback is neither possible nor meaningful for another machine.
+      this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
+      return;
+    }
     try {
       await this.cliBackend.connect(this.workspacePath, this.configuredProjectId);
       if (this.configuredProjectId && typeof this.cliBackend.verifyWorkspaceProjectBinding === 'function') {
@@ -132,6 +139,56 @@ export class T3BackendManager {
     }
   }
 
+  private isRemoteServer(): boolean {
+    const raw = this.options.getSettings().serverUrl?.trim();
+    if (!raw) return false;
+    if (isRemoteServerUrl(raw)) return true;
+    try {
+      // A valid loopback origin keeps the local CLI fallback; anything else
+      // (invalid URL, plain-http remote, credentials, path) must not fall back.
+      validateServerOrigin(raw);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  private async connectRpc(remote: boolean): Promise<BackendCapabilities> {
+    const caps = await this.rpcBackend.connect(this.workspacePath, this.configuredProjectId);
+    const serverRoot = typeof this.rpcBackend.getResolvedProjectWorkspaceRoot === 'function'
+      ? this.rpcBackend.getResolvedProjectWorkspaceRoot()
+      : undefined;
+    // A remote workspace root lives on another machine; never feed it into local
+    // Vault overlap checks or local Skills path handling.
+    this.resolvedServerRoot = remote ? undefined : serverRoot;
+    // Cross-machine workspace roots are not comparable with the local Vault path.
+    if (
+      !remote
+      && serverRoot
+      && this.configuredProjectPath
+      && await this.vaultGuard.isOverlapping(this.vaultPath, serverRoot)
+      && !(await this.vaultGuard.isOverlapping(this.vaultPath, this.workspacePath))
+    ) {
+      const msg = '配置的项目 ID 在服务端指向当前知识库目录，但与所填项目目录不一致；请对齐后再连接。';
+      await Promise.allSettled([
+        this.rpcBackend.disconnect(),
+        this.cliBackend.disconnect(),
+      ]);
+      this.activeBackend = this.cliBackend;
+      this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
+      throw new VaultSecurityError(msg);
+    }
+    this.activeBackend = this.rpcBackend;
+    this.store.setConnection('connected-rpc', caps);
+    const [providers, threads] = await Promise.all([
+      this.rpcBackend.getProviders(false),
+      this.rpcBackend.listThreads(this.configuredProjectId),
+    ]);
+    this.store.setProviders(providers);
+    this.store.setThreads(threads);
+    return caps;
+  }
+
   async connect(vaultPath: string, configuredProjectPath: string, configuredProjectId: string): Promise<BackendCapabilities> {
     this.vaultPath = vaultPath.trim();
     this.configuredProjectPath = configuredProjectPath.trim();
@@ -141,45 +198,29 @@ export class T3BackendManager {
 
     this.store.setConnection('connecting');
     const settings = this.options.getSettings();
+    const remote = this.isRemoteServer();
 
     if (settings.backendPreference === 'cli') {
+      if (remote) {
+        const msg = '远程 T3 Code 服务必须使用 RPC 模式，请将「后端连接模式」改为「RPC 优先 + CLI 降级」。';
+        this.activeBackend = this.rpcBackend;
+        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
+        throw new Error(msg);
+      }
       return this.connectCliOnly();
     }
 
     try {
-      const caps = await this.rpcBackend.connect(this.workspacePath, this.configuredProjectId);
-      const serverRoot = typeof this.rpcBackend.getResolvedProjectWorkspaceRoot === 'function'
-        ? this.rpcBackend.getResolvedProjectWorkspaceRoot()
-        : undefined;
-      this.resolvedServerRoot = serverRoot;
-      if (
-        serverRoot
-        && this.configuredProjectPath
-        && await this.vaultGuard.isOverlapping(this.vaultPath, serverRoot)
-        && !(await this.vaultGuard.isOverlapping(this.vaultPath, this.workspacePath))
-      ) {
-        const msg = '配置的项目 ID 在服务端指向当前知识库目录，但与所填项目目录不一致；请对齐后再连接。';
-        await Promise.allSettled([
-          this.rpcBackend.disconnect(),
-          this.cliBackend.disconnect(),
-        ]);
-        this.activeBackend = this.cliBackend;
-        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
-        throw new VaultSecurityError(msg);
-      }
-      this.activeBackend = this.rpcBackend;
-      this.store.setConnection('connected-rpc', caps);
-      const [providers, threads] = await Promise.all([
-        this.rpcBackend.getProviders(false),
-        this.rpcBackend.listThreads(this.configuredProjectId),
-      ]);
-      this.store.setProviders(providers);
-      this.store.setThreads(threads);
-      return caps;
+      return await this.connectRpc(remote);
     } catch (rpcErr) {
       if (rpcErr instanceof VaultSecurityError) throw rpcErr;
       await this.rpcBackend.disconnect().catch(() => undefined);
       const rpcReason = redactSensitiveText(rpcErr instanceof Error ? rpcErr.message : '无法连接本地 T3 Code RPC 服务。');
+      if (remote) {
+        this.activeBackend = this.rpcBackend;
+        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, rpcReason);
+        throw new Error(rpcReason, { cause: rpcErr });
+      }
       return this.connectCliOnly(rpcReason);
     }
   }
@@ -213,19 +254,39 @@ export class T3BackendManager {
     return this.connect(this.vaultPath, this.configuredProjectPath, this.configuredProjectId);
   }
 
-  async pairWithCode(pairingCode: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
-    if (this.options.getSettings().backendPreference === 'cli') {
+  async pairWithCode(pairingCode: string, pairingOrigin?: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+    const settings = this.options.getSettings();
+    const originOverride = pairingOrigin?.trim() || undefined;
+    const remote = originOverride ? !isLoopbackOrigin(originOverride) : this.isRemoteServer();
+    if (settings.backendPreference === 'cli' && !remote) {
       throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
     }
     const server = await this.discoverFn({
-      serverUrl: this.options.getSettings().serverUrl?.trim() || undefined,
-      cliPath: this.options.getSettings().cliPath,
+      serverUrl: originOverride ?? (settings.serverUrl?.trim() || undefined),
+      cliPath: settings.cliPath,
     });
     await this.auth.pairWithCode({
       origin: server.origin,
       environmentId: server.environmentId,
       pairingCode,
     });
+    if (originOverride) {
+      // The caller persists the paired origin (and RPC preference) before running
+      // the normal connect/check flow, so never connect against the stale setting.
+      return { mode: 'rpc' };
+    }
+    if (!isLoopbackOrigin(server.origin)) {
+      try {
+        await this.connectRpc(true);
+      } catch (error) {
+        await this.rpcBackend.disconnect().catch(() => undefined);
+        const msg = redactSensitiveText(error instanceof Error ? error.message : '无法连接远程 T3 Code 服务。');
+        this.activeBackend = this.rpcBackend;
+        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
+        throw new Error(msg, { cause: error });
+      }
+      return { mode: 'rpc' };
+    }
     await this.retryRpc();
     const snap = this.store.getSnapshot();
     return {

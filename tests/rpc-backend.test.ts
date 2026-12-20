@@ -32,14 +32,20 @@ function createHarness(options: {
   boundedOverride?: () => Record<string, unknown>;
   onTicketAttempt?: (url: string, count: number) => Response | null;
   shellHttp?: (url: string, call: number) => Record<string, unknown> | null;
+  origin?: string;
+  serverUrl?: string;
 } = {}) {
   const sockets: MockRpcSocket[] = [];
   const store = new T3Store();
+  const origin = options.origin ?? 'http://127.0.0.1:3773';
   let ticketCount = 0;
   let httpShellCalls = 0;
 
   const fetcher = vi.fn<typeof fetch>(async input => {
     const url = String(input);
+    if (url.endsWith('/oauth/token')) {
+      return new Response(JSON.stringify({ token_type: 'Bearer', access_token: 'tok-remote', expires_in: 3600 }), { status: 200 });
+    }
     if (url.endsWith('/api/auth/session')) {
       return new Response(JSON.stringify({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] }), { status: 200 });
     }
@@ -85,12 +91,12 @@ function createHarness(options: {
   const auth = new T3AuthManager({ platform: 'linux', runCli, fetcher });
   let ids = 0;
   const backend = new RpcBackend({
-    getSettings: () => ({ cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '', serverUrl: 'http://127.0.0.1:3773' }),
+    getSettings: () => ({ cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '', serverUrl: options.serverUrl ?? 'http://127.0.0.1:3773' }),
     auth,
     store,
     fetcher,
     discoverFn: async () => ({
-      origin: 'http://127.0.0.1:3773',
+      origin,
       environmentId: 'env-1',
       serverVersion: '0.1.13',
       orchestrationProtocolVersion: 2,
@@ -219,6 +225,52 @@ describe('RpcBackend', () => {
     sub.unsubscribe();
     await harness.backend.disconnect();
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
+  });
+
+  it('keeps remote servers RPC-only: pairing auth, no local cwd, explicit projectId required', async () => {
+    const refreshPayloads: Array<Record<string, unknown>> = [];
+    const remoteOrigin = 'https://host.tailnet.ts.net:8443';
+    const harness = createHarness({
+      origin: remoteOrigin,
+      serverUrl: remoteOrigin,
+      socketResponder: (socket, frame) => {
+        if (frame.tag === 'server.refreshProviders') refreshPayloads.push(frame.payload as Record<string, unknown>);
+        queueMicrotask(() => {
+          if (frame.tag === 'server.getConfig') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+          } else if (frame.tag === 'server.refreshProviders') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: {} } });
+          }
+        });
+      },
+    });
+
+    // Connecting before pairing fails with the pairing hint and never invokes the local CLI.
+    await expect(harness.backend.connect('E:\\Repo', '')).rejects.toThrow('配对码');
+    expect(harness.runCli).not.toHaveBeenCalled();
+
+    await harness.auth.pairWithCode({ origin: remoteOrigin, environmentId: 'env-1', pairingCode: 'code-remote' });
+    await harness.backend.connect('E:\\Repo', '');
+    expect(harness.runCli).not.toHaveBeenCalled();
+
+    // Without an explicit projectId the remote workspace root is not matched via local paths.
+    expect(await harness.backend.listThreads('')).toHaveLength(0);
+    await expect(harness.backend.sendMessage({ commandId: 'cmd-remote', messageId: 'msg-remote', projectId: '', text: 'hello' }))
+      .rejects.toThrow('远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」');
+
+    // Provider refresh must not send a local workspace path to the remote server.
+    await harness.backend.getProviders(true);
+    expect(refreshPayloads).toHaveLength(1);
+    expect(refreshPayloads[0]).not.toHaveProperty('cwd');
+    expect(refreshPayloads[0]).toMatchObject({ fresh: true, refreshModels: true });
+
+    await harness.backend.disconnect();
+    expect(harness.runCli).not.toHaveBeenCalled();
+
+    // A transient disconnect must keep the memory-only remote pairing session for retry.
+    await harness.backend.connect('E:\\Repo', '');
+    expect(harness.runCli).not.toHaveBeenCalled();
+    await harness.backend.disconnect();
   });
 
 

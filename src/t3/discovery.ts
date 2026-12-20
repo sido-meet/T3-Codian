@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
+import { classifyRemoteConnectError, isLoopbackHost, isLoopbackOrigin, validateServerOrigin } from './remote';
 import { record } from './rpc';
 
 const LAUNCHER_MAX_BYTES = 64 * 1024;
@@ -35,7 +36,7 @@ export function validateLoopbackOrigin(value: string): string {
   const url = new URL(value);
   if (
     !['http:', 'https:'].includes(url.protocol)
-    || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    || !isLoopbackHost(url.hostname)
     || url.username
     || url.password
     || url.pathname !== '/'
@@ -231,7 +232,7 @@ export async function discoverLocalServer(
   let expectedServerVersion: string | undefined;
 
   if (options.serverUrl?.trim()) {
-    origin = validateLoopbackOrigin(options.serverUrl.trim());
+    origin = validateServerOrigin(options.serverUrl.trim());
   } else {
     const t3Home = resolveT3Home(options.cliPath, deps);
     const candidates = [
@@ -260,20 +261,26 @@ export async function discoverLocalServer(
     }
   }
 
+  const remote = !isLoopbackOrigin(origin);
   let response: Response;
   try {
     response = await fetcher(new URL('/.well-known/t3/environment', origin), {
       method: 'GET',
       credentials: 'omit',
       redirect: 'error',
-      signal: AbortSignal.timeout(options.timeoutMs ?? 2500),
+      signal: AbortSignal.timeout(options.timeoutMs ?? (remote ? 5000 : 2500)),
     });
-  } catch {
-    throw new Error('无法探测本地 T3 Code 服务（/.well-known/t3/environment）。');
+  } catch (error) {
+    throw new Error(
+      remote ? classifyRemoteConnectError(error) : '无法探测本地 T3 Code 服务（/.well-known/t3/environment）。',
+      { cause: error },
+    );
   }
 
   if (!response.ok) {
-    throw new Error(`本地 T3 Code 服务探测失败（HTTP ${response.status}）。`);
+    throw new Error(remote
+      ? `远程 T3 Code 服务探测失败（HTTP ${response.status}）。`
+      : `本地 T3 Code 服务探测失败（HTTP ${response.status}）。`);
   }
 
   const descriptor = record(await response.json());
@@ -283,7 +290,9 @@ export async function discoverLocalServer(
     || !descriptor.environmentId
     || typeof descriptor.serverVersion !== 'string'
   ) {
-    throw new Error('本地 T3 Code 服务不支持 Orchestrator 协议 v2。');
+    throw new Error(remote
+      ? '远程 T3 Code 服务不支持 Orchestrator 协议 v2。'
+      : '本地 T3 Code 服务不支持 Orchestrator 协议 v2。');
   }
   if (expectedServerVersion && descriptor.serverVersion !== expectedServerVersion) {
     throw new Error('本地 T3 Code 服务版本与运行时文件不匹配，拒绝连接。');

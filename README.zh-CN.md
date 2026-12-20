@@ -62,7 +62,7 @@
 ## 系统要求
 
 - **Obsidian 1.7.2 或更高版本**，且仅支持桌面端（Windows / macOS / Linux），不支持移动端。
-- **本机运行 T3 Code**，并支持 Orchestration Protocol v2。插件只是客户端，不会启动或内置 T3 Server。
+- **本机运行 T3 Code**，并支持 Orchestration Protocol v2；或使用显式 HTTPS 远程 T3 Code 服务并通过一次性配对码授权（例如主机上执行 `t3 pair --tailscale` 走 Tailscale Serve）。插件只是客户端，不会启动或内置 T3 Server。
 - **已在 T3 Code 中登录一个 Agent**，例如 Codex、Claude Agent 或 Antigravity。
 - 仅从源码构建时需要 **Node.js 22**。
 
@@ -163,26 +163,35 @@ Windows 用户可使用 [scripts/deploy-obsidian.ps1](scripts/deploy-obsidian.ps
 | 设置项 | 说明 |
 | --- | --- |
 | **后端连接模式** | 默认 **RPC 优先 + CLI 降级**；也可切换为 **仅使用 CLI**。 |
-| **T3 服务地址（可选）** | 留空时从 `<T3CODE_HOME>/userdata/server-runtime.json` 自动发现。自定义地址仅允许本机回环（`127.0.0.1`、`localhost`、`[::1]`）。 |
+| **T3 服务地址（可选）** | 留空时从 `<T3CODE_HOME>/userdata/server-runtime.json` 自动发现。自定义地址可以是本机回环（`127.0.0.1`、`localhost`、`[::1]`）或显式 `https://` 远程服务（如 Tailscale Serve 地址）；明文 `http://` 仅限回环。远程服务需要下方配对并填写 **T3 项目 ID**。 |
 | **T3 CLI 路径** | Windows 默认 `%USERPROFILE%\.t3\bin\t3.cmd`；其他平台使用 `PATH` 中的 `t3`。 |
-| **T3 项目目录** | 留空使用 Vault 根目录；填写绝对路径可绑定 Vault 外的独立项目。 |
-| **T3 项目 ID** | RPC 模式下可留空（按目录解析）；CLI 模式建议填写，避免匹配到上层项目。 |
+| **T3 项目目录** | 留空使用 Vault 根目录；填写绝对路径可绑定 Vault 外的独立项目。远程模式下该目录仍仅用于本地上下文与编辑审阅。 |
+| **T3 项目 ID** | 本机 RPC 模式可留空（按目录解析）；**远程服务必须填写**；CLI 模式建议填写，避免匹配到上层项目。 |
 | **允许在知识库目录使用非「需要审批」权限（高风险）** | 默认关闭。当 T3 项目与当前知识库重叠时，仅允许「需要审批」；开启后可选择自动接受编辑 / 自动 / 完全访问（包括新会话预选），Agent 可能未经逐项确认直接修改笔记。建议仅为独立代码目录或你信任的仓库开启。 |
 | **默认 Provider 实例 ID** | 新会话使用的 Provider 实例，例如 `codex`。 |
 | **默认模型** | 新会话使用的模型，例如 `gpt-6-astra`。 |
 | **CLI 降级模型预设** | 仅 CLI 降级模式使用，每行一组：`provider \| model \| option=value`（例如 `codex \| gpt-6-astra \| reasoningEffort=high`）。 |
-| **手动一次性配对码（仅内存有效）** | 无法通过 CLI 自动签发短期会话时，用一次性配对码兑换内存凭据；不会写入 `data.json` 或 Vault。仅在 RPC 优先模式下可用。 |
+| **手动一次性配对码（仅内存有效）** | 支持 12 位一次性配对码、`t3 pair` 配对 URL（`https://…/pair#token=…`）或 `t3code://pair?pairingUrl=…` 链接。粘贴远程配对 URL 时插件会保存 HTTPS 服务地址并切换到 RPC 模式；凭据仅存内存。仅使用 CLI 模式下普通配对码会被拒绝（远程配对 URL 除外）。 |
+
+### 远程 T3 Code（实验性）
+
+默认连接本机 T3 Code；也可以通过 HTTPS 连接显式指定的远程 T3 Code 服务（例如在主机执行 `t3 pair --tailscale --scope orchestration:read --scope orchestration:operate` 得到配对 URL）：
+
+1. 把主机与当前电脑放入同一 tailnet（或双向共享主机），确保主机的 MagicDNS 名称可解析且可达；`t3 pair --tailscale` 会通过 Tailscale Serve HTTPS 在独立端口发布运行中的服务。
+2. 将配对 URL 粘贴到 **手动一次性配对码**（或先保存 `https://` 服务地址再粘贴 12 位配对码）并点击 **配对连接**。插件会校验 `/.well-known/t3/environment`（协议 v2），用配对码兑换仅内存保存、收窄为 `orchestration:read` 与 `orchestration:operate` 的 Bearer 令牌，并建立 `wss://` RPC 连接。
+3. 远程服务仅使用 RPC：不会调用本机 `t3` CLI 签发会话或降级，且必须填写 **T3 项目 ID**；远程明文 `http://` 地址会被拒绝。
+4. 跨机边界：Agent 的终端与文件工具只能看到**主机**文件系统；本地 Vault 仅通过你发送的 Context Pack 文本共享，`t3c-edit` 提案仍需在本地 Diff 审批后才写入。重启 Obsidian 后需重新配对；主机可用 `t3 auth session list` / `t3 auth session revoke` 查看与撤销会话。
 
 ## 隐私与安全
 
 - **默认只读，Agent 写入必须获批。** 笔记通过 Obsidian API 与 Vault 文件列表读取；插件不会自行改写笔记：Agent 写入只会通过你在 Diff 审阅中批准的 `t3c-edit` 提案执行（见上文「结构化原生编辑」）。你也可以主动通过编辑器 API 插入回复或历史回复，这类写入可用 Ctrl/Cmd+Z 撤销。
-- **仅显式发送。** 请求只包含你的消息与主动附带的笔记/选区（上限 8,000 字符），发往本机 T3 Code，再由其转发给你配置的 Provider。
-- **凭据不落盘，插件数据只存本地元数据。** 会话票据短期有效且仅存内存；配对码不会写入 `data.json`、Vault 或日志。插件 `data.json` 保存设置、按 Vault 路径与项目 ID/路径索引的会话快照（标签、会话 ID、草稿、笔记路径、锚定引用、上下文模式、关系深度、附带当前笔记开关、知识会话绑定、模型选择及是否显式选择、额外选项）、知识会话元数据（绑定、笔记/项目路径、任务标题、状态、已批准产出路径与类型、最近访问时间）以及最近 100 条编辑审计记录（路径、时间、提案 ID、类型、结果、可撤销标记）；不保存笔记正文。
+- **仅显式发送。** 请求只包含你的消息与主动附带的笔记/选区（上限 8,000 字符），发往已配置的 T3 Code 服务（默认本机，或你显式配对的远程服务），再由其转发给你配置的 Provider。
+- **凭据不落盘，插件数据只存本地元数据。** 本机 CLI 签发的会话票据短期有效；远程配对令牌是按服务端有效期（通常约 30 天）仅存内存的 Bearer 令牌，插件重载即丢弃。配对码不会写入 `data.json`、Vault 或日志。插件 `data.json` 保存设置、按 Vault 路径与项目 ID/路径索引的会话快照（标签、会话 ID、草稿、笔记路径、锚定引用、上下文模式、关系深度、附带当前笔记开关、知识会话绑定、模型选择及是否显式选择、额外选项）、知识会话元数据（绑定、笔记/项目路径、任务标题、状态、已批准产出路径与类型、最近访问时间）以及最近 100 条编辑审计记录（路径、时间、提案 ID、类型、结果、可撤销标记）；不保存笔记正文。
 - **知识库重叠保护（高风险解锁默认关闭）。** 当绑定项目为 Vault 根目录时，非审批运行模式的发送会被阻止，`approval-required` 会话仍可发送；RPC 模式下新会话默认锁定为 `approval-required`，而 CLI 降级模式在重叠 Vault 上会阻止新会话（CLI 会话跟随 T3 Code 项目默认权限，插件无法将其设为需要审批）。只有在插件设置中显式开启高风险开关后，才可选择自动接受编辑 / 自动 / 完全访问。除非你信任该项目直接修改笔记，否则请保持关闭。
 - **渲染净化。** 助手 Markdown 会预净化并做 DOM 加固，阻止可执行代码块与不安全嵌入；超长回复降级为纯文本。
-- **网络访问。** 插件只连接本机回环地址（`127.0.0.1`、`localhost` 或 `[::1]`），自定义服务地址也受此限制。它通过 HTTP（`/.well-known/t3/environment`、`/api/auth/session`、`/oauth/token`、`/api/auth/websocket-ticket/rpc`（失败时回退 `/api/auth/websocket-ticket`）、`/api/orchestration/shell` 与 `/api/orchestration/threads/.../bounded`）访问本机 T3 Code 服务，通过 WebSocket（`/ws`）接收流式输出，并在服务不可用时降级调用本机 `t3` CLI。你的消息与附带内容发送给本机 T3 Code，再由其转发给你在 T3 Code 中配置的 AI Provider（Codex、Claude Agent、Antigravity 或其他 ACP Agent）。插件不会连接其他服务器；界面中的「在 T3 Code 中调整权限」链接仅在你点击时于浏览器打开 `https://app.t3.codes`。
-- **知识库以外的文件。** 为发现并驱动本机 T3 Code 运行时，插件会读取 `<T3CODE_HOME>/userdata/server-runtime.json`（或 `userdata/dev/server-runtime.json`）以及 T3 CLI 启动器（设置中的路径；Windows 上为 `%USERPROFILE%\.t3\bin\t3.cmd` 或 `t3.exe` 以及 T3 桌面端内置的 `resources\t3.exe`；其他平台依次查找 `~/.local/bin/t3`、`/usr/local/bin/t3`、`/opt/homebrew/bin/t3` 与 `PATH` 中的 `t3`）。插件以 `shell: false` 启动 T3 CLI（`t3 auth session issue` / `revoke` 及 CLI 降级模式下的会话命令），在 Windows 上还可能调用 `taskkill.exe` 终止超时或已取消的 CLI 进程；同时会解析当前知识库与所配置 T3 项目目录的真实路径以检测目录重叠。当你打开 Skills 面板或确认安装内置的知识工作 Skills 时，插件会检查并（在确认后）写入 `<workspace>/.agents/skills/<skill-id>/SKILL.md`；若绑定的 T3 工作区位于 Vault 之外，这些文件也会在 Vault 之外读写。除此之外不会访问知识库以外的文件。
-- **无遥测。** 插件不含分析、崩溃上报、广告或自动更新机制，也没有除本机 T3 Code 连接之外的网络请求。
+- **网络访问。** 默认情况下，插件只连接本机回环地址（`127.0.0.1`、`localhost` 或 `[::1]`）。如果你显式配置 `https://` 远程 T3 Code 服务（或粘贴远程配对 URL），插件只通过 HTTPS/WSS 连接该 origin；远程明文 `http://` 会被拒绝。它通过 HTTP（`/.well-known/t3/environment`、`/api/auth/session`、`/oauth/token`、`/api/auth/websocket-ticket/rpc`（失败时回退 `/api/auth/websocket-ticket`）、`/api/orchestration/shell` 与 `/api/orchestration/threads/.../bounded`）访问已配置的 T3 Code 服务，通过 WebSocket（本机 `/ws`，远程 `wss://…/ws`）接收流式输出，并且仅在本机模式下于服务不可用时降级调用本机 `t3` CLI。你的消息与附带内容发送给已配置的 T3 Code 服务，再由其转发给你在 T3 Code 中配置的 AI Provider（Codex、Claude Agent、Antigravity 或其他 ACP Agent）。插件不会连接其他服务器；界面中的「在 T3 Code 中调整权限」链接仅在你点击时于浏览器打开 `https://app.t3.codes`。
+- **知识库以外的文件。** 本机模式下，为发现并驱动本机 T3 Code 运行时，插件会读取 `<T3CODE_HOME>/userdata/server-runtime.json`（或 `userdata/dev/server-runtime.json`）以及 T3 CLI 启动器（设置中的路径；Windows 上为 `%USERPROFILE%\.t3\bin\t3.cmd` 或 `t3.exe` 以及 T3 桌面端内置的 `resources\t3.exe`；其他平台依次查找 `~/.local/bin/t3`、`/usr/local/bin/t3`、`/opt/homebrew/bin/t3` 与 `PATH` 中的 `t3`）。插件以 `shell: false` 启动 T3 CLI（`t3 auth session issue` / `revoke` 及 CLI 降级模式下的会话命令），在 Windows 上还可能调用 `taskkill.exe` 终止超时或已取消的 CLI 进程；远程模式下不会读取本机运行时文件或启动本机 T3 CLI。插件同时会解析当前知识库与所配置 T3 项目目录的真实路径以检测目录重叠。当你打开 Skills 面板或确认安装内置的知识工作 Skills 时，插件会检查并（在确认后）写入 `<workspace>/.agents/skills/<skill-id>/SKILL.md`；若绑定的本地工作区位于 Vault 之外，这些文件也会在 Vault 之外读写。除此之外不会访问知识库以外的文件。
+- **无遥测。** 插件不含分析、崩溃上报、广告或自动更新机制，也没有除已配置的 T3 Code 连接（本机回环，或你显式配对的 HTTPS 远程源）之外的网络请求。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
