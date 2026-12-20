@@ -72,7 +72,13 @@
 - **事实**：非交互控制只能靠 `--max-budget-usd` + 外部超时 + 策略状态；本 harness 的 agent team 以具名子 Agent + `SendMessage`/`ListAgents` 体现；`/goal` 不存在。
 - **规避**：调度器用进程超时 + `taskkill /T` + 预算参数；文档不声称不存在的工具。
 
-### L-017 “文档写的”与“代码所有分支做的”可能在早退分支分叉（2026-12-20，QA 发现）
+### L-019 Tailscale“状态里看到节点”不代表跨 tailnet 可达（2026-12-20，亲自验证）
+- **事实**：BL-050 spike 中，T3 主机的 `tailscale status` 列出了第二台 Ubuntu 节点，但两台机器分属不同 tailnet（不同账号/尾网后缀）；Ubuntu 侧无法解析 T3 主机的 MagicDNS 名、无法连接其 Tailscale IP，T3 主机 `tailscale ping` 也超时。`t3 pair --tailscale` 生成的配对 URL 使用 MagicDNS 主机名，跨 tailnet 客户端会直接 DNS 失败。
+- **规避**：远程模式必须把“同 tailnet / 双向共享 + MagicDNS 可解析”作为前置条件并在错误提示中区分 DNS/TLS/连通故障；验证远程链路时可用 SSH 反向隧道 + 正确 SNI/Host（校验证书）做协议级验证，但须在报告中明确它与真实 tailnet 路由验证的差别。临时 `tailscale serve --https=<port> off` 可精确移除映射而不影响其他端口映射（清理后对比 status JSON）。
+
+### L-020 用 `t3 pair --tailscale` 做 spike 的安全清理清单（2026-12-20，亲自验证）
+- **事实**：`t3 pair --tailscale` 会新增持久化 Tailscale Serve 映射并签发 30 天 Bearer 会话（`t3 auth session list` 中可见 `client_label`）；若用默认端口可能覆盖已有 8443 映射。
+- **规避**：显式指定未占用端口（如 10000）；结束后依次 `tailscale serve --https=<port> off`（核对前后 status JSON 一致）、`t3 auth session revoke <id>`（只撤销本次 label 的会话）、删除所有含配对码/token 的 `.autonomous-dev/` 临时文件；任何配对码/URL 不进入日志、报告或仓库。
 - **事实**：`threadBlocksSending` 对空 `projectPath` 有单独的 early return，未检查 `allowVaultNonApproval`；因此设置说明与 README 宣称“高风险开关解锁非审批模式”，但在默认空目录（Vault 根）下已有非审批线程第二次发送仍被阻止。QA 对照源码抽查文档声明时发现了这个 Medium 问题，第 2 轮顺带用 TDD 修复（`3c8d93a`）。
 - **规避**：修正文档声明前必须 grep/读完所有条件分支与 early return；文档任务中发现代码不一致时，优先以 TDD 修代码（若符合既有设置语义），而不是把 bug 写进文档；同时在 BACKLOG 登记未修的既有缺口（如 CLI 重叠守卫 BL-049）。
 

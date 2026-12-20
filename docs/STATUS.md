@@ -496,3 +496,13 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立审查**：reviewer 首轮 approve-with-fixes（fallback-cli 重试回归、权限 Chip/弹层展示失真、测试缺口、私有主机/IP 脱敏、文档同步）→ 全部修复；QA 复核未在提交前返回，主协调者已独立复跑门禁。
 - **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 300 用例全过**，**87.40% Stmts / 80.15% Branch / 89.89% Funcs / 87.40% Lines**（Branch 首次达到 80% 目标）；build 通过 `main.js` **276,413 B** < 294,912 B（余量 18,499 B），version 0.3.2。
 - **待用户确认**：调度预算档位（三档见 `SCHEDULER.md` §8）与是否启用计划任务；PR 审阅与合并；PR #67 冲突处理。
+
+---
+
+## 2026-12-20 — 迭代 4：BL-050 双机远程连接 Spike（分支 `feat/autonomous-dev`，PR #82）
+
+- **状态**：文档/研究记录更新（无源码改动）；PR #82 在 `01c8e80` 时 CI 双平台通过（ubuntu-latest / windows-latest），本轮提交后再次触发 CI。
+- **Spike 结果**（`docs/autonomous-dev/research/2026-12-20/22-t3-remote-spike.md`）：T3 主机经 `t3 pair --tailscale --tailscale-serve-port 10000 --ttl 5m --scope orchestration:read --scope orchestration:operate` 暴露临时 Tailscale Serve；从第二台 Ubuntu 机实测 `/.well-known/t3/environment`（协议 2）→ `/oauth/token`（Bearer、scope 收窄为两项、约 30 天）→ `/api/auth/session` → `/api/auth/websocket-ticket/rpc` → `wss /ws`（HTTP 101，TLSv1.3）全链路成功。
+- **关键发现**：两台机器分属不同 tailnet（MagicDNS 无法解析、tailnet 双向不可达），真实 tailnet 直连未能验证；本次通过 SSH 反向隧道 + 正确 SNI/Host 完成跨机 TLS/协议验证。真实直连需用户把设备放入同一 tailnet 或双向共享并启用 MagicDNS；BL-052 需加入 DNS/TLS/连通错误分类与跨机文件系统边界提示。
+- **清理**：`tailscale serve --https=10000 off` 后 Serve 配置与操作前逐字节一致；`t3 auth session revoke` 撤销 `T3-Codian-spike` 会话；配对列表为空；删除含配对码/token 的临时文件；真实 Vault 未读写；计划任务仍未启用。
+- **下一步**：迭代 5 首选 BL-052 远程连接 MVP（先 origin 校验/配对 URL 解析/远程鉴权与 wsTicket 纯逻辑 + TDD），备选 BL-051/BL-002/BL-003；调度预算三档仍待用户确认启用。

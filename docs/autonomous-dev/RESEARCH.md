@@ -27,6 +27,8 @@
 | 18 | [既有调研/ADR/计划复盘](research/2026-12-20/18-prior-research-review.md) | prior-research | 本地文档 |
 | 19 | [Obsidian 知识工作流](research/2026-12-20/19-knowledge-workflow-research.md) | knowledge-flow | 本地源码+原生概念 |
 | 20 | [开源成熟度、上手与 i18n](research/2026-12-20/20-oss-maturity-onboarding-i18n.md) | oss-maturity | 本地文档+仓库呈现 |
+| 21 | [T3 Code server 能力与 Obsidian 包装方案](research/2026-12-20/21-t3-server-capabilities.md) | t3-researcher | 上游源码+官方文档+本机只读实测 |
+| 22 | [BL-050 双机远程连接 Spike 实测](research/2026-12-20/22-t3-remote-spike.md) | 主协调者 | 真实第二台 Ubuntu 机 + Tailscale Serve + 配对码/WSS |
 
 ## 关键发现摘要
 
