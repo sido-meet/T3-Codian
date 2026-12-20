@@ -460,3 +460,16 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 版本号升至 `0.3.2`（`manifest.json`、`package.json`、`package-lock.json`、`versions.json`），`CHANGELOG.md` 新增 `[0.3.2]` 小节。
 - **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run lint:obsidian` `0` errors / `1` 既有 warning；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` `273,020` bytes < `294,912`，version `0.3.2`）。
 - **待用户执行**：合并本分支 PR 后在 `main` 打 `0.3.2` tag 并推送触发 Release；目录 draft 会自动重新扫描 `0.3.2`。按 AGENTS.md §11 / §12，Agent 不合并 PR、不发布 Release。
+
+---
+
+## 2026-12-20 — 100 天自主研发计划启动与第 1 轮（分支 `feat/autonomous-dev`，基于 `origin/main` `510c56c`）
+
+- **状态**：初始化与第 1 轮已完成并**本地提交**（`73a7dfc` 产品修复 + 系统初始化提交），**尚未 push、未创建 PR、未合并、未打 tag、未发布**；计划任务 `T3-Codian-AutonomousDev` 只完成脚本/单测/试运行，**未注册、未启用**，等待用户确认；真实 Vault 未读写。
+- **持久化自主研发系统**：新增 `CLAUDE.md`、`.claude/skills/{autonomous-dev,product-research,product-evaluation}`、`.claude/agents/{researcher,reviewer,qa,ux-auditor}.md`、`.claude/settings.json`（SessionStart 摘要 + 自主模式 PreToolUse 守卫）、`docs/autonomous-dev/`（GOAL、STATE、BACKLOG、RESEARCH、EVALUATION、DECISIONS、LESSONS、SCHEDULER、journal、20 份第 1 轮研究报告）；计划周期 2026-12-20 → 2027-03-29（第 100 天）。
+- **调度器与守卫**：`scripts/autonomous-dev/policy.mjs`、`runner.mjs`、`guard-hook.mjs`、`session-start.mjs`、`config.json`、`prompt.md`、`install-scheduled-task.ps1`、`uninstall-scheduled-task.ps1`；实现单实例锁、90 分钟超时与进程树终止、每日 4 次/当日 $4/单轮 $1.5 上限、失败退避 `[15,60,180]` 分钟、3 次连续失败熔断、第 100 天自动停止、pause/stop 标记、日志与状态持久化；`claude -p --permission-mode dontAsk --allowedTools <白名单> --max-budget-usd <cap>`，不使用跳过权限参数。`tests/autonomous-dev-policy.test.ts` 31 条单测通过；`claude -p` 冒烟：$0.05 预算触发 `error_max_budget_usd`（$0.147555），$0.40 成功（`OK`，$0.116545），当前模型按约 $5/M 回退计价，预算档位待用户确认。
+- **第 1 轮调研**：20 个具名子 Agent 并行完成架构、文档一致性、测试、安全、UX、性能、发布合规、T3 上游、Obsidian API、竞品（Copilot/Smart Connections/Claudian/Text Generator/Khoj 等）、Agent 模式、运行环境、评估基线、GitHub 历史、既有调研、知识工作流、开源成熟度审计；结论汇总至 `docs/autonomous-dev/RESEARCH.md` 与 `BACKLOG.md`（47 项活跃任务）。关键发现：README 多处安全/隐私描述失实（BL-001）；Issue #60 出现“项目级 MCP server + `tools.list`”解封路径（BL-026）；插入回复绕过 Markdown 净化（BL-007）；`deploy-obsidian.ps1` 默认指向真实 Vault（BL-002）；`lint:obsidian` 未覆盖 manifest/LICENSE/package；Git Bash 盘符大小写导致 `test:coverage` 误报阈值失败。
+- **第 1 轮修复（`73a7dfc`）**：Context Pack 不再把无法读取的附件/固定绑定笔记/缺失锚点计为预算 `omitted`；新增独立 `unavailable` 状态与 `unavailableCount`（不占预算），发送被阻止时提示“无法读取”而非“超出预算”，检查器/芯片/发送按钮/历史摘要同步；新增回归测试（TDD 先红后绿）。README/README.zh-CN、ADR-0004、CHANGELOG `[Unreleased]` 同步描述。
+- **独立审查与 QA**：Reviewer 首轮 request-changes（守卫读工具绕过、引号拼接/边界写/主分支切换绕过、dry-run 抢锁、marker 竞态、未知成本记 0、文档提前声称完成、固定绑定缺失静默跳过）→ 修复后复审 approve-with-fixes（残余项已处理）；QA 首轮 pass-with-gaps → 复核 pass。
+- **最终门禁（PowerShell，实跑）**：`npm run typecheck` 0 错误；`npm run lint` 0 错误 0 警告；`npm run lint:obsidian` 0 errors / 1 既有 warning（`src/settings-tab.ts:5`）；`npm run test:coverage` **36 文件 / 298 用例全过**，**87.32% Stmts / 79.94% Branch / 89.86% Funcs / 87.32% Lines**；`npm run build` 通过，`main.js` **274,338 B** < 294,912 B（288 KiB 门禁，余量 20,574 B），version 0.3.2；运行时依赖 0。
+- **待用户执行/授权**：审阅并授权推送 `feat/autonomous-dev` / 创建 PR；处理开放 PR #67 与 `main` 的冲突；确认调度器预算档位并授权启用计划任务（`install-scheduled-task.ps1 -Enable`）；社区插件目录提交与后续 Release 仍由用户执行。下一轮优先事项见 `docs/autonomous-dev/STATE.md`（BL-001 → BL-002 → BL-003）。

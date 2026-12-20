@@ -10,6 +10,8 @@ export default defineConfig([
     'main.js',
     'coverage',
     '.research_repos',
+    '.claude',
+    '.autonomous-dev',
     'docs',
     'tests',
     'scripts',

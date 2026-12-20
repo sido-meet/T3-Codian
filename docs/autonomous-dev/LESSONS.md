@@ -1,0 +1,73 @@
+# LESSONS — 失败经验与反复出现的问题
+
+> 只记录真实发生过的教训、被证伪的假设和可复用的规避方法。新教训追加在末尾。
+
+## 来自项目历史（2026-11 至 2026-12-20，初始化时整理）
+
+### L-001 敏感导出物进入公开仓库（Lark Base token）
+- **事实**：`t.manifest.json` / `t.ndjson` 曾被提交进 `main`（PR #49 带入），含 27 字符 `base_token` 与个人记录；2026-12-19 仓库历史被重写才清除。配套 PR #67（secret scanning gate）仍开放待合并。
+- **规避**：提交前跑 `git status` 与 `git diff --cached` 检查未知文件；`.gitignore` 已忽略本地导出物；`scripts/secret-scan.mjs`（PR #67）合入后每次门禁执行；任何 token/路径不进日志、文档、提交信息。
+
+### L-002 嵌套 worktree 被当成 gitlink 纳入索引导致 CI 红灯
+- **事实**：`.claude/worktrees/docs-readme-refresh` 作为 mode 160000 gitlink 进入 `main`（无 `.gitmodules`），`actions/checkout` 的 submodule 清理直接失败（退出码 128），CI 红了多天。
+- **规避**：worktree 一律建在仓库之外（如 `%USERPROFILE%/.t3/worktrees/...`）；`.gitignore` 保留 `/.claude/worktrees/`；CI 有 stray-gitlink 守卫；提交前 `git ls-files -s | awk '$1 == 160000'` 必须为空。
+
+### L-003 CRLF/LF 行尾导致产物校验值不一致
+- **事实**：仓库固定 `eol=lf`，Windows 工作区检出为 CRLF；直接对工作区 `styles.css` 算 SHA-256 得到的值与 CI 上传的 LF 版本不同。
+- **规避**：记录发布产物校验值时以 git 对象/CI 产物为准并注明行尾陷阱；不要用工作区哈希替代。
+
+### L-004 文档声称“已上架社区插件市场”但实际不在目录
+- **事实**：README/README.zh-CN 曾写“已上架 / Listed as”，实际 `t-three-codian` 不在 `obsidian-releases` 的 `community-plugins.json` 中且从未提交 PR。2026-12-19 已修正为“尚未上架”。
+- **规避**：文档只写经过核验的状态；发布/上架状态以 `gh`/目录文件/Release 实测为准；每轮评估检查文档与代码/远端一致性。
+
+### L-005 版本号、CHANGELOG 与真实发布状态漂移
+- **事实**：`0.2.2` 从未打 tag 却存在 `[0.2.2] - Unreleased` 小节；`[0.3.0]` 日期写成开发日；CHANGELOG 里的测试数落后于实际。
+- **规避**：版本三处同步（`manifest.json`、`package.json`、`package-lock.json`、`versions.json`）；CHANGELOG 日期/数字仅填真实发布/实测值；`scripts/releasePolicy.mjs` 拒绝 Unreleased/Not published 小节作为 Release 正文。
+
+### L-006 本地分支在远端历史重写后与 origin 分叉
+- **事实**：2026-12-19 重写公开历史后，本地 `chore/release-0.3.0` 与 `origin/chore/release-0.3.0` 各有 73/72 个不同提交，本地 `main` 停在 `1254dd7`，落后于 `origin/main`（`510c56c`，含 0.3.1/0.3.2）。
+- **规避**：每轮先 `git fetch origin`；新分支一律从 `origin/main` 切出；不对比旧哈希；不 force push。
+
+### L-007 Obsidian 目录 Scanner 比本地 `eslint-plugin-obsidianmd@0.6.0` 更严格
+- **事实**：本地 `lint:obsidian` 通过后，目录审核仍两次失败于 `obsidianmd/no-static-styles-assignment`（`setCssProps({height, 'overflow-y'})` 条件写入、以及 `panel.style.maxHeight = ''`）。0.3.1/0.3.2 才移除全部直接 `.style` 赋值。
+- **规避**：源码中禁止直接 `.style.*` 与 `setCssProps` 静态样式；只用 CSS 自定义属性（`--t3c-*`）与类切换；每轮跑 `npm run lint:obsidian`（0 errors）+ 检索 `.style.`。
+
+### L-008 包体积余量很小，新增依赖几乎不可行
+- **事实**：`main.js` 273,020 字节，门禁 288 KiB = 294,912 字节（ADR-0009），余量约 21.9 KB；历史上引入 `markdown-it` + `highlight.js` 曾占 136 KB 后被移除。
+- **规避**：零新增运行时依赖；改动涉及 UI 文案/功能时关注 `node scripts/verify-bundle.mjs`；优先原生 API/CSS。
+
+### L-009 环境工具调用细节
+- **事实**：Git Bash 中直接 `t3` 找不到（只有 `~/.t3/bin/t3.cmd`），需 `cmd //c "t3.cmd ..."` 或绝对路径；`claude --help` 没有 `--max-turns`，非交互控制依赖 `--max-budget-usd` + 外部超时 + 策略状态；本 harness 没有 `TeamCreate`/`TaskCreate`，agent team 以具名子 Agent + `SendMessage`/`ListAgents` 实现；没有 `/goal` 斜杠指令。
+- **规避**：调度脚本用 `--max-budget-usd` + 进程超时；文档不虚构工具能力。
+
+### L-010 `claude agents` 不接受额外子命令参数
+- **事实**：初始化审计时 `claude agents list` 报错 `too many arguments for 'agents'`。
+- **规避**：管理后台 agent 用 `claude agents`（无参数）或 `claude --bg`/`logs`/`stop`/`rm`。
+
+---
+
+## 本计划执行中新增的教训（第 1 轮起）
+
+### L-011 Windows 盘符大小写会让 `test:coverage` 误报阈值失败（2026-12-20，亲自验证 + 源码确认）
+- **事实**：从 Git Bash 运行 `npm run test:coverage` 时 `process.cwd()` 为 `e:\Projects\T3-Codian`（小写盘符），v8 coverage 同时记录 `E:\...` 与 `e:\...` 两份条目（后者 0%），触发 `src/context.ts`（35.84%）与 `src/t3/{rpc,transcript}.ts`（44.97%）的 100% 阈值失败；同样命令在 PowerShell（`E:\...`）下通过（35 文件 / 263 用例，87.25% Stmts）。CI 在 `D:\a\...` 不受影响。
+- **规避**：门禁在 PowerShell 下运行；`runner.mjs` 对子进程 cwd 做盘符大写归一化；BL-008 计划统一修复脚本/配置并补全局阈值。不要把该现象误判为代码覆盖率真的下降。
+
+### L-012 `claude -p` 的成本口径与预算校准（2026-12-20，亲自验证）
+- **事实**：`claude -p --output-format json --permission-mode dontAsk --max-budget-usd 0.05 "Reply OK"` 以 `error_max_budget_usd` 结束（`total_cost_usd=0.147555`，首轮约 29,446 输入 token）；提高到 `0.40` 后成功（`is_error=false`、`result="OK"`、`num_turns=1`、`total_cost_usd=0.116545`），stdout 为干净 JSON，stderr 仅有 `[claude-code:unrecognized_model]` 警告。当前自定义模型 `commandcode/deepseek/deepseek-v4.1-flash[1m]` 未在 CLI 定价表中，按约 $5/M token 回退计价；20 子 Agent 波次可能很快触顶。
+- **规避**：调度器 `maxBudgetUsdPerRun` / `maxDailyBudgetUsd` 需先由用户按真实消耗确认；达到预算会记失败并进入退避/熔断（保护有效但可能截断未提交的一轮）；提示词要求“预算不足时先保存 checkpoint”。不要把 `--max-budget-usd` 设得低于单轮首请求成本，否则每轮必失败。
+
+### L-013 语义相近的失败原因不能合并计数（2026-12-20，源码确认 + 测试验证）
+- **事实**：`buildContextPack` 原实现把 `unavailable: true` 与“预算耗尽 take=0”都记成 `omitted`，视图据此禁用发送并提示“超出 8,000 字预算”。附件被删除/重命名/读取失败时会误导用户去删别的笔记，且永远无法通过“清理预算”解决。
+- **规避**：失败状态分开建模（`unavailable` 独立状态/计数，不计预算）；UI 文案、芯片、检查器、摘要、发送按钮禁用原因、用户消息摘要都要同步映射；测试覆盖“unavailable 不消耗预算”“unavailable + omitted 并存”“信封往返”。
+
+### L-014 ESLint 会扫描 gitignored 的 `.autonomous-dev/`，破坏 `npm run lint`（2026-12-20，亲自验证）
+- **事实**：性能审计 Agent 在 `.autonomous-dev/perf/` 生成 bench 脚本后，`eslint . --max-warnings=0` 报 709 个错误（来自 `.autonomous-dev/perf/*` 与未用函数），因为根 `eslint.config.mjs` 的 ignores 不含该目录。`.gitignore` 不会自动被 flat config 采用。
+- **规避**：在 `eslint.config.mjs` 与 `eslint.obsidian.config.mjs` 的 ignores 中加入 `.claude/**`、`.autonomous-dev/**`；运行时临时文件统一放 `.autonomous-dev/`，不污染被 lint 的路径。
+
+### L-015 测试 @ 提及弹层时必须分两步输入（2026-12-20，测试调试）
+- **事实**：`keydown '@'` 设置 `pendingMentionAt`，下一次 input 会走 `openMention(start)` 并以空查询打开；若在同一次 input 里直接写 `@mis`，会显示全部笔记（当前笔记排第一），Enter 会挂载当前笔记而非目标笔记。
+- **规避**：测试先 `keydown '@'` + value `'@'` + input 打开，再改值为 `@mis` + input，并断言 `data-path` 再按 Enter（参考 `tests/sidebar-view.test.ts` #40 与新用例）。
+
+### L-016 `claude --help` 中没有 `--max-turns`，也没有 TeamCreate/TaskCreate 工具（2026-12-20，环境审计）
+- **事实**：非交互控制只能靠 `--max-budget-usd` + 外部超时 + 策略状态；本 harness 的 agent team 以具名子 Agent + `SendMessage`/`ListAgents` 体现；`/goal` 不存在。
+- **规避**：调度器用进程超时 + `taskkill /T` + 预算参数；文档不声称不存在的工具。

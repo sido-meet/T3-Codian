@@ -1,0 +1,14 @@
+{
+  "startDate": "2026-12-20",
+  "endDate": "2027-03-29",
+  "maxRunsPerDay": 4,
+  "minIntervalMinutes": 45,
+  "maxRuntimeMinutes": 90,
+  "maxBudgetUsdPerRun": 1.5,
+  "maxDailyBudgetUsd": 4,
+  "maxConsecutiveFailures": 3,
+  "backoffMinutes": [15, 60, 180],
+  "lockStaleMinutes": 120,
+  "claudeCommand": "claude",
+  "model": ""
+}
