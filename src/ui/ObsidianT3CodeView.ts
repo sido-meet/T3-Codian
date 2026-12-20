@@ -1209,7 +1209,8 @@ export default class ObsidianT3CodeView extends ItemView {
         this.closeMention(false);
       }
       if (this.contextModeMenuOpen) {
-        const inModeShell = pointerTarget instanceof Element && pointerTarget.closest('.t3c-context-mode-shell');
+        const pointerEl = pointerTarget?.instanceOf(Element) ? pointerTarget : null;
+        const inModeShell = pointerEl?.closest('.t3c-context-mode-shell') != null;
         if (!inModeShell) {
           this.contextModeMenuOpen = false;
           this.renderContextInspector();
@@ -1612,7 +1613,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.usageChipBtn.setAttribute('aria-expanded', 'true');
       this.renderUsagePopover();
       this.fitPopoverToViewport(this.usagePopover);
-      (this.usagePopover.querySelector('a, button') as HTMLElement | null ?? this.usagePopover).focus();
+      (this.usagePopover.querySelector<HTMLElement>('a, button') ?? this.usagePopover).focus();
     } else if (target === 'perm') {
       this.permPopover.hidden = false;
       this.permChipBtn.addClass('is-open');
@@ -1631,7 +1632,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.fitPopoverToViewport(this.capabilitiesPopover);
       (this.capabilitiesPopover.querySelector('input')
         ?? this.capabilitiesPopover.querySelector('button')
-        ?? this.capabilitiesPopover as HTMLElement).focus?.();
+        ?? this.capabilitiesPopover).focus?.();
     } else if (target === 'tabs') {
       this.tabOverflowPopover.hidden = false;
       this.tabOverflowBtn.addClass('is-open');
