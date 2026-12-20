@@ -435,3 +435,16 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `#77` T3 能力边界：工作区快照区增加搜索框，当前工作区置顶并显示「当前」徽章（尚无快照时显示说明），其他工作区收进默认折叠的 `<details>`；路径使用 `shortenWorkspacePath()` 缩写并保留完整 title，描述限制两行避免挤占。
 - **工程调整**：生产包体积门禁经 ADR-0009 从 256 KiB 调整为 288 KiB（当前 `main.js` 272,933 bytes，仍为硬失败门禁，无新增依赖）。
 - **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` 272,933 bytes < 294,912）。隔离 Obsidian 1.15.1 + agent-browser（1024×800，侧栏 300px）逐项验收：Skills/T3 能力边界/权限/用量弹层标题与关闭按钮在视口内、内部可滚动；模型选择器无内部 ID 泄漏且恢复动作可点击并打开设置；上下文模式菜单 4 项可切换；@ 提及显示「已包含」且选择后无重复 chip；3 个空标签可区分并有溢出菜单与中键关闭；Skills 详情可展开且安装后状态变为 3/3；上下文预算与工作区提示不被截断；权限弹层仅一条锁定说明且「打开设置」可见。
+
+---
+
+## 2026-12-20 — 社区插件审核失败修复与 `0.3.1` 准备（分支 `fix/obsidian-review-0.3.1`，基于 `main` `8738d60`）
+
+- **背景**：`0.3.0`（提交 `68060bf`）在 community.obsidian.md 自动审核中失败，阻断项为 `Source code` 的 `obsidianmd/no-static-styles-assignment` 错误（`src/ui/ObsidianT3CodeView.ts` 的输入框 `setCssProps({ height, 'overflow-y' })` 静态/条件样式写入）；另有 `Manifest` 警告 `authorUrl` 指向插件自身仓库。PR #78 / #79 已由用户合并，`main` 合并后 CI 双平台通过。
+- **修复**：
+  - `autoResizeDraft()` 不再通过 `setCssProps` 写 `height` / `overflow-y`：高度改为 CSS 自定义属性 `--t3c-textarea-height`，滚动切换改为 `.is-scrolling` 类；`styles.css` 增加对应 `height: var(--t3c-textarea-height, auto)` 与 `.is-scrolling { overflow-y: auto }`。
+  - `manifest.json` 的 `authorUrl` 改为维护者个人主页 `https://github.com/sido-meet`。
+  - 版本号升至 `0.3.1`：`manifest.json`、`package.json`、`package-lock.json`、`versions.json` 同步；`CHANGELOG.md` 新增 `[0.3.1]` 小节（含 #68–#77 UI 优化与本次审核修复），供 Release 正文使用。
+  - 测试辅助 `FakeElement.setCssProps` 保留 `--` 自定义属性原名；侧栏测试改断言 `--t3c-textarea-height` 与 `.is-scrolling` 类。
+- **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run lint:obsidian` `0` errors / `1` 既有 warning；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` `272,970` bytes < `294,912`，version `0.3.1`）。
+- **待用户执行**：评审并合并本分支 PR；合并后在 `main` 打 `0.3.1` tag 并推送以触发 Release 工作流；community.obsidian.md 的 draft 条目会在新 Release 出现后自动重新扫描。按 AGENTS.md §11 / §12，Agent 不自行合并 PR 或发布 Release。

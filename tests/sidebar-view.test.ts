@@ -140,7 +140,7 @@ class FakeElement {
   setCssProps(props: Record<string, string>): void {
     // Real CSSStyleDeclaration exposes both kebab-case and camelCase names (style.overflowY).
     for (const [key, value] of Object.entries(props)) {
-      const camel = key.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      const camel = key.startsWith('--') ? key : key.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
       (this.style as Record<string, unknown>)[camel] = value;
     }
   }
@@ -2676,7 +2676,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     draft.scrollHeight = 96;
     draft.dispatchEvent(new FakeEvent('input'));
-    expect(draft.style.height).toBe('96px');
+    expect(draft.style['--t3c-textarea-height']).toBe('96px');
+    expect(draft.hasClass('is-scrolling')).toBe(false);
 
     expect(draft.placeholder).toContain('Enter 发送');
     // Mod+K is owned by Obsidian (editor:insert-link) and must not be hijacked by the view.
@@ -2738,12 +2739,12 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const draft = root.querySelector('.t3c-textarea')!;
     draft.scrollHeight = 220;
     draft.dispatchEvent(new FakeEvent('input'));
-    expect(draft.style.height).toBe('180px');
-    expect(draft.style.overflowY).toBe('auto');
+    expect(draft.style['--t3c-textarea-height']).toBe('180px');
+    expect(draft.hasClass('is-scrolling')).toBe(true);
     draft.scrollHeight = 60;
     draft.dispatchEvent(new FakeEvent('input'));
-    expect(draft.style.height).toBe('60px');
-    expect(draft.style.overflowY).toBe('hidden');
+    expect(draft.style['--t3c-textarea-height']).toBe('60px');
+    expect(draft.hasClass('is-scrolling')).toBe(false);
 
     draft.value = '我自己的草稿';
     draft.scrollHeight = 60;

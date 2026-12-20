@@ -3411,10 +3411,8 @@ export default class ObsidianT3CodeView extends ItemView {
     const contentHeight = typeof el.scrollHeight === 'number' && el.scrollHeight > 0 ? el.scrollHeight : TEXTAREA_MIN_HEIGHT;
     const next = Math.max(TEXTAREA_MIN_HEIGHT, Math.min(TEXTAREA_MAX_HEIGHT, contentHeight));
     el.removeClass('is-measuring');
-    el.setCssProps({
-      height: `${next}px`,
-      'overflow-y': contentHeight > TEXTAREA_MAX_HEIGHT ? 'auto' : 'hidden',
-    });
+    el.toggleClass('is-scrolling', contentHeight > TEXTAREA_MAX_HEIGHT);
+    el.setCssProps({ '--t3c-textarea-height': `${next}px` });
   }
 
   private scheduleContextRefresh(): void {
