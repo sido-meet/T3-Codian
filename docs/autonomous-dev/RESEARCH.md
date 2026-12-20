@@ -91,3 +91,31 @@
 - **代码真实文案**：`discovery.ts:294-295`（本地/远程 v2 不支持，拼写 Orchestrator）、`cli.ts:65,70`、`rpc-backend.ts:1028`、`ObsidianT3CodeView.ts:2459,2656,2942,2965`；配对需侧栏已打开（`main.ts:199-204`）；默认 `codex`/`gpt-6-astra`（`settings.ts:29-30`）。
 - **Obsidian 政策**：README 必须说明用途与用法；账号/付费/网络/库外文件仅在适用时明确披露；LICENSE 与版本/tag/资产规范；`SECURITY.md`/`CONTRIBUTING`/issue 模板无官方强制格式；本仓库 GitHub 私密漏洞报告未启用（上游 `pingdotgg/t3code` 已启用）。
 - **脚本/测试**：`main.js` 被 `.gitignore:10` 忽略、CI 先跑 `test:coverage` 后 `build`——脚本动态测试必须用临时 fixture 仓库；PowerShell 反斜杠路径使脚本测试仅适用于 Windows；`pwsh` 单次启动成本高，动态测试需显式超时。
+## 第 7 轮研究索引（2026-12-20，迭代 7：BL-061 minimax-m3.1-flash 实机评测）
+
+| # | 报告 | 负责人 | 主题 |
+| --- | --- | --- | --- |
+| 34 | [R7 协议笔记](research/2026-12-20/34-r7-protocol-notes.md) | r7-protocol-scout | WS Effect-RPC 帧、dispatchCommand payload、run 终态与 `userMessageId` 关联、事件形状、bounded snapshot 用量路径 |
+| 35 | [R7 评测设计](research/2026-12-20/35-r7-eval-design.md) | r7-eval-design | 架构对比（Node WS RPC 胜出）、CLI/退出码/报告 schema、两场景、白名单、纯函数与测试 |
+| 36 | [R7 MiniMax 事实](research/2026-12-20/36-r7-minimax-facts.md) | r7-minimax-facts | MiniMax-M3.1-Flash：1M 上下文、自动前缀提示缓存（读取≈输入价 10%）、`cachedInputTokens` 来源与措辞禁区 |
+| 37 | [R7 用量口径审计](research/2026-12-20/37-r7-usage-accounting.md) | r7-usage-accounting | `providerTurns[].tokenUsage`（最后响应）vs `turnTokenUsage`（整轮累计）、命中率公式、插件缺口 |
+| 38 | [R7 安全设计审查](research/2026-12-20/38-r7-safety-plan.md) | r7-safety-review | scope、CLI 离线回退预检、清理核验时机、精确白名单、关联 fail-closed、脱敏、成本上限 |
+| 39 | [R7 隔离 Obsidian 就绪度](research/2026-12-20/39-r7-obsidian-readiness.md) | r7-obsidian-readiness | READY-WITH-SPIKE-CAVEAT；9239 空闲、CDP/隔离 profile 待首次 smoke；Browse→Install 待实测 |
+| 40 | [R7 竞品用量/审批 UX](research/2026-12-20/40-r7-competitor-eval-methods.md) | r7-competitor-eval | Claude Code/Codex/OpenCode/Claudian 用量与审批呈现；提出缓存命中率/整轮聚合/耗时显示建议 |
+| 41 | [R7 评估基线审计](research/2026-12-20/41-r7-baseline-audit.md) | r7-baseline-audit | 既有基线、EVALUATION 新章节模板、口径禁区与后续指标 |
+| 42 | [R7 测试/lint 钩子审计](research/2026-12-20/42-r7-test-hooks-audit.md) | r7-test-hooks-audit | `.mjs` lint 规则、allowJs/JSDoc、vitest/coverage 影响、主入口守卫、Windows spawn 约定 |
+| 44 | [R7 实机评测运行报告](research/2026-12-20/44-r7-minimax-eval-run.md) | r7-impl-run-report | run-1 环境/命令/结果表/清理/观察/局限/后续 |
+| 46 | [R7 QA 报告](research/2026-12-20/46-r7-qa.md) | r7-qa | 门禁、离线检查、独立 live 复跑、清理、H1 脱敏与复核 |
+| 47 | [R7 事实核查](research/2026-12-20/47-r7-fact-check.md) | r7-fact-checker | 数字逐项核对、措辞/引用修正、复检 |
+| 48 | [R7 清理审计](research/2026-12-20/48-r7-cleanup-audit.md) | r7-cleanup-auditor | 会话/项目/临时目录零残留（脱敏后） |
+| 49 | [R7 指标复算](research/2026-12-20/49-r7-metrics-audit.md) | r7-metrics-auditor | 比率/时序/用量复算，全部吻合 |
+| 50 | [R7 发布卫生检查](research/2026-12-20/50-r7-release-check.md) | r7-release-checker | 范围/密钥/依赖/包体检查；唯一阻断（session UUID）已脱敏关闭（报告顶部已更新为最终态 GO） |
+
+### 第 7 轮关键发现
+
+- **真实评测结果（minimax-m3.1-flash，`codex` provider）**：三次运行均 `ok=true` 且清理 5/5；同日 KV 缓存场景 Turn 1 低命中（run-1 1.25% / QA 0.85% / run-2 0.85%）→ Turn 2 高提示缓存复用（99.89% / 99.89% / 81.98%）；工具调用轮 `providerTurn` 缓存命中 98.64% / 99.43% / 99.43%，聚合 `turnTokenUsage` 62.39% / 50.24% / 50.42%；审批 `accept` 往返 19 / 23 / 18 ms；命令 `pwsh -Command 'echo T3-CODIAN-TOOL-OK'` 完成、最终回复 `T3-CODIAN-TOOL-OK`；三次均 `streamed=false`，`ttftMs`（6111→2302ms 等）为首个非空 `assistant_message` 事件到达时间（≈响应到达延迟，非 token 级 TTFT）。
+- **口径**：`cachedInputTokens` 是 Codex/Responses 报告的提示缓存命中 token（计入 `inputTokens`），非模型内部 KV cache 块/TTL 的直接测量；`providerTurn.tokenUsage` 为最后响应快照，`turnTokenUsage` 为整轮 main-agent 累计；`maxTokens=950000` 是 Codex 可用上下文窗口（1M×95%）。
+- **T3-Codian 现状**：已解析 `tokenUsage`（按 `updatedAt` 取最新）但 `src/` 零引用 `turnTokenUsage`；UI 仅显示百分比+弧线及绝对值，无缓存命中率/整轮累计；上游上下文用量口径有 3 处偏差（BL-067）。
+- **MiniMax 公开资料**：M3.1-Flash 1M 上下文、默认/max 输出 128K/512K、thinking 默认开、全协议工具调用、自动前缀提示缓存（cache read≈10% 输入价）；本机经 magpie 网关路由，实际计费/effort 透传未验证。
+- **协议/安全**：审批命令须 `approval_request.nativeItemRef` 唯一关联 `command_execution.input`（真实 run-2 已走通该路径）；禁止在校验前剥离原始命令（尾随 `\ncwd` 行可藏负载）；白名单必须 allowlist-first；`t3 project add/remove` 前须做 live 预检避免 CLI 离线分支；`/api/projects` 核验须在 revoke 前。
+- **隔离 Obsidian 就绪**：9239 空闲、Obsidian 1.15.1 可用、agent-browser 0.45.0；真实实例持有每用户管道（禁用 obsidian CLI/按进程名杀进程）；应用内 Browse→Install 尚未实测。

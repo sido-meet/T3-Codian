@@ -53,3 +53,8 @@
 - **决策**：`CONTRIBUTING.md`、`SECURITY.md`、issue 表单与 PR 模板使用英文，并在 CONTRIBUTING/issue 表单中明确欢迎中文 Issue/PR 描述；`AGENTS.md` 与既有中文文档保持中文（CONTRIBUTING 注明其为中文 15 条规范）。README 英中同步：已列入 Obsidian 社区目录（ID `t-three-codian`），Option A 为 Community plugins（推荐），并如实注明目录条目“has not been manually reviewed by Obsidian staff”；不声称已人工审核或官方认可。
 - **备选（否决）**：仅英文 README/模板且不欢迎中文（对中文用户不友好）；称“已通过官方审核”（与 registry 事实不符）；保留“尚未上架”（与目录 registry/页面自相矛盾）。
 - **理由**：目录页渲染仓库主 README（英文），GitHub 外部贡献者以英文界面为主；同时保留中文用户参与渠道。
+## D-010 实机评测脚手架（minimax-m3.1-flash）架构与安全边界（2026-12-20，迭代 7）
+- **用户指示**：2026-12-20 用户要求使用 `minimax-m3.1-flash` 做实机验证、搭建评测、验证 KV cache 与工具调用。
+- **决策**：新增零依赖 Node 22 评测脚手架 `scripts/eval/t3-eval.mjs`（不进入 Obsidian 包体）：默认 `--provider codex --model minimax-cn/MiniMax-M3.1-Flash`；通过本机回环 T3 的 WebSocket Effect-RPC v2 + HTTP bounded snapshot 驱动（与插件相同协议路径）；`t3 auth session issue` 只申请 `orchestration:read` + `orchestration:operate`（15m，finally revoke）；`os.tmpdir()` 临时项目经 `t3 project add` 注册并在 finally `project remove --force` 清理与验证；场景 `kv-cache`（两轮提示）+ `tool-approval`（`echo T3-CODIAN-TOOL-OK`，allowlist-first 白名单 + `nativeItemRef` 强关联、其余 fail-closed）；报告 schema `t3-codian-eval/v1` 写 `.autonomous-dev/eval/`（gitignored）；真实模型调用只由主协调者/QA 显式执行，实现/审计子 Agent 仅运行 `--dry-run`/`--self-test`。
+- **备选（否决）**：仅用 `t3 thread start --wait --json`（无 tokenUsage、无法代答审批）；在 vitest 中导入插件 TS 模块（Node 22 不能直接导入 TS，rpc-backend 依赖 window/obsidian 别名）；把评测接入插件运行时（增加包体与生产风险）。
+- **取舍**：以独立脚本换取协议可控与零依赖；重复协议解析（`src/t3/protocol-v2.ts` 不解析 `turnTokenUsage`，脚本直接读 snapshot 字段）；代价是脚本较长（约 3.7k 行）与契约测试维护成本，已用 112 个 Vitest 用例 + 106 条 `--self-test` 锁定安全逻辑。

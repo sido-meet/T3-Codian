@@ -97,3 +97,14 @@
 ### L-023 文档里的命令/行为声明必须对照 CLI help 与源码（2026-12-20，事实核查实证）
 - **事实**：`t3 app <path>` 只是在运行中的桌面端打开项目，注册项目是 `t3 project add <path>`；本机 RPC 按目录精确匹配（不存在“建议填 ID 避免匹配父项目”），父项目解析只在 CLI 模式；`t3 update` 只更新 CLI/已安装后台服务，不更新桌面应用；桌面端 `t3` 命令在 Settings → About → t3 command。
 - **规避**：新增/修改排障与配置说明时，用本机 `--help`、对应用户可见报错字符串（源码常量）与上游文档三处交叉核对；安排未参与实现的子 Agent 做事实核查，并对每条新声明给出“确认/不准确/缺口”结论。
+### L-024 PowerShell 单元素嵌套数组会被展开，`Patch` 式替换可逐字符损坏文件（2026-12-20，亲自踩坑并修复）
+- **事实**：用 `Patch 'file' @(@('Obsidian-Vault','<real-vault>'))` 只含一个替换对时，PowerShell 将外层单元素数组展开为字符串数组，`$pair[0]`/`$pair[1]` 变成字符串首/次字符（`O`→`b`、`<`→`r`；另一文件 `a`→`b`），导致报告 38/47 被逐字符污染（`Obsidian`→`bbsidian`、`<dir>`→`rdir>`、`T3-CODIAN-TOOL-OK`→`T3-CbDIAN-TbbL-bK`）。多替换对时未展开故正常。
+- **规避**：批量替换不要用单元素嵌套数组；用 `[regex]` 或显式变量/逐项脚本；写入后立即做控制字符与异常词扫描及 `git diff` 抽查；重要报告保留原文以便重建。
+
+### L-025 实机评测指标的口径与波动（2026-12-20，亲自实跑 3 次）
+- **事实**：`minimax-cn/MiniMax-M3.1-Flash` 经 `codex` provider 的所有轮次 `streamed=false`（`assistant_message` 仅一次性到达），因此 `ttftMs`（6111/2302/7515ms 等）≈响应到达延迟而非 token 级首字；`cachedInputTokens` 是提示缓存命中 token（计入 `inputTokens`），不是内部 KV cache 的直接测量；单样本波动明显（Turn 2 命中率 99.89% / 99.89% / 81.98%；聚合 62.39% / 50.24% / 50.42%）；`turnTokenUsage` 是整轮累计（工具轮含 2 次模型响应），`providerTurn.tokenUsage` 是最后响应快照；JSON `durationMs`（22417/23938）与进程 wall time（约 22.6s/24.1s）不同。
+- **规避**：报告永远标明口径与局限（streamed、单样本、非 UI）；不要把 `cachedInputTokens` 说成“KV cache 命中率”；不要混用两个 usage 作用域；记录 `--out` JSON 为唯一数字来源并保留探针值隔离说明；需要趋势时增加重复样本（BL-064）。
+
+### L-026 自动化审批白名单必须 allowlist-first 且不在校验前规范化原始命令（2026-12-20，Reviewer 实证）
+- **事实**：若在校验前剥离原始命令尾随的 `\ncwd ...` 行，`canonical + "\ncwd & del ..."` 会被误判为无害；若 `approval_request` 存在但无唯一 `nativeItemRef` 关联命令时回退到 `providerTurnId/nodeId` 或“最后一个命令”启发式，可能批准另一条命令。真实 run-2 证明 T3 事件流会给出 `approval_request.nativeItemRef` 与 `command_execution.nativeItemRef` 的精确关联。
+- **规避**：对原始命令串不做剥离/trim 后校验；CR/LF 与控制字符直接拒绝；只允许精确规范形态（大小写敏感）；命令关联只用 `nativeItemRef` 唯一匹配（无 approval 时仅当整轮唯一 command item 才回退），其余一律 decline + 失败；用 live 复跑验证严格路径确实生效。

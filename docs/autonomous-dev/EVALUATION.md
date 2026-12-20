@@ -139,3 +139,90 @@
 | 安装与上架 | 未列入目录；BRAT/手动/源码 | **已列入官方社区目录**（`t-three-codian`，0.3.2，页面 200；条目注明未人工审核）；README 增加 Community plugins 为 Option A（推荐） | 安装和上手成本维度由 3 上调至 4（仍缺真实截图与英文界面） |
 
 验证缺口：应用内 Obsidian **Browse → Install** 未在隔离 Vault 实测（registry 条目 + 目录页已验证）；无桌面 UI 实机验证（本轮无 `src/**` 改动）；动态脚本测试仅在 Windows + `pwsh` 自动运行，Windows PowerShell 5.1 由 QA 手工 23/23 覆盖；`bug_report.yml` 的 `blob/main/SECURITY.md` 与目录页 README 刷新需 PR #82 合并后复查。
+
+## 第 7 轮实机评测（minimax-m3.1-flash，2026-12-20，迭代 7，提交 `d8e0826`）
+
+> 数据源：`scripts/eval/t3-eval.mjs` 真实运行产出的 `.autonomous-dev/eval/minimax-run-1.json`（主表；另见 `minimax-run-qa.json`、`minimax-run-2.json` 复跑佐证；schema `t3-codian-eval/v1`，`.autonomous-dev/` 已 gitignore，原始 JSON 不入库）与本轮实跑门禁输出。除注明外均为 2026-12-20 主协调者实跑（[亲自验证]）。
+
+### 环境与再现
+
+- 平台 Windows 11 Pro for Workstations（`win32`）、Node `v22.23.1`；本机 T3 Code `0.1.18-nightly.20261219.6491`（`http://127.0.0.1:3773`，orchestration protocol `2`）；provider `codex`、模型 `minimax-cn/MiniMax-M3.1-Flash`（`--model` 必须与 provider 目录 slug 完全一致：`codex` 为 `minimax-cn/MiniMax-M3.1-Flash`，`claudeAgent` 为 `minimax-cn/MiniMax-M3.1-Flash[1m]`；预检失败报 `model-not-available`）。
+- 脚手架 `scripts/eval/t3-eval.mjs`（schema `t3-codian-eval/v1`，零依赖 Node 22）；运行模式 `approval-required`，两场景各新开线程。
+- 命令：`node scripts/eval/t3-eval.mjs --provider codex --model minimax-cn/MiniMax-M3.1-Flash --out .autonomous-dev/eval/minimax-run-1.json`；exit `0`、`ok=true`、`durationMs=22417`（22.4 s），共 3 条用户 dispatch / harness turn（`kv-cache` 2 轮 + `tool-approval` 1 轮）。`tool-approval` 单轮内含工具决策与最终回复两次模型响应（`turnTokenUsage` 为整轮累计，`providerTurn.tokenUsage` 仅最后一次响应快照；`tokenUsageEvents=4` 是 WS `provider-turn.updated` 事件次数，不是模型调用次数）。
+- 配额与边界：经本机 T3 codex provider 调用，**消耗用户的 T3 provider 配额**（用户指示）；仅访问回环 T3 server；脚手架不读取/不存储任何 provider 凭据，provider 自身认证由本机 T3 `codex` provider 管理，不在本评测审计范围内。
+- 口径：`cachedInputTokens` 为 provider 回报的提示缓存命中 token（Codex 将其计入 `inputTokens`），`cacheHitRatio = cachedInputTokens / inputTokens`；**不是**模型内部 KV cache 块/TTL 的直接测量。`providerTurn.tokenUsage` 为最后一次模型响应快照，`turnTokenUsage` 为整轮 main-agent 累计，两者不可相加或交叉相除。
+
+### 提示缓存两轮（场景 `kv-cache`，新线程）
+
+Turn 1 提示要求记住 `KV-MARKER-7421` 并仅回复 `EVAL-TURN-1`；Turn 2 询问该标记并仅回复标记。
+
+| 轮次 | 回复（校验） | `ttftMs`（`ttftSource=stream`，`streamed=false`） | `totalMs` | `inputTokens` | `cachedInputTokens` | `cacheHitRatio` | `outputTokens` | `reasoningOutputTokens` | `cacheCreationTokens`（turnTokenUsage） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Turn 1 | `EVAL-TURN-1`（通过） | 6111 | 6213 | 15119 | 189 | 0.0125 | 8 | 0 | 0 |
+| Turn 2 | `KV-MARKER-7421`（通过） | 2302 | 2375 | 18411 | 18391 | 0.9989 | 9 | 0 | 0 |
+
+- 两轮 `providerTurn.tokenUsage` 中 `cacheCreationTokens` 字段存在但值为 `null`（并非无该字段），仅 `turnTokenUsage` 聚合为 `cacheCreationTokens=0`；其余 `turnTokenUsage` 字段：`usageStatus=complete`、`models=["minimax-cn/MiniMax-M3.1-Flash"]`、`usageScope=main_agent`、`hasSubagents=false`。每轮仅一次 provider 响应（由两者数值相等推断），故 `providerTurn.tokenUsage` 与 `turnTokenUsage` 数值一致。
+- 观察：Turn 1 首轮 189/15119（1.25%）为低缓存命中，可能来自系统提示前缀缓存，不能单独归因于对话复用；Turn 2 18391/18411（99.89%）显示同线程第二轮提示前缀高复用；`cacheCreationTokens=0` 表示该口径未单独上报写入，不代表未建缓存。脚本 checks 全 `true`，`kvCacheObserved`：Turn 1 `null`、Turn 2 `true`。
+- 口径图例（两表通用）：`ttftMs` = dispatch → 首个非空 `assistant_message` 事件；`ttftSource=stream` 表示取自 `assistant_message` turn item 事件（不是增量流式）；本次所有轮 `streamed=false`（全文一次性到达），因此 `ttftMs` 约等于端到端响应到达延迟，不是 token 级首字延迟（不含 Obsidian UI 渲染）；`cacheHitRatio = cachedInputTokens / inputTokens`；`kvCacheObserved = turn2.cachedInputTokens > 0`。
+
+### 工具调用 + 审批（场景 `tool-approval`，新线程，`durationMs=8011`）
+
+| 项 | 记录值 |
+| --- | --- |
+| 审批 | `observed=true`、`kind=command`、`commandSource=turn-item`（run-1 旧版标签；修复后的脚手架细分为 `turn-item:nativeItemRef` / `turn-item:single-command`，run-2 输出 `turn-item:nativeItemRef`）、`harmless=true`（`allowlisted-echo`） |
+| 命令 | `"C:\Program Files\PowerShell\7\pwsh.exe" -Command 'echo T3-CODIAN-TOOL-OK'`（规范化单反斜杠；JSON 原始字符串中反斜杠会被转义显示，语义相同） |
+| 决策 | `decision=accept`、`resolvedDecision=accept`、`requestsSeen=1` / `requestsResponded=1` |
+| 延迟 | `approvalLatencyMs=19`、`approvalResolveLatencyMs=19` |
+| 命令执行 | `status=completed`；`output=null`、`outputContainsMarker=null`（事件/快照未含命令正文输出，信息项，非必需） |
+| 最终回复 | `T3-CODIAN-TOOL-OK`（`replyContainsMarker=true`，验证工具结果已到达模型） |
+| 时间 / 流式 | `ttftMs=7515`、`ttftSource=stream`、`streamed=false`、`totalMs=7608`、`runStatus=completed` |
+
+| 作用域 | `inputTokens` | `cachedInputTokens` | `cacheHitRatio` | `outputTokens` | reasoning | 其他 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `providerTurn.tokenUsage`（最后响应） | 16870 | 16640 | 0.9864（场景级 `cacheHitRatio`，由 `providerTurn.tokenUsage` 计算） | 11 | `reasoningOutputTokens=0` | `usedTokens=16881`、`maxTokens=950000`（Codex 可用上下文窗口，1,000,000 × 95%，本机 catalog，不是模型上限本身）、`tokenUsageEvents=4` |
+| `turnTokenUsage`（整轮累计） | 33645 | 20992 | 0.6239（`turnAggregateCacheHitRatio`，来自 `turnTokenUsage` 聚合） | 48 | `reasoningTokens=0` | `cacheCreationTokens=0`、`usageStatus=complete`、`models=["minimax-cn/MiniMax-M3.1-Flash"]` |
+
+- 比率口径：0.9864 与 0.6239 分母不同（16870 vs 33645），分别是最近一次响应与整轮累计的 `cachedInputTokens / inputTokens`，不可互换或交叉相除。
+- required checks 全 `true`（`approvalObserved`、`commandHarmless`、`decisionAccepted`、`requestsAnswered`、`commandCompleted`、`replyContainsMarker`、`runCompleted`、`usageCachedReported`）。`commandExecution.output=null`：命令正文输出未在事件/快照中暴露，仅以助手回复标记间接验证。
+
+### 复跑一致性（独立 QA 复跑与安全修复后复跑）
+
+除 run-1 外，另有两份独立/修复后的真实运行证据（均在 `.autonomous-dev/eval/`，gitignored）：
+
+- **独立 QA 复跑**（`minimax-run-qa.json`，旧版审批关联）：`ok=true`、`durationMs=20493`；kv Turn 1 `input 15052, cached 128, ratio 0.0085`、Turn 2 `input 18344, cached 18324, ratio 0.9989`；tool `providerTurn input 16872, cached 16775, ratio 0.9943`、聚合 `input 33647, cached 16903, ratio 0.5024`、审批 `accept` 23 ms、回复 `T3-CODIAN-TOOL-OK`、清理 5/5 通过。
+- **安全修复后复跑**（`minimax-run-2.json`，审批命令经 `turn-item:nativeItemRef` 严格关联，不走启发式）：`ok=true`、`durationMs=23938`；kv Turn 1 `input 15054, cached 128, ratio 0.0085`、Turn 2 `input 18423, cached 15104, ratio 0.8198`；tool `providerTurn input 16939, cached 16843, ratio 0.9943`、聚合 `input 33783, cached 17033, ratio 0.5042`、审批 `accept` 18 ms/`resolve` 18 ms、`commandSource=turn-item:nativeItemRef`、回复 `T3-CODIAN-TOOL-OK`、清理 5/5 通过；独立核查无残留会话/临时目录。
+
+三次运行定性结论一致（Turn 2 提示缓存高复用、审批白名单通过并完成工具调用、回复含标记、清理通过），量化值存在单样本波动（如 Turn 2 命中率 0.9989 / 0.9989 / 0.8198），不作为统计结论。
+
+### 清理与安全
+
+- JSON `cleanup`：`{projectRemoved:true, projectVerified:true, sessionRevoked:true, sessionVerified:true, tempDirRemoved:true, errors:[]}`。
+- 主协调者独立核查：`t3 auth session list --json` 无该 sessionId；无 `t3-codian-eval-*` 临时目录残留。
+- 会话 scope 仅 `orchestration:read` + `orchestration:operate`，TTL 15m；审批白名单只接受规范 `pwsh -Command 'echo T3-CODIAN-TOOL-OK'` 形态，其余一律 `decline` 并判失败。
+- 全程未读写真实 Vault（仅 `os.tmpdir()` 临时项目）；脚本零新增依赖。
+
+### 工程指标（第 6 轮 → 第 7 轮）
+
+| 指标 | 第 6 轮后 | 第 7 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint | 0 / 0 | 0 / 0（含新 `scripts/eval/t3-eval.mjs` 与 `tests/t3-eval.test.ts`） | 持平 |
+| `lint:obsidian` | 0 errors / 1 warning | 0 errors / 1 warning（既有 `src/settings-tab.ts:6`） | 持平 |
+| 测试文件 / 用例 | 39 / 369 | **40 / 481** | +1 文件 / +112 用例（`tests/t3-eval.test.ts`） |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.39 / 80.48 / 90.07 / 87.39 | **87.39 / 80.48 / 90.07 / 87.39** | 持平（`src/**` 无改动） |
+| `main.js` 字节 / 门禁余量 | 282,801 / 12,111 B（4.11%） | **282,801 / 12,111 B（4.11%）** | 0 B（未变） |
+| 运行时依赖 | 0 | 0 | 持平 |
+
+- `tests/t3-eval.test.ts` 112 个 Vitest 用例（纯函数/子进程测试，含表驱动；覆盖 `--dry-run`/`--self-test`/`--help`/非法参数），无网络调用；内置 `--self-test` 为 106 条断言。
+
+### 局限与验证缺口
+
+1. **样本量小**：主表每场景 1 次运行；另有 2 次复跑（QA 独立复跑与安全修复后复跑）仅作一致性佐证，仍无 p50/p95 与统计显著性；仅 Windows 11 + Node v22.23.1 + 本机 nightly + `codex` provider，未测其他平台/provider/模型。
+2. **非 Obsidian UI**：仅走 T3 HTTP/WS RPC，未验证隔离 Obsidian 桌面中的审批卡、渲染与用量展示。
+3. **TTFT 口径**：`streamed=false`，`ttftMs` 为首个非空 `assistant_message` 事件耗时（约等于响应完成延迟），非 token 级首字延迟。
+4. **未测项**：长上下文/多块缓存、缓存 TTL/失效；未计费用（供应商定价与网关路由另计）；命令输出正文未捕获（`output=null`，仅以回复标记间接验证）；拒绝/取消审批路径未测。
+5. **字段差异**：`providerTurn.tokenUsage.cacheCreationTokens=null`，仅 `turnTokenUsage` 聚合为 `0`；探针值（探索性运行）不得与本轮正式值混用。
+
+### 复现与后续
+
+- 重跑：`node scripts/eval/t3-eval.mjs --provider codex --model minimax-cn/MiniMax-M3.1-Flash --out .autonomous-dev/eval/minimax-run-<ts>.json`（前置：本机 T3 Server 运行中、`codex` provider ready、目录含该模型、`t3` CLI 可用；离线检查 `--dry-run`/`--self-test`/`npx vitest run tests/t3-eval.test.ts`）。
+- 后续候选（待入 BACKLOG）：多轮 p50/p95 统计（`--repeat N`）、流式真 TTFT 观测、UI 缓存命中率展示、`turnTokenUsage` 解析与上游上下文用量口径对齐、审批行为矩阵、会话恢复成功率度量。
