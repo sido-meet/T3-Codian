@@ -1,7 +1,7 @@
 {
   "id": "t-three-codian",
   "name": "T3-Codian",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "minAppVersion": "1.7.2",
   "description": "Bring local T3 Code coding agents (Codex, Claude Agent, Antigravity) into a sidebar. Use notes and selections as context.",
   "author": "T3-Codian Team",

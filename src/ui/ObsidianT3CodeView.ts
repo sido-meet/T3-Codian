@@ -1302,7 +1302,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const maxW = Math.max(MIN_WIDE_SIDEBAR_WIDTH, totalWidth - MIN_CHAT_COL_WIDTH - RESIZER_WIDTH);
     const clamped = Math.round(Math.min(Math.max(requested, MIN_WIDE_SIDEBAR_WIDTH), maxW));
     this.wideSidebarWidth = clamped;
-    this.rootEl.style.setProperty('--t3c-wide-sidebar-width', `${clamped}px`);
+    this.rootEl.setCssProps({ '--t3c-wide-sidebar-width': `${clamped}px` });
     this.resizerEl.setAttribute('aria-valuenow', String(clamped));
     this.resizerEl.setAttribute('aria-valuemin', String(MIN_WIDE_SIDEBAR_WIDTH));
     this.resizerEl.setAttribute('aria-valuemax', String(Math.round(maxW)));
@@ -1556,7 +1556,7 @@ export default class ObsidianT3CodeView extends ItemView {
   }
 
   private fitPopoverToViewport(panel: HTMLElement): void {
-    panel.style.maxHeight = '';
+    panel.setCssProps({ '--t3c-popover-max-height': 'none' });
     if (typeof panel.getBoundingClientRect !== 'function') return;
     const rect = panel.getBoundingClientRect();
     if (!rect || rect.height <= 0) return;
@@ -1565,7 +1565,9 @@ export default class ObsidianT3CodeView extends ItemView {
       : undefined;
     const minTop = Math.max(8, Math.ceil(rootRect?.top ?? 8) + 8);
     const available = Math.floor(rect.bottom - minTop);
-    if (available > 0) panel.style.maxHeight = `${Math.max(160, available)}px`;
+    if (available > 0) {
+      panel.setCssProps({ '--t3c-popover-max-height': `${Math.max(160, available)}px` });
+    }
   }
 
   private createPopoverCloseButton(parent: HTMLElement, label: string): HTMLButtonElement {

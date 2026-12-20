@@ -2,6 +2,12 @@
 
 All notable changes to **T3-Codian** (`t-three-codian`) are documented in this file.
 
+## [0.3.2] - 2026-12-20
+
+### Community plugin review fixes
+- Removed the remaining direct inline style assignments in `ObsidianT3CodeView`: popover viewport fitting now writes the CSS custom property `--t3c-popover-max-height` via `setCssProps`, and the wide-sidebar width custom property also uses `setCssProps`. This clears the Obsidian directory review's `obsidianmd/no-static-styles-assignment` error at `src/ui/ObsidianT3CodeView.ts:1559`.
+- `styles.css` now reads `max-height: var(--t3c-popover-max-height, calc(100vh - 160px))` for `.t3c-popover`.
+
 ## [0.3.1] - 2026-12-20
 
 ### UI polish (issues #68–#77)
