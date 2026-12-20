@@ -607,7 +607,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       const snapshot = sanitizeSessionSnapshot(raw, key);
       if (snapshot) sessionSnapshots.set(key, snapshot);
     });
-    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot } as unknown as ObsidianT3CodePlugin;
+    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot, manifest: { id: 't-three-codian' } } as unknown as ObsidianT3CodePlugin;
     const view = new ObsidianT3CodeView({} as WorkspaceLeaf, plugin, factory);
     const viewStub = view as unknown as {
       app: unknown;
@@ -722,6 +722,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(vBanner.hidden).toBe(false);
     expect(vBanner.getAttribute('data-tone')).toBe('warning');
     expect(vBanner.querySelector('a')?.getAttribute('href')).toBe('https://app.t3.codes/threads/th-vault');
+    // Generic RPC Vault block has no settings action; only the link is offered.
+    expect(vaultView.root.querySelector('.t3c-banner-settings')!.hidden).toBe(true);
     const sendBtn = vaultView.root.querySelector('.t3c-send-btn')!;
     expect(sendBtn.disabled).toBe(true);
 
@@ -3669,6 +3671,146 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(root.querySelector('.t3c-banner-text')?.textContent ?? '').not.toContain('预算');
     expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
     expect(cliMocks.startThread).not.toHaveBeenCalled();
+    await view.onClose();
+  });
+
+  it('shows 打开设置 on configuration-error banners, opens plugin settings, and resets after recovery (BL-004)', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app, settings } = setupView({ backendPreference: 'cli', projectId: '' });
+    const settingOpen = vi.fn();
+    const openTabById = vi.fn();
+    (app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
+      open: settingOpen,
+      openTabById,
+    };
+
+    await view.onOpen();
+    const banner = root.querySelector('.t3c-banner')!;
+    await waitUntil(() => banner.hidden === false);
+
+    expect(banner.getAttribute('data-tone')).toBe('error');
+    const expectedMessage = '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。';
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toBe(expectedMessage);
+    const actions = banner.querySelector('.t3c-banner-actions')!;
+    expect(actions.querySelector('button')?.textContent).toBe('重试');
+
+    const settingsBtn = root.querySelector('.t3c-banner-settings');
+    expect(settingsBtn).not.toBeNull();
+    expect(settingsBtn!.textContent).toBe('打开设置');
+    expect(settingsBtn!.hidden).toBe(false);
+    expect(settingsBtn!.disabled).toBe(false);
+    expect(settingsBtn!.hasClass('mod-cta')).toBe(true);
+    expect(settingsBtn!.getAttribute('aria-label')).toBe('打开设置：T3-Codian 插件设置');
+    expect(settingsBtn!.getAttribute('title')).toBe('打开 T3-Codian 插件设置');
+
+    settingsBtn!.click();
+    await flush();
+    expect(settingOpen).toHaveBeenCalledTimes(1);
+    expect(openTabById).toHaveBeenCalledTimes(1);
+    expect(openTabById).toHaveBeenCalledWith('t-three-codian');
+    expect(settingOpen.mock.invocationCallOrder[0]!).toBeLessThan(openTabById.mock.invocationCallOrder[0]!);
+    // Clicking 打开设置 must not overwrite the banner with a retry/action error.
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toBe(expectedMessage);
+
+    // Saving a valid project ID reconnects automatically; banner and settings button reset.
+    settings.projectId = 'proj-1';
+    view.backendChanged();
+    await waitReady(view);
+    expect(banner.hidden).toBe(true);
+    expect(settingsBtn!.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('keeps the 打开设置 button hidden for non-configuration banners (BL-004)', async () => {
+    const waitingThread = makeThread({ threadId: 'th-wait', status: 'waiting', pendingRequestCount: 2 });
+    cliMocks.listThreads.mockResolvedValue([waitingThread]);
+    cliMocks.readThread.mockResolvedValue({ thread: waitingThread, messages: [] });
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const settingsButtons = root.querySelectorAll('.t3c-banner-settings');
+    expect(settingsButtons).toHaveLength(1);
+    const settingsBtn = settingsButtons[0]!;
+    expect(settingsBtn.hidden).toBe(true);
+
+    await (view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(waitingThread);
+    await flush();
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('等待处理');
+    expect(banner.querySelector('.t3c-banner-actions')!.querySelector('button')?.textContent).toBe('重试');
+    expect(root.querySelectorAll('.t3c-banner-settings')).toHaveLength(1);
+    expect(root.querySelector('.t3c-banner-settings')).toBe(settingsBtn);
+    expect(settingsBtn.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('offers 打开设置 without a no-op retry on the CLI-only overlapping-Vault banner (BL-004)', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app } = setupView({ projectPath: vaultDir });
+    const settingOpen = vi.fn();
+    const openTabById = vi.fn();
+    (app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
+      open: settingOpen,
+      openTabById,
+    };
+
+    await view.onOpen();
+    await waitReady(view);
+    const banner = root.querySelector('.t3c-banner')!;
+    await waitUntil(() => banner.hidden === false);
+
+    expect(banner.getAttribute('data-tone')).toBe('warning');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('仅 CLI 模式');
+    const actions = banner.querySelector('.t3c-banner-actions')!;
+    const firstButton = actions.querySelector('button')!;
+    expect(firstButton.textContent).toBe('重试');
+    expect(firstButton.hidden).toBe(true);
+    const settingsBtn = root.querySelector('.t3c-banner-settings')!;
+    expect(settingsBtn.hidden).toBe(false);
+    expect(settingsBtn.disabled).toBe(false);
+    expect(settingsBtn.hasClass('mod-cta')).toBe(true);
+    expect(settingsBtn.getAttribute('aria-label')).toBe('打开设置：T3-Codian 插件设置');
+
+    settingsBtn.click();
+    await flush();
+    expect(settingOpen).toHaveBeenCalledTimes(1);
+    expect(openTabById).toHaveBeenCalledWith('t-three-codian');
+    await view.onClose();
+  });
+
+  it('shows 打开设置 alongside retry on a fallback-CLI banner with a configuration-class reason (BL-004)', async () => {
+    cliMocks.listThreads.mockResolvedValue([makeThread()]);
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => {
+        throw new Error('T3 服务地址不是有效的 URL。');
+      }),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [makeThread()]),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+    const { view, root } = setupView(
+      { backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(banner.getAttribute('data-tone')).toBe('warning');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('CLI 降级模式：T3 服务地址不是有效的 URL。');
+    const actions = banner.querySelector('.t3c-banner-actions')!;
+    const retryBtn = actions.querySelector('button')!;
+    expect(retryBtn.textContent).toBe('重试');
+    expect(retryBtn.hidden).toBe(false);
+    const settingsBtn = root.querySelector('.t3c-banner-settings')!;
+    expect(settingsBtn.hidden).toBe(false);
+    expect(settingsBtn.disabled).toBe(false);
     await view.onClose();
   });
 });

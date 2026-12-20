@@ -203,7 +203,7 @@ pwsh -NoProfile -File scripts/rollback-obsidian.ps1 -VaultPath 'C:\path\to\test-
 
 ## 配置
 
-打开 **设置 → 第三方插件 → T3-Codian**。修改后请点击 **保存设置** 生效。
+打开 **设置 → 第三方插件 → T3-Codian**。修改后请点击 **保存设置** 生效。当配置错误可以通过插件设置修复时（例如缺少 T3 项目 ID、项目目录、CLI 路径、服务地址或配对），侧栏横幅会在有重试可用时于 **重试** 旁提供 **打开设置**；瞬态连接错误只保留 **重试**，仅 CLI 模式的重叠 Vault 横幅则显示 **打开设置** 而不显示无效的重试。保存已改动的后端设置后会自动重新连接。
 
 | 设置项 | 说明 |
 | --- | --- |
@@ -251,7 +251,7 @@ pwsh -NoProfile -File scripts/rollback-obsidian.ps1 -VaultPath 'C:\path\to\test-
 
 | 现象 | 排查与解决 |
 | --- | --- |
-| **未发现服务 / 自动进入 CLI 降级** | 确认 T3 Code 已安装并正在运行（打开桌面端，或运行 `t3` / `t3 serve`），再执行上方自检。若服务监听自定义端口，请填写 **T3 服务地址**（例如 `http://127.0.0.1:<port>`）并点击 **保存设置**，然后点击横幅中的 **重试**。 |
+| **未发现服务 / 自动进入 CLI 降级** | 确认 T3 Code 已安装并正在运行（打开桌面端，或运行 `t3` / `t3 serve`），再执行上方自检。若服务监听自定义端口，请填写 **T3 服务地址**（例如 `http://127.0.0.1:<port>`）并点击 **保存设置**，保存已改动的后端设置后会自动重新连接；若横幅仍在，再点击横幅中的 **重试**。 |
 | **「本地 T3 Code 服务不支持 Orchestrator 协议 v2。」** | T3 Code 服务版本过旧。请运行 `t3 update` 升级 CLI（仅更新 CLI 与已安装的后台服务），或从 [t3.codes/download](https://t3.codes/download) 安装更新的桌面端 —— v0.1.17 稳定版与 v0.1.18 nightly 的源码均声明协议 2 —— 然后重新执行上方自检。远程服务的提示以「远程 T3 Code 服务不支持 Orchestrator 协议 v2。」开头，升级操作在主机上执行。 |
 | **没有可用的 Agent 或模型** | T3 Code 尚未登录 Agent。插件可能显示「尚未发现可用 Provider；请先在 T3 Code 中完成配置并连接。」或「当前模型 … 未在目录中找到」。请在 T3 Code 的 **Settings → Providers**（或 Welcome 页）登录，或在终端执行 `claude auth login`（Claude Code）或 `codex login`（Codex CLI），然后重新打开聊天面板或重载 Obsidian。请改选可用的 Agent 与模型，或修改 **默认 Provider 实例 ID** / **默认模型** 后点击 **保存设置**。 |
 | **找不到 `t3` 命令 / CLI 降级失败** | 插件会启动设置中 **T3 CLI 路径** 指向的命令（Windows 默认 `%USERPROFILE%\.t3\bin\t3.cmd`；macOS / Linux 默认使用 `PATH` 中的 `t3`）。在 RPC 模式下，若设置值就是 `t3`，macOS / Linux 会依次额外查找 `~/.local/bin/t3`、`/usr/local/bin/t3`、`/opt/homebrew/bin/t3`，再查 `PATH`。找不到 CLI 时会出现提示「无法运行 T3 CLI，请检查插件设置中的 CLI 路径。」。T3 Code 桌面端内置 `t3`：打开 **Settings → About → t3 command** 并点击 **Add to PATH**，然后重开 Obsidian。如需自行安装 CLI，Windows PowerShell 执行 `irm https://t3.codes/install.ps1 \| iex`，macOS / Linux 执行 `curl -fsSL https://t3.codes/install.sh \| sh`；也可以直接把 **T3 CLI 路径** 指向可执行文件。 |

@@ -15,6 +15,7 @@ import {
   formatQuotaSummary,
   formatRelativeTime,
   groupThreads,
+  isConfigurationErrorMessage,
   parseEffortLabel,
   resolveLayoutMode,
   resolveStatusBanner,
@@ -522,5 +523,286 @@ describe('sidebar-model display helpers (#69 #72 #77)', () => {
     expect(long).toContain('…');
     expect(long).toContain('subfolder');
     expect(Array.from(long).length).toBeLessThanOrEqual(28);
+  });
+});
+
+describe('sidebar-model configuration error classifier and settings action (BL-004)', () => {
+  const CONFIGURATION_MESSAGES = [
+    // Project ID binding
+    '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。',
+    '当前目录解析到了其他项目。请核对已登记的项目根目录和项目 ID。',
+    '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。',
+    '未匹配到已注册的 T3 项目，请在设置中填写项目 ID 或先在 T3 Code 中添加该项目目录。',
+    '配置的项目 ID 在服务端指向当前知识库目录，但与所填项目目录不一致；请对齐后再连接。',
+    // Project directory / workspace
+    '请输入 T3 项目绝对路径。',
+    '无法访问 T3 项目目录。',
+    '请使用当前知识库目录，或选择与知识库分离的项目。',
+    'T3 工作区必须是绝对路径。',
+    // T3 server address / backend mode
+    'T3 服务地址不是有效的 URL。',
+    'T3 服务地址必须是 http(s) URL。',
+    'T3 服务地址只能包含 origin（不能含用户名、密码、路径、查询或片段）。',
+    '远程 T3 Code 服务必须使用 HTTPS（不支持明文 HTTP）。',
+    '远程 T3 Code 服务必须使用 RPC 模式。',
+    '远程 T3 Code 地址必须使用 RPC 模式，请将「后端连接模式」设为「RPC 优先 + CLI 降级」。',
+    '无法通过配对切换至 RPC 实时模式。',
+    // Remote pairing / auth configuration
+    '远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。',
+    '未找到可用的 T3 CLI，无法自动签发短期会话；请在设置中使用配对码授权。',
+    '配对码兑换失败（HTTP 403）：配对码无效、已过期或已被使用。请重新在 T3 Code 生成配对码。',
+    '请输入配对码。',
+    '请输入配对码或配对 URL。',
+    '配对链接格式无效。',
+    '配对链接缺少 pairingUrl 参数。',
+    '配对 URL 格式无效。',
+    '配对 URL 不能包含用户名或密码。',
+    '配对 URL 路径应为 /pair。',
+    '配对 URL 的 token 编码无效。',
+    '配对 URL 缺少 token。',
+    // CLI path / Windows .cmd launcher
+    '无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+    'T3 CLI 路径或参数包含 Windows 批处理不支持的字符。',
+    '指定的 T3 .cmd 启动器不存在。',
+    '无法启动 T3 CLI 进行鉴权。',
+    'T3 CLI 启动器格式无效。',
+    'T3 CLI 启动器包含非法的绝对路径或受限字符。',
+    'T3 CLI 启动器文件过大。',
+    '未识别的 T3 .cmd 启动器结构，拒绝以 Shell 执行。',
+    '未通过 T3 .cmd 启动器头部校验。',
+    'T3 .cmd 环境变量定义无效。',
+    'T3 .cmd 运行模式标志校验失败。',
+    'T3 .cmd 执行模板校验失败。',
+    'T3 .cmd 可执行路径不一致。',
+    'T3 .cmd 环境路径包含非法字符。',
+    // Combined fallback errors: CLI-path segment is still settings-fixable
+    '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。 CLI 降级同样不可用：无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+  ];
+
+  const NON_CONFIGURATION_MESSAGES = [
+    '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
+    '等待处理，请在 T3 Code 中查看',
+    '任务失败，请在 T3 Code 中查看详情',
+    '上一条消息发送状态待确认，请点重试向服务端核对（不会重复发送）。',
+    '连接超时',
+    '请先打开要插入内容的 Markdown 笔记。',
+    'RPC 离线',
+    '本地 T3 Code 未连接。',
+    '仅允许连接本机回环地址（127.0.0.1 / localhost / [::1]）的 T3 Code 服务。',
+    '本地 T3 Code 服务不支持 Orchestrator 协议 v2。',
+    '远程 T3 Code 服务不支持 Orchestrator 协议 v2。',
+    '本地 T3 Code 服务不支持 Orchestrator 协议 v2。 CLI 降级同样不可用：无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+    '本地 T3 Code 服务版本与运行时文件不匹配，拒绝连接。 CLI 降级同样不可用：无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+    '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+    '本机 T3 Code 服务进程未运行（server-runtime.json 已过期）。',
+    '连接远程 T3 Code 服务超时（请检查同 tailnet 连通、主机在线与端口）。',
+    '远程 T3 Code 服务证书校验失败（请确认 HTTPS 证书受系统信任）。',
+    '无法解析远程 T3 Code 主机名（请确认两台设备在同一 tailnet 或已双向共享，并启用 MagicDNS）。',
+    '无法连接远程 T3 Code 服务（请检查主机是否在线、Tailscale 端口映射与同 tailnet 连通）。',
+    '无法连接远程 T3 Code 服务（请检查地址、同 tailnet 连通与 TLS 证书）。',
+    'T3 拒绝了请求。请检查项目、Codex 配置和配对权限。',
+    'T3 CLI 请求失败。请确认 T3 Code 正在运行、项目已注册，再在 T3 Code 中核对任务状态。',
+    'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。',
+    'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限（t3 CLI 会按 T3 Code 项目默认权限创建会话）。请恢复 RPC 连接；若你接受直接修改笔记的风险，可在插件设置中开启高风险开关后重试。',
+    '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。',
+    'CLI 降级模式：未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+    '知识库目录安全保护：当项目目录与当前知识库重叠时，仅允许在「需要审批 (approval-required)」模式下发送消息。',
+    '知识库目录安全保护：禁止将与当前知识库重叠的会话权限切换为非「需要审批」模式。',
+    'Invalid workspace root',
+    '',
+  ];
+
+  it('classifies real configuration-class error messages across all 7 anchored regexes', () => {
+    for (const message of CONFIGURATION_MESSAGES) {
+      expect(isConfigurationErrorMessage(message), `expected config error: ${message}`).toBe(true);
+    }
+  });
+
+  it('keeps transient, security, environment, and empty messages out of the config classifier', () => {
+    for (const message of NON_CONFIGURATION_MESSAGES) {
+      expect(isConfigurationErrorMessage(message), `expected non-config error: ${message}`).toBe(false);
+    }
+    expect(isConfigurationErrorMessage()).toBe(false);
+  });
+
+  it('adds showSettings to the !ready error banner only for config errors', () => {
+    const configMessage = '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。';
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      error: configMessage,
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: true,
+      error: configMessage,
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      error: '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+      showRetry: true,
+    });
+    // Reconnecting suppresses the settings action even when the underlying error is config-class.
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      error: configMessage,
+      blocksVaultSend: false,
+      connectionPhase: 'reconnecting',
+    })).toEqual({
+      tone: 'warning',
+      message: configMessage,
+      showRetry: true,
+    });
+  });
+
+  it('adds showSettings to ready-state input errors only for config errors', () => {
+    const configMessage = '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      error: configMessage,
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: false,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      error: '请先打开要插入内容的 Markdown 笔记。',
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: '请先打开要插入内容的 Markdown 笔记。',
+      showRetry: false,
+    });
+  });
+
+  it('adds showSettings to thread errors only for config errors', () => {
+    const configMessage = '无法运行 T3 CLI，请检查插件设置中的 CLI 路径。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      threadError: configMessage,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      threadError: '会话订阅被服务端拒绝。',
+    })).toEqual({
+      tone: 'error',
+      message: '会话订阅被服务端拒绝。',
+      showRetry: true,
+    });
+  });
+
+  it('adds showSettings to fallback-cli warnings classified from the raw fallback reason', () => {
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      connectionPhase: 'fallback-cli',
+      fallbackReason: 'T3 服务地址不是有效的 URL。',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式：T3 服务地址不是有效的 URL。',
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      connectionPhase: 'fallback-cli',
+      fallbackReason: 'RPC 离线',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式：RPC 离线',
+      showRetry: true,
+    });
+  });
+
+  it('drives blocksVaultSend settings and retry flags from explicit inputs', () => {
+    const cliOnlyMessage = '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: true,
+      blocksVaultMessage: cliOnlyMessage,
+      blocksVaultNeedsSettings: true,
+      blocksVaultRetry: false,
+    })).toEqual({
+      tone: 'warning',
+      message: cliOnlyMessage,
+      showRetry: false,
+      showSettings: true,
+    });
+
+    const cliFallbackMessage = 'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      connectionPhase: 'fallback-cli',
+      blocksVaultSend: true,
+      blocksVaultMessage: cliFallbackMessage,
+      blocksVaultNeedsSettings: true,
+    })).toEqual({
+      tone: 'warning',
+      message: cliFallbackMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+
+    // Explicit blocksVaultRetry overrides the phase-derived default.
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: true,
+      blocksVaultMessage: cliOnlyMessage,
+      blocksVaultNeedsSettings: true,
+      blocksVaultRetry: true,
+    })).toEqual({
+      tone: 'warning',
+      message: cliOnlyMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: true,
+    })).toEqual({
+      tone: 'warning',
+      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
+      showRetry: false,
+    });
   });
 });

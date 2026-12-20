@@ -309,6 +309,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private draftHintReturnBtn!: HTMLButtonElement;
   private bannerTextEl!: HTMLElement;
   private bannerRetryBtn!: HTMLButtonElement;
+  private bannerSettingsBtn!: HTMLButtonElement;
   private bannerLinkEl!: HTMLAnchorElement;
 
   private replyPaletteEl!: HTMLElement;
@@ -775,6 +776,12 @@ export default class ObsidianT3CodeView extends ItemView {
     this.bannerTextEl = this.bannerEl.createSpan({ cls: 't3c-banner-text' });
     const bannerActions = this.bannerEl.createDiv({ cls: 't3c-banner-actions' });
     this.bannerRetryBtn = this.button(bannerActions, '重试', () => this.retryFromBanner());
+    this.bannerSettingsBtn = this.button(bannerActions, '打开设置', () => this.openPluginSettings());
+    this.bannerSettingsBtn.addClass('t3c-banner-settings');
+    this.bannerSettingsBtn.addClass('mod-cta');
+    this.bannerSettingsBtn.setAttribute('aria-label', '打开设置：T3-Codian 插件设置');
+    this.bannerSettingsBtn.setAttribute('title', '打开 T3-Codian 插件设置');
+    this.bannerSettingsBtn.hidden = true;
     this.bannerLinkEl = bannerActions.createEl('a', { text: '在 T3 Code 中打开 ↗', attr: { target: '_blank', rel: 'noopener noreferrer' } });
 
     this.draftHintEl = area.createDiv({ cls: 't3c-draft-hint', attr: { role: 'status' } });
@@ -4621,6 +4628,8 @@ export default class ObsidianT3CodeView extends ItemView {
       blocksVaultSend: blocksVault,
       ...(cliVaultBlock
         ? {
+          blocksVaultNeedsSettings: true,
+          blocksVaultRetry: !cliOnlyMode,
           blocksVaultMessage: cliOnlyMode
             ? '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。'
             : 'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。',
@@ -4630,6 +4639,7 @@ export default class ObsidianT3CodeView extends ItemView {
       safeLink,
     });
     this.bannerEl.hidden = banner === null;
+    this.bannerSettingsBtn.hidden = !banner?.showSettings;
     if (banner) {
       this.bannerEl.setAttribute('data-tone', banner.tone);
       this.bannerTextEl.setText(banner.message);
