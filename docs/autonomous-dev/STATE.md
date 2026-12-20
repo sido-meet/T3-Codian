@@ -42,7 +42,7 @@
 
 ### 迭代 5（已完成）
 - [x] **BL-052 phase 1 远程连接 MVP**（`06d017b`）：`src/t3/remote.ts`（回环或显式 https origin 校验、`isLoopbackOrigin`/`isRemoteServerUrl`、配对 URL/t3code 链接/12 位码解析、远程错误分类）；discovery 远端 descriptor（5s 超时、无本机 runtime 文件）；auth 远端禁本机 CLI 签发/续期、配对码 4xx 可诊断文案；backend-manager 远端 RPC 失败/重连耗尽不降级 CLI、CLI-only 拒绝远端、远端 workspaceRoot 不入本机路径逻辑、配对 URL origin 覆盖流；rpc-backend 跳过本机 CLI 上下文/撤销、provider refresh 不带 cwd、要求显式 projectId；settings UI https 地址与配对 URL/码入口、配对后刷新表单；view 远程配对状态重置与严格成功判定；README/zh 远程（实验性）章节与隐私披露、CHANGELOG `[Unreleased]`
-- [x] 独立复核：QA **pass-with-gaps**（低项：畸形 `%` 解码已修；补远程 401 续期单测；远程文案本地→远程；真实 HTTPS/WSS/Obsidian 未实测）；Reviewer 首轮 **approve-with-fixes**（F1–F8：瞬时断线保留内存会话、设置页陈旧回写、隐私披露矛盾、远程错误分类、远端 workspaceRoot 隔离、回环覆盖流、配对状态重置、解析/边界）→ 全部修复，复审进行中/见 journal
+- [x] 独立复核：QA **pass-with-gaps**（低项：畸形 `%` 解码已修；补远程 401 续期单测；远程文案本地→远程；真实 HTTPS/WSS/Obsidian 未实测）；Reviewer 首轮 **approve-with-fixes**（F1–F8：瞬时断线保留内存会话、设置页陈旧回写、隐私披露矛盾、远程错误分类、远端 workspaceRoot 隔离、回环覆盖流、配对状态重置、解析/边界）→ 全部修复，复审 **approve**（残余低风险见迭代 5 遗留观察）
 - [x] 最终门禁（PowerShell，2026-12-20）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **37 文件 / 316 用例全过**，**87.39% Stmts / 80.50% Branch / 90.07% Funcs / 87.39% Lines**；build 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B，4.1%）；version 0.3.2
 - [x] 本地 commit（`06d017b` + 文档提交）；待推送 PR #82
 
@@ -99,6 +99,7 @@
 - 调度预算三档仍待用户确认并启用计划任务（计划任务未注册）。
 - PR #82 未合并；合并前建议完整分支 QA 与用户审阅。
 - 远端 Bearer 会话约 30 天且仅内存；重载 Obsidian 需重新配对；401/续期失败会要求重新配对（不回落本机 CLI）。
+- 复审残余低风险：远端重连耗尽尚未区分 401 提示重新配对；`view.pairWithCode` 远端 success/failure 缺专门测试；首次远端发现失败且 remote 尚未置位时的清理/文案走本地分支；Electron `ERR_CONNECTION_REFUSED` 落兜底分类。归入 BL-055/后续小修。
 
 ## 迭代 4 遗留观察（非阻塞）
 
