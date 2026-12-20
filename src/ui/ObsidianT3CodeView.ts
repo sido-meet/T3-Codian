@@ -4436,7 +4436,9 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!(adapter instanceof FileSystemAdapter)) return true;
     const path = this.plugin.settings.projectPath;
     const vaultPath = adapter.getBasePath();
-    if (!path) return tab.thread.runtimeMode !== 'approval-required';
+    // An empty project path resolves to the vault root, so it always overlaps;
+    // the explicit high-risk toggle still applies here like in the bounds check below.
+    if (!path) return tab.thread.runtimeMode !== 'approval-required' && this.plugin.settings.allowVaultNonApproval !== true;
     const isVault = this.vaultOverlapCache?.vaultPath === vaultPath && this.vaultOverlapCache?.projectPath === path
       ? this.vaultOverlapCache.overlaps
       : workspacesOverlap(resolveWorkspacePath(path, vaultPath), vaultPath);

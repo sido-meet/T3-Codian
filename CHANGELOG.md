@@ -6,6 +6,7 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 
 ### Fixed
 - Context Pack now reports unreadable attachments, missing pinned knowledge notes, and missing heading/block anchors as `unavailable` instead of counting them as budget `omitted` entries. Sending is blocked with a "cannot read" message and per-item status instead of a misleading budget-overflow error, and unreadable items no longer consume the 8,000-character budget.
+- The explicit high-risk Vault setting now also unlocks non-approval threads when **T3 项目目录** is left empty (the vault root), matching the setting's description; previously such existing threads were blocked after the first send.
 
 ## [0.3.2] - 2026-12-20
 

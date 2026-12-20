@@ -3100,6 +3100,51 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await unlocked.view.onClose();
   });
 
+  it('honors the high-risk toggle for an existing non-approval thread when T3 项目目录 is left empty', async () => {
+    const autoThread = makeThread({ threadId: 'th-auto-vault', runtimeMode: 'auto', projectId: 'proj-1' });
+    const detail = {
+      thread: autoThread,
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [],
+      contextUsage: { status: 'unknown' as const },
+      runIds: [],
+      lastSequence: 0,
+      synchronized: true,
+    };
+    const createAutoHarness = (allowVaultNonApproval: boolean) => createRpcHarness({
+      threads: [autoThread],
+      detail,
+      settings: { projectPath: '', allowVaultNonApproval },
+    });
+
+    const locked = createAutoHarness(false);
+    await locked.view.onOpen();
+    await waitReady(locked.view);
+    await (locked.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
+    await flush();
+    const lockedDraft = locked.root.querySelector('.t3c-textarea')!;
+    lockedDraft.value = '锁定状态不应可发';
+    lockedDraft.dispatchEvent(new FakeEvent('input'));
+    expect(locked.root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    await locked.view.onClose();
+
+    const unlocked = createAutoHarness(true);
+    await unlocked.view.onOpen();
+    await waitReady(unlocked.view);
+    await (unlocked.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
+    await flush();
+    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    draft.value = '继续自动模式';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sendBtn = unlocked.root.querySelector('.t3c-send-btn')!;
+    expect(sendBtn.disabled).toBe(false);
+    sendBtn.click();
+    await waitUntil(() => (unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
+    expect((unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
+    await unlocked.view.onClose();
+  });
+
   it('opens an inline @ mention popover with filtering, keyboard selection, dedupe and draft cleanup (#40)', async () => {
     const { view, root, doc, app } = setupView();
     const currentFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
