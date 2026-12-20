@@ -448,3 +448,15 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 测试辅助 `FakeElement.setCssProps` 保留 `--` 自定义属性原名；侧栏测试改断言 `--t3c-textarea-height` 与 `.is-scrolling` 类。
 - **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run lint:obsidian` `0` errors / `1` 既有 warning；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` `272,970` bytes < `294,912`，version `0.3.1`）。
 - **待用户执行**：评审并合并本分支 PR；合并后在 `main` 打 `0.3.1` tag 并推送以触发 Release 工作流；community.obsidian.md 的 draft 条目会在新 Release 出现后自动重新扫描。按 AGENTS.md §11 / §12，Agent 不自行合并 PR 或发布 Release。
+
+---
+
+## 2026-12-20 — 社区插件审核二次修复与 `0.3.2` 准备（分支 `fix/obsidian-review-0.3.2`，基于 `main` `0fb6314`）
+
+- **背景**：`0.3.1` 审核仍失败，Scanner 报 `obsidianmd/no-static-styles-assignment` 于 `src/ui/ObsidianT3CodeView.ts:1559`（`panel.style.maxHeight = ''`）。本地 `eslint-plugin-obsidianmd@0.6.0` 认为清空空字符串允许，但目录 Scanner 会标记该直接 style 写入，因此需移除全部 `.style` 赋值。
+- **修复**：
+  - `fitPopoverToViewport()` 改用 `panel.setCssProps({ '--t3c-popover-max-height': 'none' | '<N>px' })`；`styles.css` 的 `.t3c-popover` 改为 `max-height: var(--t3c-popover-max-height, calc(100vh - 160px))`。
+  - `clampWideSidebarWidth()` 的 `rootEl.style.setProperty('--t3c-wide-sidebar-width', …)` 改为 `rootEl.setCssProps({ '--t3c-wide-sidebar-width': … })`，源码中不再有直接 `.style` 写操作。
+  - 版本号升至 `0.3.2`（`manifest.json`、`package.json`、`package-lock.json`、`versions.json`），`CHANGELOG.md` 新增 `[0.3.2]` 小节。
+- **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run lint:obsidian` `0` errors / `1` 既有 warning；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` `273,020` bytes < `294,912`，version `0.3.2`）。
+- **待用户执行**：合并本分支 PR 后在 `main` 打 `0.3.2` tag 并推送触发 Release；目录 draft 会自动重新扫描 `0.3.2`。按 AGENTS.md §11 / §12，Agent 不合并 PR、不发布 Release。
