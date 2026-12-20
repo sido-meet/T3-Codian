@@ -8,14 +8,14 @@
 - 阶段：**迭代 3 完成**；下一轮 = 迭代 4（从第 2 天起）
 - 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出，无 upstream 跟踪）
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连 Agent 后端；插件专注 T3 Code 到 Obsidian 的适配层**（详见 `docs/adr/0010`、`DECISIONS.md` D-006）
-- 本地提交（**未 push**）：
+- 提交（已推送至 **PR #82** https://github.com/sido-meet/T3-Codian/pull/82 ，`feat/autonomous-dev` → `main`，用户 2026-12-20 授权；未合并）：
   - `73a7dfc` `fix(context): report unreadable sources as unavailable`（迭代 1）
   - `76d9c67` `chore(autonomous-dev): bootstrap 100-day autonomous development system`（迭代 1）
   - `3c8d93a` `fix(vault): honor the high-risk toggle when the project path is empty`（迭代 2）
   - `0cb3f17` `docs(readme): correct vault guard, edit, and privacy claims`（迭代 2，BL-001）
   - `4d73a2c` `fix(vault): fail closed for new CLI-fallback threads on overlapping vaults`（迭代 3，BL-049）
   - 迭代 2 的文档/ADR/研究记录提交 `b5df62f`；迭代 3 文档/记录提交见 `git log -1`
-- 远程/PR：用户已授权推送 `feat/autonomous-dev` 并创建 PR（截至本文件更新时正在创建；PR 链接见 journal/会话记录）
+- 远程/PR：已创建 [PR #82](https://github.com/sido-meet/T3-Codian/pull/82)（2026-12-20，用户授权推送与建 PR；未合并）
 
 ## Checkpoint（均已验证）
 
@@ -63,7 +63,7 @@
 
 | 事项 | 需要的授权 | 状态 |
 | --- | --- | --- |
-| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **用户已授权（2026-12-20）**：主会话推送并创建 PR（见 PR 链接） |
+| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权后）**：分支已推送，PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 已创建（未合并） |
 | 合并开放 PR #67 | 用户独占的 PR 合并权 | 待用户处理；与 main 有冲突 |
 | 启用 Windows 计划任务 `T3-Codian-AutonomousDev` | 安装并启用长期后台调度任务 + 预算档位确认 | 脚本/单测/试运行/风险说明已完成（`SCHEDULER.md` §8 列出三档）；等待用户选择档位并确认启用 |
 | 提交 Obsidian 社区插件目录审核 | 用户 Obsidian 账号 + 发布权限 | 待用户处理 |
