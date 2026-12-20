@@ -28,3 +28,13 @@
 - **决策**：`.claude/settings.json` 的 `PreToolUse` 守卫仅在 `T3_CODIAN_AUTONOMOUS=1` 时拦截危险操作（git push、PR 合并、Release/npm 发布、访问真实 Vault、跳过权限模式等）；`SessionStart` 输出 `STATE.md` 摘要。
 - **理由**：保护无人值守运行边界，同时不干扰用户日常交互会话。
 - **自指约束**：改动该边界需要用户授权（见 `CLAUDE.md`）。
+
+## D-006 产品方向：坚持 T3 Code 作为后端，不做直连 Agent 后端（2026-12-20，用户确认方向 A）
+- **用户提出的问题**：插件当前依赖本机 T3 Code，能否不依赖？不依赖是否会导致同一台电脑重复配置；换一台没有 T3 Code 的电脑是否就用不了？
+- **用户随后确认的方向**：尽可能使用 T3 Code，不自研直连 Agent 后端；插件主要做 T3 Code 到 Obsidian 的适配层；要求复核 T3 Code 是否支持提供 server 能力，并包装到 Obsidian 中使用。
+- **已核实事实**：插件是纯客户端，不内置 Agent 运行时或模型凭据；RPC 优先连接本机回环 T3 Code（`src/t3/discovery.ts:33-45` 只允许 `127.0.0.1`/`localhost`/`[::1]`），CLI 降级调用本机 `t3` CLI（`README.md:62-66`、`docs/PRD.md` 决策 2）。因此换一台未安装并登录 T3 Code 的电脑确实无法使用。
+- **评估过的方向**：
+  - **A（采纳）保持依赖 + 降低摩擦**：首次运行引导（检测 T3 Code/项目/Agent 登录）+ 复核并利用 T3 Code 的 server 能力（`t3 serve`、后台服务 `t3 service`/`t3 up`、LAN/tailnet、Tailscale Serve、配对码/一次性 token、T3 Connect、协议 v2 等）→ 设计显式连接远程/另一台设备上 T3 Code 的适配方案。单一配置源，不重造引擎。
+  - **B（不采纳）可选“直连 Agent”后端（Claudian 式）**：不依赖 T3 Code，但仍需本机安装并登录某个 Agent CLI/SDK 或 API Key；插件要自行适配会话/流式/工具审批/权限/模型目录，且与 T3 Code 形成两套配置来源；包体门禁 288 KiB（余量约 20 KB）与维护成本显著上升，偏离“基于 T3 Code、不重造 Agent 框架”的定位。
+  - **C（不采纳）完全独立客户端（内置 SDK + API Key/托管）**：违反 Local-first 与不转售 token 的承诺。
+- **下一步**：复核已完成（`research/2026-12-20/21-t3-server-capabilities.md`）：T3 Code 提供协议 v2 HTTP+WS server、`t3 serve`/后台服务、LAN/Tailscale Serve、`t3 pair` 配对码、`/oauth/token` token exchange（只能收窄 scope）、wsTicket、DPoP 续期；T3 Connect 仅面向官方客户端，无第三方接入契约。已写入 `docs/adr/0010-t3-code-backend-adaptation-direction.md`（Accepted）：保持 loopback 默认，规划显式 HTTPS 远程配对（方案 A），不原生接入 T3 Connect、不做直连后端；只读检测服务状态并给出可复制命令，不代管安装/启动。落地任务：BL-050（双机/Tailscale spike，需用户配合）→ BL-052（远程 MVP）→ BL-051（服务状态引导）→ BL-053（DPoP 可选）。

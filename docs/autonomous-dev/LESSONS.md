@@ -71,3 +71,11 @@
 ### L-016 `claude --help` 中没有 `--max-turns`，也没有 TeamCreate/TaskCreate 工具（2026-12-20，环境审计）
 - **事实**：非交互控制只能靠 `--max-budget-usd` + 外部超时 + 策略状态；本 harness 的 agent team 以具名子 Agent + `SendMessage`/`ListAgents` 体现；`/goal` 不存在。
 - **规避**：调度器用进程超时 + `taskkill /T` + 预算参数；文档不声称不存在的工具。
+
+### L-017 “文档写的”与“代码所有分支做的”可能在早退分支分叉（2026-12-20，QA 发现）
+- **事实**：`threadBlocksSending` 对空 `projectPath` 有单独的 early return，未检查 `allowVaultNonApproval`；因此设置说明与 README 宣称“高风险开关解锁非审批模式”，但在默认空目录（Vault 根）下已有非审批线程第二次发送仍被阻止。QA 对照源码抽查文档声明时发现了这个 Medium 问题，第 2 轮顺带用 TDD 修复（`3c8d93a`）。
+- **规避**：修正文档声明前必须 grep/读完所有条件分支与 early return；文档任务中发现代码不一致时，优先以 TDD 修代码（若符合既有设置语义），而不是把 bug 写进文档；同时在 BACKLOG 登记未修的既有缺口（如 CLI 重叠守卫 BL-049）。
+
+### L-018 隐私/安全披露要覆盖“读”和“写”两侧，措辞避免绝对化（2026-12-20，研究员/审查员两轮复核）
+- **事实**：首版修正把“只读访问”改成“只有批准的 `t3c-edit` 才写笔记”，但穷尽式措辞被 reviewer 证伪——用户主动“插入回复/历史回复”也写笔记；Skills 面板打开时还会 `lstat` 检查 `SKILL.md`（读取库外文件）后才写入；data.json 字段列举漏项（快照键含 Vault/项目路径、`selectionExplicit` 等）。改用“Agent 写入仅限…；用户主动插入…”与完整字段/读写双侧描述后通过。
+- **规避**：披露类文案逐条对照读写路径与持久化字段，少用 only/no other 的绝对化措辞，或确保穷尽；英中同步；由未参与实现的 agent 对照源码复核。

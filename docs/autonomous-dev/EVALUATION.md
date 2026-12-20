@@ -76,3 +76,19 @@
 | 验证缺口 | — | 仍未做隔离 Obsidian 桌面实机与真实 T3 Server 连接；真实中文 Vault 渲染与 a11y 未测 | 与基线一致 |
 
 对 11 维度的影响：上下文质量（信息准确性与失败可诊断）略有改善；稳定性（新增 35 条测试）略有改善；其余维度持平。无退步。首轮独立审查曾提出守卫/runner/固定绑定缺口，已在同轮修复并复测（见 journal）。
+
+## 第 2 轮变更后快照（2026-12-20，迭代 2，BL-001 + 权限开关修复）
+
+变更范围：README.md / README.zh-CN.md 7 处失实/披露修正（5 个 P0 + 关联规则与 FAQ）；`src/ui/ObsidianT3CodeView.ts` 修复 `threadBlocksSending` 在 `T3 项目目录` 留空时忽略高风险开关 `allowVaultNonApproval` 的问题；新增 `tests/sidebar-view.test.ts` 回归用例；`CHANGELOG.md [Unreleased]` 增补。
+
+| 指标 | 第 1 轮后 | 第 2 轮后 | 变化 |
+| --- | --- | --- | --- |
+| typecheck / lint / lint:obsidian | 0 / 0 / 0 errors·1 warning | 0 / 0 / 0 errors·1 warning | 持平 |
+| 测试文件 / 用例 | 36 / 298 | **36 / 299** | +1（空路径高风险开关回归） |
+| 覆盖率 Stmts / Branch / Funcs / Lines | 87.32 / 79.94 / 89.86 / 87.32 | **87.32 / 79.96 / 89.86 / 87.32** | Branch +0.02 |
+| `main.js` 字节 | 274,338 | **274,387** | +49 B；余量 20,525 B（7.0%），低于 294,912 B 门禁 |
+| 已知 README P0 失实数（02 报告 #1–#5） | 5 | **0**（经独立研究员对照源码复核） | -5 |
+| 运行时依赖 | 0 | 0 | 持平 |
+| 新增代码行为修复 | — | 空 `T3 项目目录` + 高风险开关开启时已有非审批线程可发送（符合设置说明） | 先红后绿，见 `tests/sidebar-view.test.ts` |
+
+验证缺口：仍无隔离 Obsidian 桌面实机与真实 T3 Server 连接；新发现 CLI 降级模式下重叠 Vault 的运行时权限守卫缺口（BL-049）待后续修复。

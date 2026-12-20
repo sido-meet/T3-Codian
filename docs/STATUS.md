@@ -473,3 +473,15 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立审查与 QA**：Reviewer 首轮 request-changes（守卫读工具绕过、引号拼接/边界写/主分支切换绕过、dry-run 抢锁、marker 竞态、未知成本记 0、文档提前声称完成、固定绑定缺失静默跳过）→ 修复后复审 approve-with-fixes（残余项已处理）；QA 首轮 pass-with-gaps → 复核 pass。
 - **最终门禁（PowerShell，实跑）**：`npm run typecheck` 0 错误；`npm run lint` 0 错误 0 警告；`npm run lint:obsidian` 0 errors / 1 既有 warning（`src/settings-tab.ts:5`）；`npm run test:coverage` **36 文件 / 298 用例全过**，**87.32% Stmts / 79.94% Branch / 89.86% Funcs / 87.32% Lines**；`npm run build` 通过，`main.js` **274,338 B** < 294,912 B（288 KiB 门禁，余量 20,574 B），version 0.3.2；运行时依赖 0。
 - **待用户执行/授权**：审阅并授权推送 `feat/autonomous-dev` / 创建 PR；处理开放 PR #67 与 `main` 的冲突；确认调度器预算档位并授权启用计划任务（`install-scheduled-task.ps1 -Enable`）；社区插件目录提交与后续 Release 仍由用户执行。下一轮优先事项见 `docs/autonomous-dev/STATE.md`（BL-001 → BL-002 → BL-003）。
+
+---
+
+## 2026-12-20 — 迭代 2：README 真相修正、高风险开关空路径修复与 T3 Code 后端方向确认（分支 `feat/autonomous-dev`）
+
+- **状态**：迭代 2 已完成并**本地提交**（`3c8d93a` 代码修复 + `0cb3f17` README 修正 + 文档/ADR/研究记录提交），**尚未 push、未创建 PR、未合并、未发布**；真实 Vault 未读写。
+- **README/zh-CN 真相修正（BL-001，`0cb3f17`）**：英中各 8 处——重叠 Vault 阻止规则改为与 `threadBlocksSending` 一致（禁止非审批模式发送、`approval-required` 仍可发送；仅 Vault 根目录可作重叠项目；解锁仅靠插件高风险开关）；“只读访问”改为“Agent 写入仅限批准的 `t3c-edit`，用户主动插入回复经编辑器 API 且可撤销”；`data.json` 持久化字段补齐；Skills 面板 lstat 检查与确认后写入 `<workspace>/.agents/skills/<skill-id>/SKILL.md` 披露；移除 `decisions/openQuestions` 过度声称；RPC/CLI 新会话默认权限与 FAQ 术语统一。
+- **高风险开关空路径修复（`3c8d93a`）**：`ObsidianT3CodeView.threadBlocksSending` 在 `T3 项目目录` 留空（默认 Vault 根）时早退忽略了 `allowVaultNonApproval`；按 TDD 新增 sidebar-view 锁定/解锁回归用例（先红后绿），`CHANGELOG.md [Unreleased]` 记录。新发现既有安全缺口：CLI 降级模式下重叠 Vault 的实际运行权限与守卫假设不一致（登记 BACKLOG BL-049，待修）。
+- **产品方向确认（用户 2026-12-20）**：坚持 T3 Code 作为 Agent 后端，不自研直连 Agent 后端；插件专注 T3 Code → Obsidian 适配层。完成 T3 Code server 能力复核报告 `docs/autonomous-dev/research/2026-12-20/21-t3-server-capabilities.md`：T3 Code 提供协议 v2 HTTP+WS server、`t3 serve`/后台服务、LAN/Tailscale Serve、配对码（5 分钟）/`/oauth/token`（scope 只能收窄）/wsTicket/DPoP 续期；T3 Connect 仅官方客户端、无第三方契约。写入 `docs/adr/0010-t3-code-backend-adaptation-direction.md`（Accepted）：loopback 默认 + 并行规划显式 HTTPS 远程配对（方案 A，Tailscale Serve 首选）、不原生接入 T3 Connect、只读检测服务状态并给可复制命令；拆出 BACKLOG BL-050（双机 spike，需用户环境）～BL-054。
+- **独立复核**：researcher 对照源码两轮复核（README P0 失实 5→0）、reviewer approve、QA pass（Medium 已关闭）。
+- **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 299 用例全过**，**87.32% Stmts / 79.96% Branch / 89.86% Funcs / 87.32% Lines**；build 通过 `main.js` **274,387 B** < 294,912 B（余量 20,525 B），version 0.3.2。
+- **待用户执行/授权**：审阅并授权推送 `feat/autonomous-dev` / 创建 PR；处理 PR #67；确认调度器预算并授权启用；如推进远程连接，确认是否提供双机/Tailnet 环境做 BL-050 spike；社区目录提交与 Release 仍由用户执行。

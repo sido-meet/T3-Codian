@@ -10,15 +10,23 @@
 | --- | --- | --- |
 | R1-01 | 初始化 100 天自主研发系统（CLAUDE.md、3 Skills、4 Subagents、docs/autonomous-dev、调度器与 Hooks、20 子 Agent 调研波次、基线评估） | 已完成并本地提交（`chore(autonomous-dev): bootstrap 100-day autonomous development system`，详见 `journal/2026-12-20.md`）。计划任务未注册、未启用 |
 | R1-02 | 修复 Context Pack 将 `unavailable` 计为 `omitted` 导致的发送阻断与误导报错（01-F1） | 已完成并本地提交 `73a7dfc`：新增 `unavailable` 状态/计数（不计预算）、准确提示、发送按钮/横幅/检查器/芯片/历史摘要映射、缺失固定绑定与锚点标记、单测。独立 Reviewer 首轮 request-changes → 修复后复审 approve-with-fixes（残项已处理）；QA 首轮 pass-with-gaps → 复核 pass；门禁全绿（36 文件/298 用例，`main.js` 274,338 B） |
+| R2-01 | BL-001 README/zh-CN 失实规则、只读表述与隐私披露修正（5 个 P0 + 关联使用说明与 FAQ，共各 8 处） | 已完成并本地提交 `0cb3f17`：重叠保护方向/仅 Vault 根重叠/解锁路径、Agent 写入 vs 用户主动插入、data.json 与 Skills 读写披露、移除 decisions/openQuestions 宣称、RPC/CLI 默认与 FAQ。独立研究员两轮对照源码复核、Reviewer approve、QA pass（36 文件/299 用例，`main.js` 274,387 B） |
+| R2-02 | 修复 `threadBlocksSending` 在 `T3 项目目录` 留空时忽略高风险开关 `allowVaultNonApproval` 的问题（QA 第 2 轮发现） | 已完成并本地提交 `3c8d93a`：空路径分支遵守显式高风险开关；新增 sidebar-view 锁定/解锁回归用例（先红后绿）；CHANGELOG `[Unreleased]` 记录 |
+| R2-03 | 产品方向确认与 T3 Code server 能力复核（BL-048 / D-006） | 用户确认方向 A（坚持 T3 Code 后端，不自研直连后端）；完成 `research/2026-12-20/21-t3-server-capabilities.md` 与 `docs/adr/0010`；拆出 BL-050～BL-054 |
 
 ## Active — 按 Priority 排序（Round 2 起候选）
 
 | ID | 任务 | U | I | E | F | D | M | R | Priority | 证据 / 备注 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| BL-001 | **README/zh-CN 失实规则与隐私披露修正**：重叠 Vault 阻止规则（`:181` 写反）、解锁路径（`:141`）、只读表述改为“默认只读 + 经 Diff 批准的 t3c-edit”（`:178`）、Skills 写入 `<workspace>/.agents/skills` 与 data.json 持久化披露（`:184`/`:180`）、`decisions/openQuestions` 过度声称（`:35`） | 5 | 5 | 0.95 | 5 | 1 | 1 | 1 | **39.58** | 02 P0 #1–#5（已复核），09 B-O2 |
 | BL-002 | **`deploy-obsidian.ps1` 安全护栏**：默认目标不再指向真实 Vault；要求显式 `-AllowRealVault`（或强制 `-VaultPath`）才可写入，DryRun 提示风险 | 4 | 5 | 1 | 5 | 1 | 1 | 1 | **33.33** | 15 V2（已复核 `:2` 默认 `E:\Documents\Obsidian-Vault`）；与 CLAUDE.md 安全边界一致 |
 | BL-003 | **上手文档补全**：README 写清 T3 Code 获取方式、Agent 登录、协议 v2 版本要求、自检清单、英文排障；修正 issue 模板版本占位（`0.6.2`） | 5 | 4 | 0.9 | 5 | 1 | 1 | 1 | **30.00** | 20 F2/F6；需核对官方渠道，不虚构 |
 | BL-004 | **配置类错误横幅提供「打开设置」**：连接/配置错误时横幅有可操作入口；补回归测试 | 5 | 4 | 0.95 | 4 | 1 | 1 | 1 | **25.33** | 05 F2/B1 |
+| BL-049 | **CLI 降级模式下重叠 Vault 的运行权限守卫缺口（安全）**：`t3 thread start` 不能传 runtimeMode，CLI 后端忽略请求值（`src/t3/cli-backend.ts:270-283`），新会话按 T3 项目默认运行；视图/守卫却假定已强制 `approval-required`（`ObsidianT3CodeView.ts:4425-4431`、`backend-manager.ts:277-285`）。方向：重叠且未开启高风险时禁止 CLI 模式下新建/发送，或创建后校验实际 runtimeMode 并阻断 | 5 | 4 | 0.9 | 5 | 2 | 1 | 1 | **22.50** | 第 2 轮 Reviewer 发现（源码确认）；安全类优先处理 |
+| BL-050 | **双机/Tailscale 隔离 spike**：在隔离测试 Vault 环境用第二台设备/尾网与 `t3 serve --lan` / `--tailscale-serve` 实测配对 URL、descriptor、`/oauth/token`、wss ticket、Obsidian Electron 渲染层 HTTPS/WSS 与后台服务；另做“T3 Connect 隧道 host + `t3 pair` 码”只读可行性验证 | 4 | 4 | 0.85 | 5 | 2 | 1 | 1 | **17.00** | 21 报告 R1；未实测前不写死远程架构；需要用户配合第二台设备/尾网（待授权） |
+| BL-051 | **只读服务状态检测与引导**：读 `t3 status --json` 与 `server-runtime.json` 的 `serviceManaged`/`connectTunnel`，显示“桌面服务/后台服务/未运行、Connect、LAN、alwaysOn 与 service 的区别”，只给可复制命令（`t3 up --lan`、`t3 service install`、`t3 pair`），不代管安装/启动 | 4 | 3 | 0.9 | 4 | 2 | 1 | 1 | **10.80** | 21 报告 R3；解决“后台常驻/无人值守”认知与排障 |
+| BL-052 | **远程连接 MVP（方案 A）**：显式 `https` origin / 配对 URL / `t3code://pair` / 12 位码解析；先验 descriptor 与固定 `environmentId`；`/oauth/token` 收窄 `orchestration:read orchestration:operate`；wss + wsTicket；远程禁本机 CLI 签发/CLI 降级；显式 `projectId`、禁发本机路径、跳过本机重叠假设；跨机限制提示与错误分类 | 5 | 4 | 0.9 | 5 | 4 | 2 | 3 | **10.00** | 21 报告 R4；须在 BL-050 spike 通过后实施，ADR-0010 |
+| BL-053 | **DPoP 配对/续期硬化**：WebCrypto P-256 内存密钥；`token_type:"DPoP"`、1h token 自动续期、DPoP ticket 与 WS `dpop` query；旧服务端/无 WebCrypto 回退 Bearer | 3 | 3 | 0.9 | 4 | 3 | 2 | 2 | **4.63** | 21 报告 R5；安全硬化，非首版阻塞 |
+| BL-054 | **`t3 mcp url` 外部 Agent 引导（可选）**：设置页展示本机 MCP 端点与 outside-agent 说明、OAuth/配对码批准与权限范围 | 2 | 2 | 0.9 | 3 | 2 | 1 | 1 | **2.70** | 21 报告 R6；与本插件 RPC 主线弱相关 |
 | BL-005 | **贡献表面修复**：英文 CONTRIBUTING、去除 `file:///E:/...` 绝对链接（4 处）、新增 SECURITY.md、PR 模板补 `lint:obsidian`、feature 模板取消 PRD 编号强制 | 4 | 4 | 0.95 | 5 | 1 | 1 | 1 | **25.33** | 20 B2；02 #12/#16 |
 | BL-006 | **Plan 模式入口**：暴露后端已有的 `setInteractionMode('plan')`；显示当前模式、失败不假成功、可键盘操作；先实测本机 T3 是否接受 | 5 | 4 | 0.8 | 5 | 2 | 1 | 1 | **20.00** | 14 B1、01 F6；需真实 T3 验证 |
 | BL-012 | **Context Pack 补标题祖先链、路径与行号引用**：入选相关笔记附 heading ancestry 与锚点，控制在 8,000 字符预算 | 4 | 4 | 0.95 | 5 | 2 | 1 | 1 | **19.00** | 13 R1、11 S3；与 BL-021 有重叠，可独立先做 |
@@ -72,6 +80,7 @@
 | 合并开放 PR #67（secret scanning gate） | 用户独占 PR 合并权；且与 `main` 冲突（CONFLICTING/DIRTY） | 用户处理或在授权后由用户要求 Agent 解冲突 |
 | 发布新版本 / 打 tag / 社区插件目录提交 | 用户独占发布权；草稿审核归用户账号 | 用户操作；Agent 只准备物料 |
 | 启用计划任务 `T3-Codian-AutonomousDev` | 需要用户一次性确认（脚本/试运行/风险说明已完成，见 `SCHEDULER.md`） | 等待用户确认预算档位后 `install-scheduled-task.ps1 -Enable` |
+| **BL-048 产品方向：T3 Code 依赖与分发模式**（A 保持依赖 + 引导 + 远程 T3 / B 可选直连 Agent 后端 / C 独立客户端） | **用户已确认方向 A（2026-12-20）**：尽可能用 T3 Code，不自研直连 Agent 后端；复核 T3 server 能力并包装到 Obsidian（见 `DECISIONS.md` D-006、`docs/adr/0010`） | 复核完成：`research/2026-12-20/21-t3-server-capabilities.md`；已决定 loopback 默认 + 显式远程配对（方案 A，不做原生 T3 Connect / 不做直连后端）；落地任务见 BL-050～BL-054 |
 | `release.yml` 发布前不跑门禁 / main 无分支保护 | 仓库设置属远端管理操作 | 先落 BL-010 脚本；分支保护/工作流变更需用户确认后 push |
 
 ## 已放弃 / 暂缓（记录理由）
