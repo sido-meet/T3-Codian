@@ -12,6 +12,7 @@ export default defineConfig([
     '.research_repos',
     '.claude',
     '.autonomous-dev',
+    'test-vault',
     'docs',
     'tests',
     'scripts',

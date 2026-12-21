@@ -1,11 +1,12 @@
 import ObsidianT3CodePlugin from '../src/main';
 import { App } from 'obsidian';
+import { registeredIcons } from './__mocks__/obsidian';
 import type { PluginManifest } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
 
 interface RegisteredView {
   type: string;
-  factory: (leaf: unknown) => { getViewType(): string; getDisplayText(): string };
+  factory: (leaf: unknown) => { getViewType(): string; getDisplayText(): string; getIcon(): string };
 }
 
 interface RegisteredCommand {
@@ -75,8 +76,14 @@ describe('T3-Codian plugin', () => {
     const [registeredView] = getRegisteredViews(plugin);
 
     expect(registeredView.type).toBe('obsidian-t3-code-chat-view');
-    expect(registeredView.factory({}).getViewType()).toBe('obsidian-t3-code-chat-view');
-    expect(registeredView.factory({}).getDisplayText()).toBe('T3-Codian');
+    const view = registeredView.factory({});
+    expect(view.getViewType()).toBe('obsidian-t3-code-chat-view');
+    expect(view.getDisplayText()).toBe('T3-Codian');
+    expect(view.getIcon()).toBe('t3-codian');
+    expect(registeredIcons.has('t3-codian')).toBe(true);
+    expect(plugin).toHaveProperty('ribbonIcons', expect.arrayContaining([
+      expect.objectContaining({ icon: 't3-codian', title: 'T3-Codian' }),
+    ]));
   });
 
   it('preserves the host ItemView title element before the sidebar opens', async () => {
