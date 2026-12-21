@@ -71,3 +71,40 @@
   - 文档：README 英中 L184 与 CHANGELOG `[Unreleased]` Added 同步最终文案与边界（缺失状态按完成处理、会话行作用域/去重、无数值不显示行、仪表描述当前上下文窗口快照）；计划追加「最终实现契约」。
 - **备选（否决）**：只显示 `providerTurn` 命中率不做整轮/会话累计（价值不足，用户明确要求验证 KV cache 与用量）；在行内拼接原始状态枚举或 ` · 状态 partial`（枚举外泄、中文 UI 不统一）；把数值与状态混在同一行且 `unavailable` 同行显示数字（自相矛盾）；`hasSubagents` 原样暴露（UI 不展示、徒增字段与包体）；在视图层新开用量面板或改环形仪表（改动大、仪表语义为上下文窗口而非用量累计）。
 - **取舍**：`session` 仅统计 `turnTokenUsage`（main_agent 聚合，不含子 agent；旧服务端无该字段时自然省略）；`usageScope`/`localCommand` 过滤与 `toFixed(2)` 半值舍入留 BL-073；包体 +3,374 B，余量 6,795 B（2.30%）需 BL-013 预警；真实桌面弹层窄栏换行/主题/读屏未实测（验证缺口）。
+
+## D-013 插入笔记前的中和策略：共享内核 + 插入专属规则 + 代码模式（2026-12-21，迭代 10，BL-007 / SEC-1）
+- **决策**：
+  - 写入路径必须过净化：整条回复与历史回复两条插入路径在 `editor.replaceRange` **之前**调用新增 API
+    `sanitizeMarkdownForInsertion(raw): { text, neutralizedCount, inertFallback }`；渲染路径与写入路径共用同一净化内核
+    `sanitizeCore(raw, insertion, state)`，避免两套规则漂移。
+  - 插入专属规则（仅写入路径启用，渲染输出不变）：`<%`→`&lt;%`、行内代码以 `$=`/`=` 开头则在首字符前加 `\`、
+    正文 `%%`→`% %`、危险数学命令（`\href`/`\url`/`\require`/`\includegraphics`/`\html*`/`\style`/`\class`/`\cssId`）
+    →`(blocked math)`、首行 `---`→`\---`、未闭合围栏自动补闭合、>40,000 字符**拒绝写入**（`inertFallback:true`，
+    `text:''`，绝不返回原文）。
+  - 中和的资产：Vault 嵌入、远程图片、原始 HTML、不安全链接协议与引用定义、非被动代码围栏、Templater 标签、
+    Dataview 行内 JS、危险数学命令、隐藏注释。Obsidian 官方会净化笔记中的 HTML，但**不会**净化嵌入、远程图片、
+    Dataview 行内 JS 与 Templater 标签——后者才是中和的重点。
+  - **围栏内容区分「代码模式」**：容器围栏（含列表/引用/任务/脚注前缀）与 ≥4 空格/Tab 的深缩进围栏，其内容按代码
+    规则处理——只转义真正会激活的标签（script/iframe/object/embed/img/audio/video/source/picture/style/link/meta/
+    base/form/svg/math/applet/frameset/noscript/marquee/template）、不折叠 `%%`；嵌入/图片/不安全链接照常中和。
+  - 顶层被动围栏（0–3 空格缩进）内容保持原样：CommonMark 中它确实是代码块、内容惰性。
+  - 用户反馈：中性化发生时 Notice 报告处数；超长拒绝写入时提示复制后分段插入；撤销（Ctrl/Cmd+Z）语义不变。
+- **备选（否决）**：
+  - 只在渲染层净化（竞品做法，报告 84）：对已落盘的笔记无效，不解决 BL-007 的原始缺口。
+  - 对所有围栏内容（含顶层）一律中和：会把代码块里的 Markdown 图片（`![logo](url)`）改写，常见于 HTML/JSX/
+    Markdown 样例，保真损失大于收益。
+  - 用通用 `<`→`&lt;` 转义处理围栏内容：会把代码里的 `<` 全部改写（`i<j`→`i&lt;j`、`Array<string>`→`Array&lt;string>`），
+    即本轮自身引入后又修掉的保真回归（报告 95 F1）。
+  - 把深缩进（≥4 空格/Tab）当真围栏：CommonMark 规定围栏最多缩进 3 空格，深缩进是缩进代码块——不中和即绕过
+    （报告 95 F2）。
+  - 只做「检测并提示」而不中和：用户可能忽略提示，且提示无法替代写入前的实际处理。
+  - 把 `t3c-edit` 提案、剪贴板复制出口一并纳入本轮：改动面与风险显著扩大，拆为 BL-076/BL-077。
+- **取舍与已知残留**：
+  - 安全协议的引用定义保留（图片用法已阻断，URL 仍可点击，非自动加载）；容器围栏内的 Markdown 图片仍被改写
+    （远程图片隐私资产的既定取舍）。
+  - **P1 残留（BL-075）**：插入位置处于用户自己未闭合的围栏内或段落续行位置时，顶层围栏的惰性可能不成立；
+    本轮按计划 §4 不扩张范围，登记为后续项。
+  - 包体 +3,490 B，余量 3,305 B（1.12%），已越过 95% 警戒线 → BL-013（软阈值 + metafile）升为最紧迫。
+  - 未做真实 Obsidian 渲染器实测（Dataview/Templater/MathJax/嵌套围栏/CRLF）→ BL-079。
+  - 独立审查缺口：Wave C 8 个子 Agent 因 OpenCode Go 周用量上限（429）中断，仅 release-check 给 GO；
+    由协调者以 44 条探针 + 9 个变异体做替代性独立验证（报告 95），自审偏差风险如实记录。

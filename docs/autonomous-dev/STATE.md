@@ -1,14 +1,15 @@
 # STATE — 当前研发状态
 
-> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-20（第 1 天，迭代 9 完成）
+> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-21（第 2 天，迭代 10 完成；用户要求收尾，循环暂停）
 
 ## 概览
 
-- 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 1 / 100 天**
-- 阶段：**迭代 9 完成**；下一轮 = 迭代 10（候选：BL-013 包体预警/esbuild metafile 15.20（余量 6,795 B / 2.30%，紧迫）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-007 净化边界 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-006 Plan 模式（上游含计划卡协议，需拆分））
+- 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 2 / 100 天**
+- 阶段：**迭代 10 完成**（BL-007 插入回复净化边界 + 协调者复核修复 F1/F2）。**用户 2026-12-21 要求「做完直接收尾」，本轮后暂停自迭代循环**；恢复方式见「下一步操作」第 1 条。
+- 下一轮候选（若恢复）：BL-013 包体预警/esbuild metafile 15.20（**紧迫：余量 3,305 B / 1.12%**）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-075 光标上下文守卫 14.00（本轮新增 P1）、BL-006 Plan 模式（上游含计划卡协议，需拆分）
 - 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出）
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连后端；插件专注 T3 Code 到 Obsidian 的适配层**（`docs/adr/0010`、D-006）
-- 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）
+- 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）；**2026-12-21 用户要求收尾 → 本轮后停止 `/loop`**
 - **上架状态（2026-12-20 实测）**：`community-plugins.json:82483-82489` 含 `t-three-codian`（镜像提交 `6262d93b10`，04:21:38Z）；目录页 200（0.3.2、MIT、Desktop only、1.7.2+、Health Excellent / Review Satisfactory；条目注明未人工审核）；README 已修正；应用内 Browse→Install 未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README。
 - 提交（推送至 **PR #82** <https://github.com/sido-meet/T3-Codian/pull/82>，`feat/autonomous-dev` → `main`，用户授权；未合并）：
   - `73a7dfc` fix(context)（迭代 1）；`76d9c67` chore(autonomous-dev) bootstrap（迭代 1）
@@ -19,8 +20,9 @@
   - `d8e0826` feat(eval): add minimax real-machine evaluation harness（迭代 7，BL-061）
   - `06c24ab` feat(ui): add settings shortcut to configuration error banners（迭代 8，BL-004）
   - `7513101` feat(usage): show prompt-cache hit rate and turn/session totals in usage popover（迭代 9，BL-066）
-  - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `git log -1`
-- 远程/PR：PR #82 在 `acff248` 时 CI 双平台通过（迭代 9 开头核查）；迭代 9 提交（`7513101` + 记录提交）推送后触发新 CI，下一轮开头核查。
+  - 迭代 10：产品提交 `fix(security): neutralize untrusted markdown before inserting replies into notes`；记录提交 `docs(autonomous-dev): record round 10 insertion sanitization`（哈希见 `git log -1`）
+  - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `8af4150`
+- 远程/PR：PR #82 在 `8af4150` 时 CI 双平台通过（迭代 10 开头核查）；迭代 10 提交推送后触发新 CI，收尾时复查。
 
 ## Checkpoint（均已验证）
 
@@ -64,17 +66,28 @@
 - [x] 20 子 Agent（Wave A 8 审计 66–73 → Wave B 3 实现/文档 → Wave C 9 复核 74–80 及 Reviewer/UX/无障碍）。Reviewer 首轮 **request-changes**（High：仅状态 `unavailable`/`partial` 被丢弃且 `unavailable` 同行数字矛盾；Medium：fallback session 跨 provider thread；Low：`hasSubagents` 死字段、transfer 误标「最近一次响应」、原始状态资格/空白状态、文案）→ 两轮修复（含线程过滤先于去重、`' complete '` trim）→ 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，6 项变异检查均被测试捕获）；事实核查 **PASS**（含最终文案微调复核）；格式/包体/文档/发布/回归复核完成。
 - [x] 最终门禁（PowerShell 7.6.11，串行）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 511 用例全过**，**87.71% Stmts / 81.12% Branch / 90.45% Funcs / 87.71% Lines**（`protocol-v2.ts` 95.56/79.93/95.12/95.56、`sidebar-model.ts` 100/97.25/100/100、`backend.ts` 100）；build + verify-bundle `main.js` **288,117 B**（+3,374 B；< 294,912 B，余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B（未变）；version 0.3.2；0 依赖。
 
+### 迭代 10（已完成，产品提交 + 记录提交）
+- [x] **BL-007 / SEC-1 插入回复与历史回复写笔记前的 Markdown 净化边界**：
+  - `src/ui/markdown.ts`：共享净化内核重构（`sanitizeCore(raw, insertion, state)`）+ 新增插入专用 API `sanitizeMarkdownForInsertion(raw): { text, neutralizedCount, inertFallback }`；插入专属规则：`<%`→`&lt;%`、行内代码以 `$=`/`=` 开头则反斜杠转义、正文 `%%`→`% %`、危险数学命令→`(blocked math)`、首行 `---`→`\---`、未闭合围栏自动补闭合、>40,000 字符拒绝写入（`inertFallback`）。
+  - `src/ui/ObsidianT3CodeView.ts`：两条插入路径（整条回复 / 历史回复面板）接入净化；Notice 报告中性化处数；超长拒绝写入并提示分段插入；既有撤销（Ctrl/Cmd+Z）不变；未改 aria-label/title/CSS/弹窗。
+  - **协调者复核（报告 95）新增 F1/F2 修复**：围栏内容改用「代码模式」（只转义活跃标签、不折叠 `%%`），修复 R10 引入的代码损坏（`i<j`→`i&lt;j`、`Array<string>`→`Array&lt;string>`）；`isContainerPrefix()` 把 ≥4 空格/Tab 的深缩进按容器处理，修复 4 空格缩进围栏的绕过。
+  - 文档：README 英中 L48/L49/L195/L199/L234/L238 同号改写（说明中性化范围、处数提示、超长拒绝、撤销）；CHANGELOG `[Unreleased]` 新增 1 条 `### Fixed` bullet；计划 `docs/superpowers/plans/2026-12-20-r10-insert-reply-sanitization.md` 增补 §6 契约修订。
+  - 测试：`tests/markdown.test.ts` 6→**20**（新增 14 项：良性逐字节不变与幂等、嵌入/图片/危险链接与计数、引用定义、脚注、货币 `$`、容器围栏、深缩进、`<%`/`%%`/Dataview 行内/危险数学/首行 `---`/未闭合围栏、40,000 与 40,001 边界、性能）；`tests/sidebar-view.test.ts` 51→**59**（8 项：历史回复点击/Enter 插入、整条回复插入、超长拒绝、良性逐字节回归、目标切换守卫仍生效）。
+- [x] 20 子 Agent（Wave A 8 审计 81–88 → Wave B 2 实现（core/view）→ Wave C 9 复核 89–97）。**Wave C 中 8 个因 OpenCode Go 周用量上限（HTTP 429）中断**，仅 `r10-release-checker` 完成并给出 **GO**；协调者以 44 条攻击面探针 + 9 个变异体做替代性独立验证（报告 95），发现并修复 F1/F2 两处真实缺陷。
+- [x] 最终门禁（PowerShell 7.6.11）：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning（`src/settings-tab.ts:6:14`）；test:coverage **40 文件 / 533 用例全过**，**87.99% Stmts / 81.63% Branch / 90.66% Funcs / 87.99% Lines**（`markdown.ts` 100/94.86/100/100）；build + verify-bundle `main.js` **291,607 B**（F1/F2 后 +283 B；< 294,912 B，余量 **3,305 B / 1.12%**）；`styles.css` 54,329 B（未变）；version 0.3.2；0 依赖。
+
 ## 下一步操作（供下一会话直接执行）
 
-1. `git fetch origin`；核查 PR #82 最新提交 CI（`pull_request_read` include checks）；`node scripts/autonomous-dev/runner.mjs status`；检查 `origin/main` 新提交。
-2. **迭代 10 候选**：
-   - **BL-013（15.20，紧迫）包体预警与 esbuild metafile**：`main.js` 余量仅 6,795 B（2.30%）；在 `esbuild.config.mjs`/build 脚本加软阈值告警与 metafile 报告（不进包/不入库，检查 `.gitignore`），避免下一功能撞 288 KiB 门禁。
-   - **BL-012（19.00）Context Pack 标题祖先链/路径/行号**；**BL-014（18.00）结构化错误分类/诊断**（可吸收 BL-071 字段深链/类型化 ConfigError）；**BL-007（18.00）插入回复 Markdown 净化边界**。
-   - **BL-056（14.40）稳定版协议实测**；**BL-070（12.80）横幅 live region 无障碍**；**BL-060（12.00）`.github/ISSUE_TEMPLATE/config.yml`**；**BL-072（10.80）** 保存设置后清 `actionError`/无变更重检；**BL-051（10.80）** 服务状态只读引导；**BL-059（9.60）** 默认模型/Agent 预检；**BL-058（9.12）** 设置页配对不依赖侧栏；**BL-068（8.44）** 审批/工具耗时；**BL-073（6.80）** 用量口径收尾（`usageScope`/`localCommand`/models 去空白/舍入）。
+1. **恢复自迭代（用户 2026-12-21 收尾要求，恢复前先与用户确认）**：读本文件 → 读 `docs/autonomous-dev/journal/2026-12-20.md` 末节 → `git fetch origin` → 核查 PR #82 最新提交 CI（`pull_request_read` include checks）→ 选下一候选继续。
+2. **迭代 11 候选**（按优先级）：
+   - **BL-013（15.20，最紧迫）包体预警与 esbuild metafile**：`main.js` 余量仅 **3,305 B（1.12%）**；在 `esbuild.config.mjs`/build 脚本加软阈值告警与 metafile 报告（不进包/不入库，检查 `.gitignore`），避免下一功能撞 288 KiB 门禁。
+   - **BL-075（14.00，本轮新增）光标上下文守卫**：插入位置处于用户未闭合围栏 / frontmatter 内时，围栏语义可能被宿主解析器改写，使围栏内容不再惰性（计划 §4 非目标 P1）。
+   - **BL-012（19.00）Context Pack 标题祖先链/路径/行号**；**BL-014（18.00）结构化错误分类/诊断**（可吸收 BL-071 字段深链/类型化 ConfigError）。
+   - **BL-056（14.40）稳定版协议实测**；**BL-070（12.80）横幅 live region 无障碍**；**BL-060（12.00）`.github/ISSUE_TEMPLATE/config.yml`**；**BL-072（10.80）** 保存设置后清 `actionError`/无变更重检；**BL-051（10.80）** 服务状态只读引导；**BL-059（9.60）** 默认模型/Agent 预检；**BL-058（9.12）** 设置页配对不依赖侧栏；**BL-068（8.44）** 审批/工具耗时；**BL-073（6.80）** 用量口径收尾。
    - **BL-006 Plan 模式**：本机只读探针确认 T3 `0.1.18-nightly.20261219.6491` 接受 `thread.create interactionMode:'plan'` 与 `thread.interaction-mode.set`（序列 371623–371625），但上游含 `proposed_plan`/`plan.updated`/`hasActionableProposedPlan` 计划卡协议，需拆分为可独立交付的子任务再排期。
-   - **BL-015/BL-035**：隔离 Obsidian 桌面实测（用量弹层窄栏换行/主题/读屏、横幅 240/300px、Browse→Install）；真实截图。
+   - **BL-015/BL-035**：隔离 Obsidian 桌面实测（用量弹层窄栏换行/主题/读屏、横幅 240/300px、Browse→Install、**插入净化在真实渲染器中的表现**）；真实截图。
 3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送 `feat/autonomous-dev`（PR #82）。
-4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。
+4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。**因 2026-12-21 收尾，周报与最终总结尚未生成，恢复后补。**
 
 ## 阻塞事项
 
@@ -103,6 +116,17 @@
 - 报告归档：`docs/autonomous-dev/research/2026-12-20/`（01–50 迭代 1–7；51–58、60–65 迭代 8；66–80 迭代 9）。
 - 脚本：`scripts/autonomous-dev/`（调度器未启用）、`scripts/eval/t3-eval.mjs`（离线 `--dry-run`/`--self-test`；live 运行消耗用户 T3 provider 配额）。
 - 运行时状态：`.autonomous-dev/`（gitignored）。
+
+## 迭代 10 遗留观察（非阻塞）
+
+- **独立审查缺口（最重要）**：Wave C 8 个审查子 Agent 因 429 中断，只有 release-check 给出 GO；本轮的替代性验证由协调者本人执行（报告 95），存在自审偏差风险，恢复后应补一次真正的独立 Reviewer/QA。
+- **桌面验证缺口**：净化结果在真实 Obsidian 渲染器中的表现（Dataview/Templater/MathJax/嵌套容器围栏/CRLF）**未实测**，仅有源码与官方文档依据；CommonMark 缩进语义为规范推导，未做桌面渲染对照。
+- **已知残留（P1，BL-075）**：顶层被动围栏内的构造保持原样（围栏在 Obsidian 中确实是惰性代码块），但若插入位置处于用户未闭合围栏内或段落续行位置，围栏语义可能被宿主解析器改写 → 惰性不再成立。计划 §4 已列为非目标。
+- **残留 2**：安全协议的引用定义（`[ref]: https://…`）保留，图片用法被阻断但 URL 仍可点击（非自动加载）。
+- **残留 3**：容器围栏内的 Markdown 图片仍被改写（远程图片隐私资产的既定取舍）。
+- **包体告警**：`main.js` 291,607 B，余量 **3,305 B（1.12%）**，已越过 95% 警戒线；BL-013（软阈值 + metafile）应优先于任何新功能。
+- **CRLF 工作副本**：`tests/markdown.test.ts` 工作副本为 CRLF，提交时由 `.gitattributes`（`eol=lf`）归一化；`git diff --check` 干净。
+- **PR #82 CI**：迭代 10 提交推送后触发新 CI，收尾时复查。
 
 ## 迭代 9 遗留观察（非阻塞）
 

@@ -571,3 +571,19 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立复核**：20 子 Agent（8 审计 66–73 → 3 实现/文档 → 9 复核 74–80 及 Reviewer/UX/无障碍）。Reviewer 首轮 **request-changes**（High：仅状态非 complete 轮被丢弃、`unavailable` 与数字同行矛盾；Medium：fallback session 跨 provider thread；Low：`hasSubagents` 死字段、transfer 误标范围词、原始状态资格/文案）→ 两轮修复 → 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，6 项变异检查均被捕获）；事实核查终稿 **PASS**；格式/包体/文档/发布/回归复核完成。
 - **门禁（PowerShell 7.6.11 实跑，串行）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 511 用例全过**，**87.71% Stmts / 81.12% Branch / 90.45% Funcs / 87.71% Lines**；build + verify-bundle `main.js` **288,117 B** < 294,912 B（余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
 - **下一步**：BL-013 包体软预警/esbuild metafile（15.20，紧迫）/ BL-012 标题祖先链（19.00）/ BL-014 错误分类（18.00）/ BL-007 净化边界（18.00）/ BL-056 稳定版协议实测（14.40）/ BL-070 横幅 live region / BL-072 保存后清理与重检 / BL-073 用量口径收尾；隔离 Obsidian 桌面实测（用量弹层窄栏换行、主题、读屏）为验证缺口；PR #82 合并权归用户。
+
+---
+
+## 2026-12-21 — 迭代 10：插入回复/历史回复写笔记前的 Markdown 净化边界（BL-007 / SEC-1，PR #82）
+
+- **状态**：已完成并本地提交（产品提交 + 记录提交），推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；未启用后台调度；真实 Vault 未读写；版本仍 0.3.2。
+- **问题**：回复与历史回复此前**原样** `editor.replaceRange` 写入用户的笔记，绕过 `markdown.ts` 的全部净化——模型产出的 `![[嵌入]]`、远程图片、Templater `<% %>`、Dataview 行内 JS 会原样进入笔记。渲染层净化对已落盘的笔记无效（竞品五家均只做渲染层，写入时原样落盘）。
+- **实现**：
+  - `src/ui/markdown.ts`：共享净化内核重构为 `sanitizeCore(raw, insertion, state)`；新增插入专用 API `sanitizeMarkdownForInsertion(raw): { text, neutralizedCount, inertFallback }`。插入专属规则：`<%`→`&lt;%`、行内代码以 `$=`/`=` 开头则反斜杠转义、正文 `%%`→`% %`、危险数学命令→`(blocked math)`、首行 `---`→`\---`、未闭合围栏自动补闭合、>40,000 字符拒绝写入（`inertFallback:true`，绝不返回原文）。
+  - `src/ui/ObsidianT3CodeView.ts`：历史回复面板与整条回复两条插入路径接入净化；发生中性化时 Notice 报告处数；超长拒绝写入并提示复制后分段插入（不调用 `replaceRange`）；既有撤销（Ctrl/Cmd+Z）与 `aria-label`/`title`/CSS 不变。
+  - README 英中 L48/L49/L195/L199/L234/L238 同号改写；CHANGELOG `[Unreleased]` 新增 1 条 `### Fixed`；计划 `docs/superpowers/plans/2026-12-20-r10-insert-reply-sanitization.md` 固定最终契约并追加协调者复核修订。
+- **协调者复核修复（报告 95）**：**F1** 围栏内容改用「代码模式」（只转义真正会激活的标签、不折叠 `%%`），修复本轮一度引入的代码损坏（`if (i<j)` → `if (i&lt;j)`、`Array<string>` → `Array&lt;string>`）；**F2** `isContainerPrefix()` 把 ≥4 空格/Tab 的深缩进按容器处理，修复「4 空格缩进围栏不是 CommonMark 围栏」导致的 `![[嵌入]]` 绕过。
+- **测试**：`tests/markdown.test.ts` 6→20（良性逐字节不变与幂等、嵌入/图片/危险链接与计数、引用定义与脚注、货币 `$`、容器围栏、深缩进、`<%`/`%%`/Dataview 行内/危险数学/首行 `---`/未闭合围栏、40,000 与 40,001 边界、性能）；`tests/sidebar-view.test.ts` 51→59（历史回复点击/Enter 插入、整条回复插入、超长拒绝、良性回归、目标切换守卫仍生效）；全套 40 文件 / 533 用例。
+- **独立复核**：20 子 Agent（Wave A 8 审计 81–88 → Wave B 2 实现 → Wave C 9 复核）。**Wave C 中 8 个因 OpenCode Go 周用量上限（HTTP 429）中断、无结论**，仅 `r10-release-checker` 给出 **GO**；协调者以 **44 条攻击面探针 + 9 个变异体**做替代性独立验证（变异体 9/9 全部可观测 → 9 条防御均为承重墙），发现并修复 F1/F2。**验证缺口**：无独立 Reviewer/QA 结论（自审偏差风险）、未做隔离 Obsidian 真实渲染器实测（BL-079）。
+- **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 533 用例全过**，**87.99% Stmts / 81.63% Branch / 90.66% Funcs / 87.99% Lines**（`markdown.ts` 100/94.86/100/100）；build + verify-bundle `main.js` **291,607 B** < 294,912 B（余量 **3,305 B / 1.12%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
+- **下一步**：先补一次真正的独立 Reviewer/QA（配额恢复后第一件事），再 **BL-013 包体软预警/esbuild metafile**（余量已到 1.12%，最紧迫），随后 BL-075（插入时光标上下文守卫，P1）/ BL-076（`t3c-edit` 提案净化）/ BL-077（剪贴板复制出口净化）/ BL-012 标题祖先链 / BL-014 错误分类 / BL-056 稳定版协议实测；PR #82 合并权归用户。

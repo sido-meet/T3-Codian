@@ -175,3 +175,44 @@
 - **UI 文案**：统一「提示缓存」；`提示缓存命中率 Z%（[最近一次响应 ]C / I 输入 tokens）` 的范围词仅 `source === 'providerTurn'`（`contextTransfer`/`providerThread` 回退不加）；reasoning 仅 >0 显示。
 - **包体**：`main.js` 284,743 → **288,117 B**（+3,374 B；余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B 未变；BL-013 软预警紧迫性上升。
 - **评审修订**：Reviewer 首轮 request-changes（High：状态仅无数字被丢弃/`unavailable` 自相矛盾；Medium：fallback 跨线程求和；Low：`hasSubagents` 死字段、transfer 范围词误标、原始状态资格）→ 全部修复并加固（线程过滤先于去重、`' complete '` trim、未知枚举中文化）→ 复核 **approve**；QA 复核 **pass-with-gaps**（无阻断，6 项变异均被捕获）；事实核查 **PASS**。
+
+## 第 10 轮研究索引（2026-12-20～21，迭代 10：BL-007 / SEC-1 插入回复写笔记前的净化边界）
+
+| # | 报告 | 负责人 | 主题 |
+| --- | --- | --- | --- |
+| 81 | [R10 插入路径审计](research/2026-12-20/81-r10-insertion-paths.md) | r10-insertion-path-auditor | 两条插入路径、调用点、撤销语义、可插入边界 |
+| 82 | [R10 净化器行为目录](research/2026-12-20/82-r10-sanitizer-catalog.md) | r10-sanitizer-catalog | 现有 `markdown.ts` 净化规则的逐条实跑目录与绕过清单 |
+| 83 | [R10 Obsidian 官方策略](research/2026-12-20/83-r10-obsidian-policy.md) | r10-obsidian-policy | 开发者政策/插件规范/HTML 净化/连接器的官方依据 |
+| 84 | [R10 竞品插入路径](research/2026-12-20/84-r10-competitor-insert.md) | r10-competitor-researcher | Copilot/Smart Connections/Text Generator/Claudian/Khoj 是否在写入时净化 |
+| 85 | [R10 威胁模型](research/2026-12-20/85-r10-threat-model.md) | r10-threat-modeler | 资产、攻击面、威胁建模与残余风险 |
+| 86 | [R10 测试夹具设计](research/2026-12-20/86-r10-test-fixtures.md) | r10-test-designer | 用例矩阵、期望字符串与计数语义 |
+| 87 | [R10 包体预算](research/2026-12-20/87-r10-bundle-budget.md) | r10-bundle-analyst | 增量预算与软目标 |
+| 88 | [R10 UX/文案/文档审计](research/2026-12-20/88-r10-ux-copy-docs.md) | r10-ux-copy-docs | 提示文案、README/CHANGELOG 措辞、文档禁区 |
+| 93 | [R10 包体复核](research/2026-12-20/93-r10-bundle-audit.md) | r10-bundle-auditor | 增量归因与余量（Wave C 部分完成） |
+| 94 | [R10 文档复核](research/2026-12-20/94-r10-docs-audit.md) | r10-docs-auditor | README 对称与措辞（Wave C 部分完成） |
+| 95 | [R10 协调者独立验证](research/2026-12-20/95-r10-coordinator-verification.md) | 主协调者 | 44 条攻击面探针 + 9 个变异体 + F1/F2 修复（替代被 429 中断的 Wave C） |
+| 96 | [R10 发布卫生检查](research/2026-12-20/96-r10-release-check.md) | r10-release-checker | 范围/密钥/版本卫生（**GO**，并指出报告 88 的个人路径回显 → 已脱敏） |
+
+> 报告 89–92 与 97（Reviewer / QA / UX / 无障碍 / 事实核查 / 回归）因 **OpenCode Go 周用量上限（HTTP 429）**
+> 在产出报告前终止，未形成结论；缺口由报告 95 的协调者替代性验证部分弥补，剩余部分如实记为验证缺口。
+
+### 第 10 轮关键发现
+
+- **竞品普遍不净化写入路径**（报告 84）：Obsidian Copilot、Smart Connections、Text Generator、Claudian、Khoj
+  都只在**渲染层**处理不可信 Markdown，**写入笔记时原样落盘**。T3-Codian 选择在写入前中和，是可主张的差异化，
+  但也意味着要自己承担「解析器与宿主不一致」的责任。
+- **Obsidian 官方不要求 AI 写入净化**（报告 83）：开发者政策与插件规范中没有针对「插件写入 AI 产出」的安全条款；
+  但官方明确「Obsidian 会净化笔记中的 HTML」，而 `![[嵌入]]`、远程图片、Dataview 行内 JS、Templater `<% %>`
+  **不会**被官方净化——这四类正是本轮中和的资产。
+- **净化必须是「写入前」而不是「渲染前」**（报告 81/85）：渲染层净化对已落盘的笔记无效；插件此前把回复
+  原样 `replaceRange` 写入笔记，绕过了 `markdown.ts` 的全部处理（BL-007 的原始缺口）。
+- **本轮自身引入的保真回归**（报告 95，F1）：为修复「容器围栏穿越」而让容器围栏内容走散文规则，
+  会把代码里的 `<` 改写（`i<j` → `i&lt;j`、`Array<string>` → `Array&lt;string>`）。修正为「代码模式」：
+  只转义真正会激活的标签、不折叠 `%%`。
+- **CommonMark 缩进语义是真实绕过点**（报告 95，F2）：围栏最多缩进 3 空格，缩进 4 空格或一个 Tab 的是缩进代码块、
+  不是围栏。原先只把「含非空白前缀」当容器，漏掉了纯空白深缩进 → `![[Secret]]` 原样保留。修正后按容器处理。
+- **已知残留（P1，BL-075）**：顶层被动围栏内容保持原样（围栏在 Obsidian 中确实惰性），但插入位置处于用户未闭合
+  围栏内或段落续行位置时惰性可能不成立；计划 §4 已明列为非目标。
+- **包体**：288,117 → **291,607 B**（+3,490 B；余量 **3,305 B / 1.12%**），已越过 95% 警戒线，BL-013 紧迫。
+- **评审结论**：仅 release-check **GO**；其余 8 个 Wave C 子 Agent 因 429 中断 → 协调者以探针矩阵 + 变异测试
+  做替代性独立验证，发现并修复 F1/F2 两处真实缺陷（详见报告 95）。
