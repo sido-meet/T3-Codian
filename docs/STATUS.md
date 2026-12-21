@@ -587,3 +587,14 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立复核**：20 子 Agent（Wave A 8 审计 81–88 → Wave B 2 实现 → Wave C 9 复核）。**Wave C 中 8 个因 OpenCode Go 周用量上限（HTTP 429）中断、无结论**，仅 `r10-release-checker` 给出 **GO**；协调者以 **44 条攻击面探针 + 9 个变异体**做替代性独立验证（变异体 9/9 全部可观测 → 9 条防御均为承重墙），发现并修复 F1/F2。**验证缺口**：无独立 Reviewer/QA 结论（自审偏差风险）、未做隔离 Obsidian 真实渲染器实测（BL-079）。
 - **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 533 用例全过**，**87.99% Stmts / 81.63% Branch / 90.66% Funcs / 87.99% Lines**（`markdown.ts` 100/94.86/100/100）；build + verify-bundle `main.js` **291,607 B** < 294,912 B（余量 **3,305 B / 1.12%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
 - **下一步**：先补一次真正的独立 Reviewer/QA（配额恢复后第一件事），再 **BL-013 包体软预警/esbuild metafile**（余量已到 1.12%，最紧迫），随后 BL-075（插入时光标上下文守卫，P1）/ BL-076（`t3c-edit` 提案净化）/ BL-077（剪贴板复制出口净化）/ BL-012 标题祖先链 / BL-014 错误分类 / BL-056 稳定版协议实测；PR #82 合并权归用户。
+
+---
+
+## 2026-12-21 — PR #82 合并入 `main` 后的状态校正
+
+- **合并事实**：PR #82（`feat/autonomous-dev` → `main`）已由用户于 **2026-12-21T02:35:40Z 合并**，合并提交 **`56c5d79`**；合并提交上 CI 双平台通过（`gh run list --branch main` → `56c5d791 success`）。迭代 1–10 的全部成果（自动研发系统、Context/Vault 修复、远程连接 MVP、minimax 实机评测、配置横幅、用量 UI、插入净化边界）现已在 `main` 上。
+- **分支约定**：本地 `feat/autonomous-dev` 相对 `origin/main` 已无独有提交；**后续迭代必须从新的 `origin/main`（`56c5d79`）切分支**，不得复用已合并的分支。
+- **上架复核**：镜像仓库 `obsidianmd/obsidian-releases` 的 `community-plugins.json` 中 `t-three-codian` 条目仍在（最新镜像提交 `1251faa35bb6`，2026-12-21T02:25:32Z，早于合并时间）。**但目录页仍渲染合并前的旧 README 快照**——实测页面仍含旧文案 `captured cursor`，而 `origin/main:README.md` 已无该串且含新的 `neutralizes unsafe Markdown constructs`（站点/镜像缓存待刷新，待下次镜像提交后复查）。
+- **已生效的链接**：`bug_report.yml` 的 `blob/main/SECURITY.md` 指向 `main` 上的实际文件，合并后不再 404。
+- **版本状态**：`manifest.json` 仍为 **0.3.2**，`CHANGELOG.md` 的 `[Unreleased]` 已累积迭代 5–10 的条目。**0.4.0 是自然的下个版本**，但打 tag / 发 Release 属用户独占权限（AGENTS.md §12），且需先完成 BL-010（发布前一致性校验脚本）与 BL-032（发布与社区目录提交包清单）。
+- **仍未解决**：应用内 Obsidian **Browse → Install** 未实测；隔离 Obsidian 桌面实测（用量弹层窄栏/主题/读屏、插入净化的真实渲染表现）未做；`main` 无分支保护、`release.yml` 发布前不跑门禁；开放 PR #67（secret-scan gate）待处理。

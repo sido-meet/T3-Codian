@@ -1,17 +1,18 @@
 # STATE — 当前研发状态
 
-> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-21（第 2 天，迭代 10 完成；用户要求收尾，循环暂停）
+> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-21（第 2 天，迭代 10 完成并已合并入 `main`；用户要求收尾，循环暂停）
 
 ## 概览
 
 - 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 2 / 100 天**
 - 阶段：**迭代 10 完成**（BL-007 插入回复净化边界 + 协调者复核修复 F1/F2）。**用户 2026-12-21 要求「做完直接收尾」，本轮后暂停自迭代循环**；恢复方式见「下一步操作」第 1 条。
-- 下一轮候选（若恢复）：BL-013 包体预警/esbuild metafile 15.20（**紧迫：余量 3,305 B / 1.12%**）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-075 光标上下文守卫 14.00（本轮新增 P1）、BL-006 Plan 模式（上游含计划卡协议，需拆分）
-- 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出）
+- **PR #82 已由用户合并入 `main`（2026-12-21T02:35:40Z，合并提交 `56c5d79`，CI 双平台通过）**；迭代 1–10 的全部成果已在 `main` 上。**下一轮必须从新的 `origin/main`（`56c5d79`）切分支**（历史教训：仓库历史被重写过，新分支一律从 `origin/main` 切出）。
+- 下一轮候选（若恢复）：BL-013 包体预警/esbuild metafile 15.20（**紧迫：余量 3,305 B / 1.12%**）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-075 光标上下文守卫 13.60（本轮新增 P1）、BL-076 `t3c-edit` 提案净化 13.50、BL-077 剪贴板出口净化 14.40、BL-006 Plan 模式（上游含计划卡协议，需拆分）
+- 分支：本地当前在 `docs/autonomous-dev/post-merge-truth-correction`（从 `origin/main` @ `56c5d79` 切出）；`feat/autonomous-dev` 已全部合入 `main`，无独有提交
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连后端；插件专注 T3 Code 到 Obsidian 的适配层**（`docs/adr/0010`、D-006）
-- 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）；**2026-12-21 用户要求收尾 → 本轮后停止 `/loop`**
-- **上架状态（2026-12-20 实测）**：`community-plugins.json:82483-82489` 含 `t-three-codian`（镜像提交 `6262d93b10`，04:21:38Z）；目录页 200（0.3.2、MIT、Desktop only、1.7.2+、Health Excellent / Review Satisfactory；条目注明未人工审核）；README 已修正；应用内 Browse→Install 未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README。
-- 提交（推送至 **PR #82** <https://github.com/sido-meet/T3-Codian/pull/82>，`feat/autonomous-dev` → `main`，用户授权；未合并）：
+- 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）；**2026-12-21 用户要求收尾 → 本轮后停止 `/loop`**（`ScheduleWakeup stop:true` 已执行，无 cron、无 Monitor 残留）
+- **上架状态（2026-12-21 复核）**：`community-plugins.json` 中 `t-three-codian` 条目仍在（id/name/author/description/repo，镜像提交 `1251faa35bb6`，2026-12-21T02:25:32Z）；目录页 200（0.3.2、MIT、Desktop only、1.7.2+、条目注明未人工审核）。**合并后复核发现：目录页仍渲染合并前的旧 README 快照**（页面仍含 `captured cursor` 旧文案，而 `origin/main:README.md` 已无该串、且含新的 "neutralizes unsafe Markdown constructs"）→ 站点/镜像缓存待刷新，**待下次镜像提交后复查**。应用内 Browse→Install 仍未实测。
+- 提交（**已随 PR #82 合并入 `main` @ `56c5d79`**）：
   - `73a7dfc` fix(context)（迭代 1）；`76d9c67` chore(autonomous-dev) bootstrap（迭代 1）
   - `3c8d93a` fix(vault) 空路径高风险开关（迭代 2）；`0cb3f17` docs(readme) 真相修正（迭代 2）
   - `4d73a2c` fix(vault) CLI 降级重叠 Vault fail-closed（迭代 3，BL-049）
@@ -22,7 +23,7 @@
   - `7513101` feat(usage): show prompt-cache hit rate and turn/session totals in usage popover（迭代 9，BL-066）
   - 迭代 10：产品提交 `fix(security): neutralize untrusted markdown before inserting replies into notes`；记录提交 `docs(autonomous-dev): record round 10 insertion sanitization`；探针脚手架提交 `test(security): keep the insertion sanitizer probe and mutation harness in the repo`（哈希见 `git log -3`）
   - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `8af4150`
-- 远程/PR：PR #82 在 `8af4150` 时 CI 双平台通过（迭代 10 开头核查）；迭代 10 提交推送后触发新 CI，收尾时复查。
+- 远程/PR：**PR #82 已合并**（`56c5d79`，2026-12-21T02:35:40Z，用户操作）；合并提交上 CI 双平台通过（`gh run list --branch main` → `56c5d791 success`）。合并后目录页仍渲染旧 README 快照，待镜像/站点缓存刷新后复查。
 
 ## Checkpoint（均已验证）
 
@@ -78,7 +79,7 @@
 
 ## 下一步操作（供下一会话直接执行）
 
-1. **恢复自迭代（用户 2026-12-21 收尾要求，恢复前先与用户确认）**：读本文件 → 读 `docs/autonomous-dev/journal/2026-12-20.md` 末节 → `git fetch origin` → 核查 PR #82 最新提交 CI（`pull_request_read` include checks）→ 选下一候选继续。
+1. **恢复自迭代（用户 2026-12-21 收尾要求，恢复前先与用户确认）**：读本文件 → 读 `docs/autonomous-dev/journal/2026-12-21.md` 末节 → `git fetch origin` → **从新的 `origin/main`（`56c5d79`）切分支**（不要复用已合并的 `feat/autonomous-dev`）→ 核查 `main` 最新 CI → 选下一候选继续。
 2. **迭代 11 候选**（按优先级）：
    - **复跑协调者探针套件**（任何改动 `src/ui/markdown.ts` 后必跑）：
      `node scripts/autonomous-dev/probes/gen-mutants.mjs` → `npx vitest run --config tests/probes/vitest.probe.config.mts`
@@ -90,7 +91,7 @@
    - **BL-056（14.40）稳定版协议实测**；**BL-070（12.80）横幅 live region 无障碍**；**BL-060（12.00）`.github/ISSUE_TEMPLATE/config.yml`**；**BL-072（10.80）** 保存设置后清 `actionError`/无变更重检；**BL-051（10.80）** 服务状态只读引导；**BL-059（9.60）** 默认模型/Agent 预检；**BL-058（9.12）** 设置页配对不依赖侧栏；**BL-068（8.44）** 审批/工具耗时；**BL-073（6.80）** 用量口径收尾。
    - **BL-006 Plan 模式**：本机只读探针确认 T3 `0.1.18-nightly.20261219.6491` 接受 `thread.create interactionMode:'plan'` 与 `thread.interaction-mode.set`（序列 371623–371625），但上游含 `proposed_plan`/`plan.updated`/`hasActionableProposedPlan` 计划卡协议，需拆分为可独立交付的子任务再排期。
    - **BL-015/BL-035**：隔离 Obsidian 桌面实测（用量弹层窄栏换行/主题/读屏、横幅 240/300px、Browse→Install、**插入净化在真实渲染器中的表现**）；真实截图。
-3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送 `feat/autonomous-dev`（PR #82）。
+3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送特性分支并开 PR（合并权归用户）。
 4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。**因 2026-12-21 收尾，周报与最终总结尚未生成，恢复后补。**
 
 ## 阻塞事项
@@ -98,19 +99,19 @@
 - Issue #60（原生工具桥）：上游 `thread.create` 仍不能内联外部 MCP / toolProvider；路径 2（项目级 `mcpServers` + `tools.list`，插件随包只读 stdio MCP server，由用户显式登记）见 BL-026，尚未 spike。
 - PR #67（secret scanning gate）与 `main` 冲突；`main` 无 secret-scan/分支保护；`release.yml` 发布前不跑门禁（BL-010 待做）。
 - 桌面实机验证缺口（15/39 报告 playbook；尚未首次启动隔离 Obsidian）；仓库无 `test-vault/` 模板；`docs/images/` 无真实截图。
-- 应用内 Obsidian **Browse → Install** 未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README，`bug_report.yml` 的 `blob/main/SECURITY.md` 合并后才生效。
+- 应用内 Obsidian **Browse → Install** 未实测；**目录页仍渲染合并前的旧 README 快照**（页面含 `captured cursor`，`origin/main:README.md` 已无该串）→ 待镜像/站点缓存刷新后复查；`bug_report.yml` 的 `blob/main/SECURITY.md` 链接**现已生效**（合并后指向 `main` 上的实际文件）。
 
 ## 待用户授权 / 待确认（不要自行执行）
 
 | 事项 | 需要的授权 | 状态 |
 | --- | --- | --- |
-| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–9 提交（未合并） |
-| 合并 PR #82 到 `main` | 用户独占的 PR 合并权 | 等待用户审阅合并；合并后复查目录页 README 与 SECURITY 链接 |
+| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–10 提交，**已由用户合并**（`56c5d79`） |
+| 合并 PR #82 到 `main` | 用户独占的 PR 合并权 | **已完成**（用户 2026-12-21 合并，`56c5d79`）；合并后已复查：CI 双平台通过、目录页仍为旧 README 快照待刷新 |
 | 合并开放 PR #67 | 用户独占的 PR 合并权 | 待用户处理；与 main 有冲突 |
 | 启用计划任务 `T3-Codian-AutonomousDev` + 预算 | 安装并启用长期后台调度 + 预算确认 | **用户 2026-12-20 决定：不启用、不设预算**；继续 `/loop` |
 | 社区目录 listing 元数据 / 人工审核状态 | 用户 Obsidian 账号 | 已列入官方目录（2026-12-20）；payment type 等归用户账号（BL-032） |
 | 启用 GitHub 私密漏洞报告 | 仓库设置（维护者权限） | 当前 `enabled:false`；SECURITY.md 如实说明仅联系 `@sido-meet`（BL-060） |
-| 打 tag / 发布新版本 | 用户独占发布权（AGENTS.md §12） | 未计划；当前 0.3.2 + `[Unreleased]`；建议 PR #82 合并后再准备 0.4.0/BL-010/BL-032 |
+| 打 tag / 发布新版本 | 用户独占发布权（AGENTS.md §12） | 未执行；当前 `manifest.json` 0.3.2 + `[Unreleased]` 已累积迭代 5–10 的条目 → **0.4.0 是自然的下个版本**，需用户决定并配合 BL-010（发布前一致性校验）/BL-032（发布包清单） |
 | 真实同 tailnet 远程连接验证（BL-050/BL-055） | 用户把两台设备放入同一 tailnet/双向共享并启用 MagicDNS | 待用户调整 Tailscale 共享 |
 | 产品方向：T3 Code 依赖 | **已确认方向 A（2026-12-20）** | 已决（`docs/adr/0010`、D-006） |
 
@@ -130,7 +131,7 @@
 - **残留 3**：容器围栏内的 Markdown 图片仍被改写（远程图片隐私资产的既定取舍）。
 - **包体告警**：`main.js` 291,607 B，余量 **3,305 B（1.12%）**，已越过 95% 警戒线；BL-013（软阈值 + metafile）应优先于任何新功能。
 - **CRLF 工作副本**：`tests/markdown.test.ts` 工作副本为 CRLF，提交时由 `.gitattributes`（`eol=lf`）归一化；`git diff --check` 干净。
-- **PR #82 CI**：迭代 10 提交推送后触发新 CI，收尾时复查。
+- **PR #82 CI**：**已合并**（`56c5d79`，CI 双平台通过）；合并后目录页仍渲染旧 README 快照，待缓存刷新复查。
 
 ## 迭代 9 遗留观察（非阻塞）
 

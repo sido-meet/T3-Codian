@@ -98,10 +98,10 @@
 | 事项 | 阻塞原因 | 下一步 |
 | --- | --- | --- |
 | Issue #60 路径 1（`thread.create` 内联 `mcpServers[]` / toolProvider 回调） | 上游无该 API（ADR-0006）；候选 2 已在本机实测可用（见 BL-026） | 等待上游或走 BL-026 |
-| 推送 `feat/autonomous-dev` / 创建 PR | 需要用户授权（AGENTS.md、CLAUDE.md） | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–9 提交；合并权归用户 |
+| 推送 `feat/autonomous-dev` / 创建 PR | 需要用户授权（AGENTS.md、CLAUDE.md） | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–10 提交，**已由用户合并**（`56c5d79`，2026-12-21T02:35:40Z）；合并权归用户 |
 | 合并开放 PR #67（secret scanning gate） | 用户独占 PR 合并权；且与 `main` 冲突（CONFLICTING/DIRTY） | 用户处理或在授权后由用户要求 Agent 解冲突 |
-| 合并 PR #82 到 `main` | 用户独占 PR 合并权 | 等待用户审阅合并；合并后更新目录页 README/SECURITY 链接并复查 |
-| 发布新版本 / 打 tag / 社区插件目录提交 | 用户独占发布权；listing 元数据（payment type 可能应为 Optional payment）归用户账号 | 已列入官方目录（2026-12-20）；建议合并 PR #82 后按 BL-010/BL-032 准备 0.4.0 或下一版发布 |
+| 合并 PR #82 到 `main` | 用户独占 PR 合并权 | **已完成**（用户 2026-12-21 合并，`56c5d79`，CI 双平台通过）；合并后复查：目录页仍渲染旧 README 快照，待镜像/站点缓存刷新；`bug_report.yml` 的 `blob/main/SECURITY.md` 链接现已生效 |
+| 发布新版本 / 打 tag / 社区插件目录提交 | 用户独占发布权；listing 元数据（payment type 可能应为 Optional payment）归用户账号 | 已列入官方目录（2026-12-20）；迭代 5–10 成果已在 `main`，`[Unreleased]` 累积待发布 → 0.4.0 需用户决定发布，并先做 BL-010/BL-032 |
 | 启用计划任务 `T3-Codian-AutonomousDev` 与预算档位 | 需要用户一次性确认（脚本/试运行/风险说明已完成，见 `SCHEDULER.md`） | **用户 2026-12-20 决定：不启用外部调度器、不设预算**，继续会话内 `/loop` 自循环；将来需要跨会话自动运行时再启用 |
 | 启用 GitHub 私密漏洞报告 | 仓库设置（维护者权限） | 当前 `enabled:false`；SECURITY.md 如实说明联系 `@sido-meet`；启用后见 BL-060 |
 | **BL-048 产品方向：T3 Code 依赖与分发模式**（A 保持依赖 + 引导 + 远程 T3 / B 可选直连 Agent 后端 / C 独立客户端） | **用户已确认方向 A（2026-12-20）**：尽可能用 T3 Code，不自研直连 Agent 后端；复核 T3 server 能力并包装到 Obsidian（见 `DECISIONS.md` D-006、`docs/adr/0010`） | 复核完成：`research/2026-12-20/21-t3-server-capabilities.md`；已决定 loopback 默认 + 显式远程配对（方案 A，不做原生 T3 Connect / 不做直连后端）；落地任务见 BL-050～BL-054 |
