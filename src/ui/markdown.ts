@@ -53,6 +53,18 @@ function isContainerPrefix(prefix: string): boolean {
   return /(?:^|\s)\t/.test(prefix) || / {4}/.test(prefix);
 }
 
+function keepsContainer(line: string, openPrefix: string): boolean {
+  const quotes = openPrefix.match(/>/g)?.length ?? 0;
+  if (quotes > 0) {
+    const linePrefix = LINE_RE.exec(line)?.[1] ?? '';
+    return (linePrefix.match(/>/g)?.length ?? 0) >= quotes;
+  }
+  if (!/\S/.test(openPrefix)) {
+    return line.trim() === '' || /^(?: {4}|\t)/.test(line);
+  }
+  return line.trim() === '' || /^(?:[ \t]+|[-*+]|\d+[.)]|>)/.test(line);
+}
+
 function normalizeLinkUrl(rawInner: string): string {
   const m = URL_RE.exec(rawInner.trim());
   return (m ? m[1] ?? m[2] : '').trim();
@@ -201,25 +213,47 @@ function neutralizeRefDefs(block: string, state: SanitizeState): string {
   const lines = block.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const prefix = LINE_RE.exec(lines[i])?.[1] ?? '';
-    const def = /^\[((?:\\.|[^[\]\\])*)\]:(.*)$/.exec(lines[i].slice(prefix.length));
-    if (!def || def[1].startsWith('^')) continue;
-    let dest = parseDefDest(def[2]);
+    const rest = lines[i].slice(prefix.length);
+    const def = /^\[((?:\\.|[^[\]\\])*)\]:(.*)$/.exec(rest);
+    let label = def?.[1];
+    let afterColon = def?.[2];
+    let endIdx = i;
+    if (!def && rest.startsWith('[') && !rest.startsWith('[^') && !rest.includes(']')) {
+      const parts = [rest.slice(1)];
+      for (let j = i + 1; j < lines.length; j++) {
+        const nextRest = lines[j].slice((LINE_RE.exec(lines[j])?.[1] ?? '').length);
+        if (nextRest.trim() === '') break;
+        const m = /^((?:\\.|[^[\]\\])*)\]:(.*)$/.exec(nextRest);
+        if (m) {
+          parts.push(m[1]);
+          label = parts.join(' ');
+          afterColon = m[2];
+          endIdx = j;
+          break;
+        }
+        if (/[[\\\]]/.test(nextRest)) break;
+        parts.push(nextRest);
+      }
+    }
+    if (label === undefined || afterColon === undefined || label.startsWith('^')) continue;
+    let dest = parseDefDest(afterColon);
     let next = false;
     let nextPrefix = '';
-    if (!dest && i + 1 < lines.length) {
-      nextPrefix = LINE_RE.exec(lines[i + 1])?.[1] ?? '';
-      dest = parseDefDest(lines[i + 1].slice(nextPrefix.length));
+    if (!dest && endIdx + 1 < lines.length) {
+      nextPrefix = LINE_RE.exec(lines[endIdx + 1])?.[1] ?? '';
+      dest = parseDefDest(lines[endIdx + 1].slice(nextPrefix.length));
       next = dest !== null;
     }
     if (!dest) continue;
     if (isSafeUrl(dest[0])) {
       if (dest[1]) {
-        if (next) lines[i + 1] = `${nextPrefix}${dest[0]}`;
-        else lines[i] = `${prefix}[${def[1]}]: ${dest[0]}`;
+        if (next) lines[endIdx + 1] = `${nextPrefix}${dest[0]}`;
+        else if (endIdx === i) lines[i] = `${prefix}[${label}]: ${dest[0]}`;
       }
+      i = endIdx;
       continue;
     }
-    lines[i] = `(${def[1].trim()}: blocked link reference)`;
+    lines.splice(i, endIdx - i + 1, `(${label.trim()}: blocked link reference)`);
     state.n++;
   }
   return lines.join('\n');
@@ -292,13 +326,18 @@ function sanitizeProseBlock(block: string, insertion: boolean, state: SanitizeSt
 
   while (i < block.length) {
     const ch = block[i];
-    if (ch === '`') {
+    if (ch === '`' && !isEscaped(block, i)) {
       let ticks = 0;
       while (block[i + ticks] === '`') ticks++;
       let j = i + ticks;
       let close = -1;
       while (j < block.length) {
-        if (block[j] === '`') {
+        if (block[j] === '\n') {
+          let k = j + 1;
+          while (block[k] === ' ' || block[k] === '\t') k++;
+          if (block[k] === '\n') break;
+          j++;
+        } else if (block[j] === '`') {
           let run = 0;
           while (block[j + run] === '`') run++;
           if (run === ticks) {
@@ -331,10 +370,20 @@ function sanitizeProseBlock(block: string, insertion: boolean, state: SanitizeSt
 
     if (ch === '$' && !isEscaped(block, i)) {
       if (block[i + 1] === '$') {
-        const close = block.indexOf('$$', i + 2);
+        let search = i + 2;
+        let close: number;
+        while ((close = block.indexOf('$$', search)) >= 0) {
+          if (!isEscaped(block, close)) break;
+          search = close + 2;
+        }
         if (close >= 0) {
-          pushMath(i, close + 2);
-          continue;
+          const inner = block.slice(i + 2, close);
+          const lineStart = block.lastIndexOf('\n', i - 1) + 1;
+          const multilineOk = !inner.includes('\n') || (!/\n[ \t]*\n/.test(inner) && /^[ \t]*$/.test(block.slice(lineStart, i)));
+          if (multilineOk) {
+            pushMath(i, close + 2);
+            continue;
+          }
         }
       } else {
         const next = block[i + 1];
@@ -372,7 +421,7 @@ function sanitizeCore(raw: string, insertion: boolean, state: SanitizeState): st
   const lines = raw.split(/\r\n?|\n/);
   const result: string[] = [];
   let prose: string[] = [];
-  let fence: { c: string; l: number; p: string; s: boolean } | null = null;
+  let fence: { c: string; l: number; p: string; s: boolean; op: string } | null = null;
   let fenceLines: string[] = [];
 
   const flush = (): void => {
@@ -390,7 +439,8 @@ function sanitizeCore(raw: string, insertion: boolean, state: SanitizeState): st
     const mayBeFence = /[`~]{3}/.test(line);
     if (fence) {
       const fm = mayBeFence ? LINE_RE.exec(line) : null;
-      if (fm && fm[2] && fm[3].trim() === '' && fm[2][0] === fence.c && fm[2].length >= fence.l) {
+      if (fm && fm[2] && fm[3].trim() === '' && fm[2][0] === fence.c && fm[2].length >= fence.l && (fence.s || !isContainerPrefix(fm[1]))) {
+        flush();
         flushFenceLines();
         result.push(line);
         fence = null;
@@ -400,15 +450,29 @@ function sanitizeCore(raw: string, insertion: boolean, state: SanitizeState): st
         result.push(line);
         continue;
       }
+      const inContainer = keepsContainer(line, fence.op);
       if (fm && fm[2] && (fm[2][0] !== '`' || !fm[3].includes('`'))) {
         const [outInfo, changed] = fenceInfo(fm[3]);
         if (changed) {
           state.n++;
-          fenceLines.push(`${fm[1]}${fm[2]}${outInfo}`);
+          const rewritten = `${fm[1]}${fm[2]}${outInfo}`;
+          if (inContainer) {
+            flush();
+            fenceLines.push(rewritten);
+          } else {
+            flushFenceLines();
+            prose.push(rewritten);
+          }
           continue;
         }
       }
-      fenceLines.push(line);
+      if (inContainer) {
+        flush();
+        fenceLines.push(line);
+      } else {
+        flushFenceLines();
+        prose.push(line);
+      }
       continue;
     }
 
@@ -423,6 +487,7 @@ function sanitizeCore(raw: string, insertion: boolean, state: SanitizeState): st
           c: marker[0],
           l: marker.length,
           s: isContainerPrefix(prefix),
+          op: prefix,
           p: prefix
             .replace(/\[[ xX]\]\s*/g, '')
             .replace(/\[\^[^\]]+\]:\s*/g, '    ')
