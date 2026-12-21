@@ -20,7 +20,7 @@
   - `d8e0826` feat(eval): add minimax real-machine evaluation harness（迭代 7，BL-061）
   - `06c24ab` feat(ui): add settings shortcut to configuration error banners（迭代 8，BL-004）
   - `7513101` feat(usage): show prompt-cache hit rate and turn/session totals in usage popover（迭代 9，BL-066）
-  - 迭代 10：产品提交 `fix(security): neutralize untrusted markdown before inserting replies into notes`；记录提交 `docs(autonomous-dev): record round 10 insertion sanitization`（哈希见 `git log -1`）
+  - 迭代 10：产品提交 `fix(security): neutralize untrusted markdown before inserting replies into notes`；记录提交 `docs(autonomous-dev): record round 10 insertion sanitization`；探针脚手架提交 `test(security): keep the insertion sanitizer probe and mutation harness in the repo`（哈希见 `git log -3`）
   - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `8af4150`
 - 远程/PR：PR #82 在 `8af4150` 时 CI 双平台通过（迭代 10 开头核查）；迭代 10 提交推送后触发新 CI，收尾时复查。
 
@@ -80,6 +80,10 @@
 
 1. **恢复自迭代（用户 2026-12-21 收尾要求，恢复前先与用户确认）**：读本文件 → 读 `docs/autonomous-dev/journal/2026-12-20.md` 末节 → `git fetch origin` → 核查 PR #82 最新提交 CI（`pull_request_read` include checks）→ 选下一候选继续。
 2. **迭代 11 候选**（按优先级）：
+   - **复跑协调者探针套件**（任何改动 `src/ui/markdown.ts` 后必跑）：
+     `node scripts/autonomous-dev/probes/gen-mutants.mjs` → `npx vitest run --config tests/probes/vitest.probe.config.mts`
+     （44 条攻击面探针 + 9 个变异体；变异体锚点失配时生成器直接失败退出）。新增/修改净化规则时，
+     同时补「保真探针」，避免用一个安全缺陷换掉一个保真缺陷（L-032）。
    - **BL-013（15.20，最紧迫）包体预警与 esbuild metafile**：`main.js` 余量仅 **3,305 B（1.12%）**；在 `esbuild.config.mjs`/build 脚本加软阈值告警与 metafile 报告（不进包/不入库，检查 `.gitignore`），避免下一功能撞 288 KiB 门禁。
    - **BL-075（14.00，本轮新增）光标上下文守卫**：插入位置处于用户未闭合围栏 / frontmatter 内时，围栏语义可能被宿主解析器改写，使围栏内容不再惰性（计划 §4 非目标 P1）。
    - **BL-012（19.00）Context Pack 标题祖先链/路径/行号**；**BL-014（18.00）结构化错误分类/诊断**（可吸收 BL-071 字段深链/类型化 ConfigError）。
