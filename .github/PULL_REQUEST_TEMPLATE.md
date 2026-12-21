@@ -1,26 +1,29 @@
-## 关联 Issue
+## Related issue
 
-<!-- 填写 Closes #N 或 Related #N -->
+<!-- Closes #N or Related #N -->
 
-## 变更说明
+## What changed and why
 
-<!-- 说明本次 PR 做了什么、为什么这样做 -->
+<!-- Describe what this PR does and why. Keep it focused on one issue or closely related change. -->
 
-## TDD 证据
+## Verification evidence
 
-<!-- 粘贴以下四条门禁命令的真实输出，不接受"已通过"等口头结论 -->
+<!-- Paste the real output of all five CI gate commands. "Passed" or similar claims without output are not accepted. -->
 
-- `npm run typecheck`：
-- `npm run lint`：
-- `npm test`：
-- `npm run build`：
+- `npm run typecheck`:
+- `npm run lint`:
+- `npm run lint:obsidian`:
+- `npm run test:coverage`:
+- `npm run build`:
 
-## 文档与状态
+## Checklist
 
-- [ ] `docs/STATUS.md` 已按真实进展更新
-- [ ] 涉及用户 Vault 的行为仅在用户显式操作下发生
-- [ ] 未引入新的运行时依赖，或已在 Issue 中说明理由
+- [ ] New or changed behavior is covered by tests, and bug fixes include a test that failed before the fix (TDD).
+- [ ] An independent review was completed before opening this PR (required for AI-agent contributions).
+- [ ] `docs/STATUS.md` was updated if this change completes a stage, milestone, or key task.
+- [ ] Behavior that can write to a vault happens only after explicit user action; the diff contains no real vault content, tokens, or pairing codes.
+- [ ] No new runtime dependency was added (explain in the issue if one is required).
 
-## 合并
+## Merge
 
-本 PR 由仓库维护者审阅并合并；AI Agent 不执行合并操作。
+This PR is reviewed and merged by the repository maintainer. AI agents must not merge pull requests.

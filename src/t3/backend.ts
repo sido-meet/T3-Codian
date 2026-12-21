@@ -123,6 +123,19 @@ export interface ProviderWorkspaceSnapshot {
   slashCommandCount: number;
 }
 
+export interface TokenUsageTotals {
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  cacheCreationTokens?: number;
+}
+
+export interface TokenUsageBreakdown {
+  latestTurn?: TokenUsageTotals & { usageStatus?: string; models?: string[] };
+  session?: TokenUsageTotals & { turns?: number };
+}
+
 export interface ContextUsageSnapshot {
   status: 'available' | 'unknown';
   usedTokens?: number;
@@ -132,8 +145,9 @@ export interface ContextUsageSnapshot {
   outputTokens?: number;
   reasoningOutputTokens?: number;
   percent?: number;
-  source?: 'providerTurn' | 'providerThread' | 'compaction';
+  source?: 'providerTurn' | 'providerThread' | 'compaction' | 'contextTransfer';
   updatedAt?: string;
+  usageBreakdown?: TokenUsageBreakdown;
 }
 
 export interface TurnItemSummary {

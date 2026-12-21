@@ -422,10 +422,10 @@
   background: var(--background-secondary);
   font-size: var(--font-ui-smaller);
 }
-.t3c-banner[data-tone="warning"] { border-color: var(--text-warning); color: var(--text-warning); }
-.t3c-banner[data-tone="error"] { border-color: var(--text-error); color: var(--text-error); }
-.t3c-banner-text { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
-.t3c-banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.t3c-banner[data-tone="warning"] { border-color: var(--text-warning); }
+.t3c-banner[data-tone="error"] { border-color: var(--text-error); }
+.t3c-banner-text { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; color: var(--text-normal); }
+.t3c-banner-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; flex-shrink: 1; min-width: 0; }
 
 /* 带边框主输入盒与弹层锚点 */
 .t3c-composer-dock {
@@ -1556,6 +1556,7 @@
 .t3c-context-item-status { color: var(--text-muted); white-space: nowrap; }
 .t3c-context-item[data-status="truncated"] .t3c-context-item-status { color: var(--color-orange); }
 .t3c-context-item[data-status="omitted"] .t3c-context-item-status { color: var(--color-red); }
+.t3c-context-item[data-status="unavailable"] .t3c-context-item-status { color: var(--color-red); }
 .t3c-context-item-remove {
   width: 22px;
   height: 22px;

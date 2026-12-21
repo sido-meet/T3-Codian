@@ -3,7 +3,16 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['node_modules/**', 'main.js', 'coverage/**', '.research_repos/**'] },
+  {
+    ignores: [
+      'node_modules/**',
+      'main.js',
+      'coverage/**',
+      '.research_repos/**',
+      '.claude/**',
+      '.autonomous-dev/**',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

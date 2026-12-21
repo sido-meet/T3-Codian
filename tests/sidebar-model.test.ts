@@ -15,6 +15,7 @@ import {
   formatQuotaSummary,
   formatRelativeTime,
   groupThreads,
+  isConfigurationErrorMessage,
   parseEffortLabel,
   resolveLayoutMode,
   resolveStatusBanner,
@@ -203,6 +204,27 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
+      blocksVaultSend: true,
+      blocksVaultMessage: 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限。',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限。',
+      showRetry: false,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      connectionPhase: 'fallback-cli',
+      blocksVaultSend: true,
+      blocksVaultMessage: 'CLI 降级模式提示',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式提示',
+      showRetry: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
       blocksVaultSend: false,
       thread: { threadId: 't1', title: 'T', status: 'waiting' },
       safeLink: 'https://app.t3.codes/threads/local/t1',
@@ -373,13 +395,15 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       outputTokens: 5_000,
       reasoningOutputTokens: 1_000,
       percent: 25.4,
+      source: 'providerTurn',
     })).toEqual({
       shortLabel: '25%',
       percent: 25,
       detailLines: [
         '已用 25,000 / 100,000 tokens',
-        '输入 20,000（缓存 5,000）',
+        '输入 20,000（提示缓存 5,000）',
         '输出 5,000（思考 1,000）',
+        '提示缓存命中率 25.00%（最近一次响应 5,000 / 20,000 输入 tokens）',
       ],
     });
     expect(formatContextUsage({ status: 'available', inputTokens: 10, outputTokens: 2 })).toEqual({
@@ -501,5 +525,798 @@ describe('sidebar-model display helpers (#69 #72 #77)', () => {
     expect(long).toContain('…');
     expect(long).toContain('subfolder');
     expect(Array.from(long).length).toBeLessThanOrEqual(28);
+  });
+});
+
+describe('sidebar-model configuration error classifier and settings action (BL-004)', () => {
+  const CONFIGURATION_MESSAGES = [
+    // Project ID binding
+    '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。',
+    '当前目录解析到了其他项目。请核对已登记的项目根目录和项目 ID。',
+    '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。',
+    '未匹配到已注册的 T3 项目，请在设置中填写项目 ID 或先在 T3 Code 中添加该项目目录。',
+    '配置的项目 ID 在服务端指向当前知识库目录，但与所填项目目录不一致；请对齐后再连接。',
+    // Project directory / workspace
+    '请输入 T3 项目绝对路径。',
+    '无法访问 T3 项目目录。',
+    '请使用当前知识库目录，或选择与知识库分离的项目。',
+    'T3 工作区必须是绝对路径。',
+    // T3 server address / backend mode
+    'T3 服务地址不是有效的 URL。',
+    'T3 服务地址必须是 http(s) URL。',
+    'T3 服务地址只能包含 origin（不能含用户名、密码、路径、查询或片段）。',
+    '远程 T3 Code 服务必须使用 HTTPS（不支持明文 HTTP）。',
+    '远程 T3 Code 服务必须使用 RPC 模式。',
+    '远程 T3 Code 地址必须使用 RPC 模式，请将「后端连接模式」设为「RPC 优先 + CLI 降级」。',
+    '无法通过配对切换至 RPC 实时模式。',
+    // Remote pairing / auth configuration
+    '远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。',
+    '未找到可用的 T3 CLI，无法自动签发短期会话；请在设置中使用配对码授权。',
+    '配对码兑换失败（HTTP 403）：配对码无效、已过期或已被使用。请重新在 T3 Code 生成配对码。',
+    '请输入配对码。',
+    '请输入配对码或配对 URL。',
+    '配对链接格式无效。',
+    '配对链接缺少 pairingUrl 参数。',
+    '配对 URL 格式无效。',
+    '配对 URL 不能包含用户名或密码。',
+    '配对 URL 路径应为 /pair。',
+    '配对 URL 的 token 编码无效。',
+    '配对 URL 缺少 token。',
+    // CLI path / Windows .cmd launcher
+    '无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+    'T3 CLI 路径或参数包含 Windows 批处理不支持的字符。',
+    '指定的 T3 .cmd 启动器不存在。',
+    '无法启动 T3 CLI 进行鉴权。',
+    'T3 CLI 启动器格式无效。',
+    'T3 CLI 启动器包含非法的绝对路径或受限字符。',
+    'T3 CLI 启动器文件过大。',
+    '未识别的 T3 .cmd 启动器结构，拒绝以 Shell 执行。',
+    '未通过 T3 .cmd 启动器头部校验。',
+    'T3 .cmd 环境变量定义无效。',
+    'T3 .cmd 运行模式标志校验失败。',
+    'T3 .cmd 执行模板校验失败。',
+    'T3 .cmd 可执行路径不一致。',
+    'T3 .cmd 环境路径包含非法字符。',
+    // Combined fallback errors: CLI-path segment is still settings-fixable
+    '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。 CLI 降级同样不可用：无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+  ];
+
+  const NON_CONFIGURATION_MESSAGES = [
+    '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
+    '等待处理，请在 T3 Code 中查看',
+    '任务失败，请在 T3 Code 中查看详情',
+    '上一条消息发送状态待确认，请点重试向服务端核对（不会重复发送）。',
+    '连接超时',
+    '请先打开要插入内容的 Markdown 笔记。',
+    'RPC 离线',
+    '本地 T3 Code 未连接。',
+    '仅允许连接本机回环地址（127.0.0.1 / localhost / [::1]）的 T3 Code 服务。',
+    '本地 T3 Code 服务不支持 Orchestrator 协议 v2。',
+    '远程 T3 Code 服务不支持 Orchestrator 协议 v2。',
+    '本地 T3 Code 服务不支持 Orchestrator 协议 v2。 CLI 降级同样不可用：无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+    '本地 T3 Code 服务版本与运行时文件不匹配，拒绝连接。 CLI 降级同样不可用：无法运行 T3 CLI，请检查插件设置中的 CLI 路径。',
+    '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+    '本机 T3 Code 服务进程未运行（server-runtime.json 已过期）。',
+    '连接远程 T3 Code 服务超时（请检查同 tailnet 连通、主机在线与端口）。',
+    '远程 T3 Code 服务证书校验失败（请确认 HTTPS 证书受系统信任）。',
+    '无法解析远程 T3 Code 主机名（请确认两台设备在同一 tailnet 或已双向共享，并启用 MagicDNS）。',
+    '无法连接远程 T3 Code 服务（请检查主机是否在线、Tailscale 端口映射与同 tailnet 连通）。',
+    '无法连接远程 T3 Code 服务（请检查地址、同 tailnet 连通与 TLS 证书）。',
+    'T3 拒绝了请求。请检查项目、Codex 配置和配对权限。',
+    'T3 CLI 请求失败。请确认 T3 Code 正在运行、项目已注册，再在 T3 Code 中核对任务状态。',
+    'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。',
+    'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限（t3 CLI 会按 T3 Code 项目默认权限创建会话）。请恢复 RPC 连接；若你接受直接修改笔记的风险，可在插件设置中开启高风险开关后重试。',
+    '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。',
+    'CLI 降级模式：未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+    '知识库目录安全保护：当项目目录与当前知识库重叠时，仅允许在「需要审批 (approval-required)」模式下发送消息。',
+    '知识库目录安全保护：禁止将与当前知识库重叠的会话权限切换为非「需要审批」模式。',
+    'Invalid workspace root',
+    '',
+  ];
+
+  it('classifies real configuration-class error messages across all 7 anchored regexes', () => {
+    for (const message of CONFIGURATION_MESSAGES) {
+      expect(isConfigurationErrorMessage(message), `expected config error: ${message}`).toBe(true);
+    }
+  });
+
+  it('keeps transient, security, environment, and empty messages out of the config classifier', () => {
+    for (const message of NON_CONFIGURATION_MESSAGES) {
+      expect(isConfigurationErrorMessage(message), `expected non-config error: ${message}`).toBe(false);
+    }
+    expect(isConfigurationErrorMessage()).toBe(false);
+  });
+
+  it('adds showSettings to the !ready error banner only for config errors', () => {
+    const configMessage = '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。';
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      error: configMessage,
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: true,
+      error: configMessage,
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      error: '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
+      showRetry: true,
+    });
+    // Reconnecting suppresses the settings action even when the underlying error is config-class.
+    expect(resolveStatusBanner({
+      ready: false,
+      checking: false,
+      error: configMessage,
+      blocksVaultSend: false,
+      connectionPhase: 'reconnecting',
+    })).toEqual({
+      tone: 'warning',
+      message: configMessage,
+      showRetry: true,
+    });
+  });
+
+  it('adds showSettings to ready-state input errors only for config errors', () => {
+    const configMessage = '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      error: configMessage,
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: false,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      error: '请先打开要插入内容的 Markdown 笔记。',
+      blocksVaultSend: false,
+    })).toEqual({
+      tone: 'error',
+      message: '请先打开要插入内容的 Markdown 笔记。',
+      showRetry: false,
+    });
+  });
+
+  it('adds showSettings to thread errors only for config errors', () => {
+    const configMessage = '无法运行 T3 CLI，请检查插件设置中的 CLI 路径。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      threadError: configMessage,
+    })).toEqual({
+      tone: 'error',
+      message: configMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      threadError: '会话订阅被服务端拒绝。',
+    })).toEqual({
+      tone: 'error',
+      message: '会话订阅被服务端拒绝。',
+      showRetry: true,
+    });
+  });
+
+  it('adds showSettings to fallback-cli warnings classified from the raw fallback reason', () => {
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      connectionPhase: 'fallback-cli',
+      fallbackReason: 'T3 服务地址不是有效的 URL。',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式：T3 服务地址不是有效的 URL。',
+      showRetry: true,
+      showSettings: true,
+    });
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: false,
+      connectionPhase: 'fallback-cli',
+      fallbackReason: 'RPC 离线',
+    })).toEqual({
+      tone: 'warning',
+      message: 'CLI 降级模式：RPC 离线',
+      showRetry: true,
+    });
+  });
+
+  it('drives blocksVaultSend settings and retry flags from explicit inputs', () => {
+    const cliOnlyMessage = '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: true,
+      blocksVaultMessage: cliOnlyMessage,
+      blocksVaultNeedsSettings: true,
+      blocksVaultRetry: false,
+    })).toEqual({
+      tone: 'warning',
+      message: cliOnlyMessage,
+      showRetry: false,
+      showSettings: true,
+    });
+
+    const cliFallbackMessage = 'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。';
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      connectionPhase: 'fallback-cli',
+      blocksVaultSend: true,
+      blocksVaultMessage: cliFallbackMessage,
+      blocksVaultNeedsSettings: true,
+    })).toEqual({
+      tone: 'warning',
+      message: cliFallbackMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+
+    // Explicit blocksVaultRetry overrides the phase-derived default.
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: true,
+      blocksVaultMessage: cliOnlyMessage,
+      blocksVaultNeedsSettings: true,
+      blocksVaultRetry: true,
+    })).toEqual({
+      tone: 'warning',
+      message: cliOnlyMessage,
+      showRetry: true,
+      showSettings: true,
+    });
+
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: false,
+      blocksVaultSend: true,
+    })).toEqual({
+      tone: 'warning',
+      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
+      showRetry: false,
+    });
+  });
+});
+
+describe('sidebar-model context usage prompt cache and totals (BL-066)', () => {
+  const available = {
+    status: 'available' as const,
+    usedTokens: 100,
+  };
+
+  const hitLineFor = (
+    inputTokens: number,
+    cachedInputTokens: number,
+    source?: 'providerTurn' | 'providerThread' | 'compaction' | 'contextTransfer',
+  ) =>
+    formatContextUsage({
+      status: 'available',
+      usedTokens: inputTokens,
+      inputTokens,
+      cachedInputTokens,
+      ...(source ? { source } : {}),
+    }).detailLines.at(-1);
+
+  it('shows prompt-cache hit rate without breakdown and omits scope for non-providerTurn sources', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 15_127,
+      maxTokens: 950_000,
+      inputTokens: 15_119,
+      cachedInputTokens: 189,
+      source: 'providerTurn',
+    })).toEqual({
+      shortLabel: '15127',
+      detailLines: [
+        '已用 15,127 / 950,000 tokens',
+        '输入 15,119（提示缓存 189）',
+        '提示缓存命中率 1.25%（最近一次响应 189 / 15,119 输入 tokens）',
+      ],
+    });
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 18_420,
+      maxTokens: 950_000,
+      inputTokens: 18_411,
+      cachedInputTokens: 18_391,
+      outputTokens: 9,
+      reasoningOutputTokens: 0,
+      percent: 1.9389,
+      source: 'providerTurn',
+    })).toEqual({
+      shortLabel: '2%',
+      percent: 2,
+      detailLines: [
+        '已用 18,420 / 950,000 tokens',
+        '输入 18,411（提示缓存 18,391）',
+        '输出 9（思考 0）',
+        '提示缓存命中率 99.89%（最近一次响应 18,391 / 18,411 输入 tokens）',
+      ],
+    });
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 16_881,
+      maxTokens: 950_000,
+      inputTokens: 16_870,
+      cachedInputTokens: 16_640,
+      outputTokens: 11,
+      reasoningOutputTokens: 0,
+      source: 'providerTurn',
+    }).detailLines).toEqual([
+      '已用 16,881 / 950,000 tokens',
+      '输入 16,870（提示缓存 16,640）',
+      '输出 11（思考 0）',
+      '提示缓存命中率 98.64%（最近一次响应 16,640 / 16,870 输入 tokens）',
+    ]);
+
+    // Two decimals, including trailing zeros and exact rounding.
+    expect(hitLineFor(20_000, 5_000, 'providerTurn')).toBe('提示缓存命中率 25.00%（最近一次响应 5,000 / 20,000 输入 tokens）');
+    expect(hitLineFor(1_000, 0, 'providerTurn')).toBe('提示缓存命中率 0.00%（最近一次响应 0 / 1,000 输入 tokens）');
+    expect(hitLineFor(3, 2, 'providerTurn')).toBe('提示缓存命中率 66.67%（最近一次响应 2 / 3 输入 tokens）');
+    expect(hitLineFor(200_000, 200_000, 'providerTurn')).toBe('提示缓存命中率 100.00%（最近一次响应 200,000 / 200,000 输入 tokens）');
+
+    // Fallback sources do not claim "最近一次响应" and never add cumulative lines.
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 300,
+      maxTokens: 600,
+      inputTokens: 200,
+      cachedInputTokens: 50,
+      source: 'providerThread',
+    }).detailLines).toEqual([
+      '已用 300 / 600 tokens',
+      '输入 200（提示缓存 50）',
+      '提示缓存命中率 25.00%（50 / 200 输入 tokens）',
+    ]);
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 300,
+      maxTokens: 600,
+      inputTokens: 200,
+      cachedInputTokens: 50,
+      source: 'contextTransfer',
+    }).detailLines).toEqual([
+      '已用 300 / 600 tokens',
+      '输入 200（提示缓存 50）',
+      '提示缓存命中率 25.00%（50 / 200 输入 tokens）',
+    ]);
+    expect(hitLineFor(10, 5)).toBe('提示缓存命中率 50.00%（5 / 10 输入 tokens）');
+  });
+
+  it('formats current-turn and session cumulative lines from breakdown', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 18_420,
+      maxTokens: 950_000,
+      inputTokens: 18_411,
+      cachedInputTokens: 18_391,
+      outputTokens: 9,
+      reasoningOutputTokens: 0,
+      percent: 1.9389,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 18_411,
+          cachedInputTokens: 18_391,
+          outputTokens: 9,
+          reasoningTokens: 0,
+          usageStatus: 'complete',
+          models: ['minimax-cn/MiniMax-M3.1-Flash'],
+        },
+        session: {
+          inputTokens: 33_530,
+          cachedInputTokens: 18_580,
+          outputTokens: 17,
+          reasoningTokens: 0,
+          turns: 2,
+        },
+      },
+    })).toEqual({
+      shortLabel: '2%',
+      percent: 2,
+      detailLines: [
+        '已用 18,420 / 950,000 tokens',
+        '输入 18,411（提示缓存 18,391）',
+        '输出 9（思考 0）',
+        '提示缓存命中率 99.89%（最近一次响应 18,391 / 18,411 输入 tokens）',
+        '本轮累计：输入 18,411（提示缓存 18,391，命中率 99.89%） · 输出 9',
+        '会话累计 2 轮：输入 33,530（提示缓存 18,580，命中率 55.41%） · 输出 17',
+      ],
+    });
+
+    // A first turn whose session totals duplicate latestTurn does not repeat the session line.
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 16_881,
+      maxTokens: 950_000,
+      inputTokens: 16_870,
+      cachedInputTokens: 16_640,
+      outputTokens: 11,
+      reasoningOutputTokens: 0,
+      percent: 1.7769,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 33_645,
+          cachedInputTokens: 20_992,
+          outputTokens: 48,
+          reasoningTokens: 0,
+          usageStatus: 'complete',
+        },
+        session: {
+          inputTokens: 33_645,
+          cachedInputTokens: 20_992,
+          outputTokens: 48,
+          reasoningTokens: 0,
+          turns: 1,
+        },
+      },
+    })).toEqual({
+      shortLabel: '2%',
+      percent: 2,
+      detailLines: [
+        '已用 16,881 / 950,000 tokens',
+        '输入 16,870（提示缓存 16,640）',
+        '输出 11（思考 0）',
+        '提示缓存命中率 98.64%（最近一次响应 16,640 / 16,870 输入 tokens）',
+        '本轮累计：输入 33,645（提示缓存 20,992，命中率 62.39%） · 输出 48',
+      ],
+    });
+
+    // Missing status also counts as complete for first-turn deduplication.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, reasoningTokens: 0 },
+        session: { turns: 1, inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    // Empty-string status is not treated as complete: the turn is marked and not deduplicated.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, usageStatus: '' },
+        session: { turns: 1, inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计（未知状态）：输入 100（提示缓存 50） · 输出 10',
+      '会话累计 1 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    // session without latestTurn still renders; no current-turn line is invented.
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 500,
+      maxTokens: 1_000,
+      inputTokens: 200,
+      cachedInputTokens: 20,
+      outputTokens: 5,
+      source: 'providerThread',
+      usageBreakdown: {
+        session: {
+          inputTokens: 200,
+          cachedInputTokens: 20,
+          outputTokens: 5,
+          turns: 1,
+        },
+      },
+    }).detailLines).toEqual([
+      '已用 500 / 1,000 tokens',
+      '输入 200（提示缓存 20）',
+      '输出 5',
+      '提示缓存命中率 10.00%（20 / 200 输入 tokens）',
+      '会话累计 1 轮：输入 200（提示缓存 20，命中率 10.00%） · 输出 5',
+    ]);
+  });
+
+  it('includes positive reasoning, omits zero, and labels non-complete statuses', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 32_047,
+      inputTokens: 32_047,
+      cachedInputTokens: 11_257,
+      outputTokens: 67,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 32_047,
+          cachedInputTokens: 11_257,
+          outputTokens: 67,
+          reasoningTokens: 18,
+          usageStatus: 'complete',
+        },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 32,047（提示缓存 11,257，命中率 35.13%） · 输出 67（思考 18）');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          reasoningTokens: 0,
+        },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 100（提示缓存 50，命中率 50.00%） · 输出 10');
+
+    const partialLines = formatContextUsage({
+      status: 'available',
+      usedTokens: 220,
+      inputTokens: 200,
+      cachedInputTokens: 10,
+      outputTokens: 20,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 32_047,
+          cachedInputTokens: 11_257,
+          outputTokens: 67,
+          reasoningTokens: 18,
+          usageStatus: 'partial',
+        },
+        session: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          turns: 1,
+        },
+      },
+    }).detailLines;
+    expect(partialLines.at(-2)).toBe('本轮累计（部分上报）：输入 32,047（提示缓存 11,257） · 输出 67（思考 18）');
+    expect(partialLines.at(-2)).not.toContain('命中率');
+    expect(partialLines.at(-1)).toBe('会话累计 1 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10');
+
+    // Even when a non-complete latestTurn has the same numbers as a 1-turn session, keep the session line.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, usageStatus: 'partial' },
+        session: { turns: 1, inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计（部分上报）：输入 100（提示缓存 50） · 输出 10',
+      '会话累计 1 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    // Unavailable shows only the status, and sessions from completed turns still render.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 50,
+          cachedInputTokens: 5,
+          outputTokens: 5,
+          usageStatus: 'unavailable',
+        },
+        session: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          turns: 2,
+        },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计：未上报',
+      '会话累计 2 轮：输入 100（提示缓存 50，命中率 50.00%） · 输出 10',
+    ]);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { usageStatus: 'unavailable' },
+      },
+    }).detailLines).toEqual(['已用 100 tokens', '本轮累计：未上报']);
+
+    const unknownStatusLine = formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          usageStatus: 'degraded',
+        },
+      },
+    }).detailLines.at(-1);
+    expect(unknownStatusLine).toBe('本轮累计（未知状态）：输入 100（提示缓存 50）');
+    expect(unknownStatusLine).not.toContain('degraded');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 50,
+          outputTokens: 10,
+          usageStatus: '',
+        },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计（未知状态）：输入 100（提示缓存 50） · 输出 10');
+  });
+
+  it('omits ratio for zero input or cached above input, skips missing parts, and requires turns > 0', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 100,
+      inputTokens: 0,
+      cachedInputTokens: 5,
+    }).detailLines).toEqual(['已用 100 tokens', '输入 0（提示缓存 5）']);
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 100,
+      inputTokens: 100,
+      cachedInputTokens: 200,
+    }).detailLines).toEqual(['已用 100 tokens', '输入 100（提示缓存 200）']);
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 100,
+      inputTokens: 100,
+      cachedInputTokens: -1,
+    }).detailLines).toEqual(['已用 100 tokens', '输入 100（提示缓存 -1）']);
+
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 5,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 5 },
+        session: { turns: 2, inputTokens: 0, cachedInputTokens: 0, outputTokens: 5 },
+      },
+    }).detailLines).toEqual([
+      '已用 0 tokens',
+      '输入 0（提示缓存 0）',
+      '输出 5',
+      '本轮累计：输入 0（提示缓存 0） · 输出 5',
+      '会话累计 2 轮：输入 0（提示缓存 0） · 输出 5',
+    ]);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, cachedInputTokens: 200, outputTokens: 5 },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 100（提示缓存 200） · 输出 5');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 1_000 },
+        session: { turns: 2, inputTokens: 1_000 },
+      },
+    }).detailLines.slice(-2)).toEqual([
+      '本轮累计：输入 1,000',
+      '会话累计 2 轮：输入 1,000',
+    ]);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { turns: 2, inputTokens: 100, cachedInputTokens: 200, outputTokens: 5 },
+      },
+    }).detailLines.at(-1)).toBe('会话累计 2 轮：输入 100（提示缓存 200） · 输出 5');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { outputTokens: 20, usageStatus: 'partial' },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计（部分上报）：输出 20');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { reasoningTokens: 5 },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：思考 5');
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { inputTokens: 100, outputTokens: 10 },
+      },
+    }).detailLines.at(-1)).toBe('本轮累计：输入 100 · 输出 10');
+
+    // Empty/valueless breakdowns and non-positive turns render no extra lines.
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: {},
+        session: { turns: 2 },
+      },
+    }).detailLines).toEqual(['已用 100 tokens']);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { turns: 0, inputTokens: 5 },
+      },
+    }).detailLines).toEqual(['已用 100 tokens']);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { inputTokens: 5 },
+      },
+    }).detailLines).toEqual(['已用 100 tokens']);
+
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        session: { turns: 2, outputTokens: 20 },
+      },
+    }).detailLines.at(-1)).toBe('会话累计 2 轮：输出 20');
+  });
+
+  it('keeps unknown and undefined states unchanged and leaves the gauge percentage untouched', () => {
+    const unknown = { shortLabel: '—', detailLines: ['当前会话暂无上下文窗口用量数据'] };
+    expect(formatContextUsage(undefined)).toEqual(unknown);
+    expect(formatContextUsage({ status: 'unknown' })).toEqual(unknown);
+    expect(formatContextUsage({
+      status: 'unknown',
+      usageBreakdown: { latestTurn: { inputTokens: 5, usageStatus: 'partial' } },
+    })).toEqual(unknown);
+
+    const gauge = formatContextUsage({
+      status: 'available',
+      usedTokens: 18_420,
+      maxTokens: 950_000,
+      inputTokens: 18_411,
+      cachedInputTokens: 18_391,
+      percent: 1.9389,
+      source: 'providerTurn',
+      usageBreakdown: {
+        latestTurn: { inputTokens: 33_645, cachedInputTokens: 20_992, outputTokens: 48 },
+        session: { turns: 2, inputTokens: 33_530, cachedInputTokens: 18_580, outputTokens: 17 },
+      },
+    });
+    expect(gauge.shortLabel).toBe('2%');
+    expect(gauge.percent).toBe(2);
+    expect(formatContextUsage({ status: 'available', usedTokens: 4_096 })).toEqual({
+      shortLabel: '4096',
+      detailLines: ['已用 4,096 tokens'],
+    });
   });
 });

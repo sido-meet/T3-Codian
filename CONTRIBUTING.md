@@ -1,106 +1,131 @@
-# Obsidian T3 Code 贡献指南 (CONTRIBUTING)
+# Contributing to T3-Codian
 
-感谢你关注并参与 **Obsidian T3 Code** 的建设。为了保证代码库的高可靠性、结构清晰与知识沉淀，所有人类开发者与 AI Agent 均须严格遵守本贡献指南。
+Thanks for your interest in T3-Codian (Obsidian plugin ID `t-three-codian`), an Obsidian-native Agent client built on T3 Code. This repository contains the plugin source, tests, release scripts, and documentation. Chinese-language reports and descriptions are welcome.
 
----
+> **Security issues:** do not open a public issue with exploit details. Follow [SECURITY.md](SECURITY.md) instead.
 
-## 1. 核心协作原则
+## Ground rules
 
-1. **零主干直接提交**：`main` 分支是神圣的稳定分支，禁止向 `main` 分支直接推送功能代码。
-2. **严禁 Force Push**：不得对公共分支执行强制推送（`git push --force`）。
-3. **安全第一**：严禁提交真实 Obsidian Vault 笔记内容、API Token、私钥或任何非公开配置。
-4. **规范驱动**：AI Agent 贡献必须遵循 [AGENTS.md](file:///E:/Projects/T3-Codian/AGENTS.md) 规定的 15 条核心准则。
+1. **Never push to `main` directly.** All work happens on short-lived feature branches; `main` only receives reviewed pull requests merged by the repository owner.
+2. **Never force-push** to any shared branch.
+3. **Protect user data.** Never commit real Obsidian vault content, tokens, API keys, or T3 pairing codes. Reproduce issues with an isolated test vault (for example a throwaway `test-vault` folder you create locally; it is gitignored) and synthetic fixtures.
+4. **Define acceptance criteria and a plan first.** Each change should state what "done" means in measurable, testable terms before code is written.
+5. **AI agents follow [AGENTS.md](AGENTS.md)** (written in Chinese; it is the repository's normative 15-rule engineering guide). AI agents must not merge pull requests, create tags, or publish releases.
+6. **Independent review.** Every functional change receives a review from someone who did not implement it before it is proposed for merge.
 
----
+## Branching and workflow
 
-## 2. 分支模型与工作流
+We use trunk-based development with short-lived branches created from the latest `main`.
 
-我们采用 **Trunk-Based with Short-Lived Feature Branches** 模式：
+| Prefix | Use for |
+| --- | --- |
+| `feat/<issue-id>-<short-description>` | New features |
+| `fix/<issue-id>-<short-description>` | Bug fixes |
+| `refactor/<short-description>` | Code restructuring without behavior change |
+| `docs/<short-description>` | Documentation updates |
+| `chore/<short-description>` | Build, tooling, and maintenance |
 
-```text
-main ───────────────────────────────●─────────────────────●──────►
-        \                         /                     /
-         \── feat/issue-12-chat ──/                     /
-          \                                            /
-           \────────────── fix/issue-15-leak ─────────/
+Typical flow: open or reference an issue → create a branch from `main` → write tests first → run all five quality gates below → open a pull request with real command output → the repository owner reviews and merges.
+
+## Development setup
+
+Prerequisites: **Node.js 22** (the version used by CI) and npm.
+
+```bash
+npm ci
 ```
 
-1. **新建分支**：基于最新的 `main` 创建短生命周期特性分支或使用 Git Worktree：
-   - 功能开发：`feat/<issue-id>-<slug>`
-   - 缺陷修复：`fix/<issue-id>-<slug>`
-   - 文档补充：`docs/<slug>`
-   - 构建维护：`chore/<slug>`
-2. **本地测试与验证**：编写测试用例，确保 `npm test` 与 `npm run build` 均无警告无报错通过。
-3. **发起审查**：通过自动化工具或审查 Agent 进行独立 Code Review。
-4. **提交 PR**：发起 GitHub Pull Request，填写完整的上下文与验收验证证据。
-5. **最终合并**：由仓库所有者（用户）审查确认后完成合并，Agent **无权**自行合并。
+## Testing and quality gates
 
----
+Run all five commands locally before opening a pull request. CI runs the same commands on both `ubuntu-latest` and `windows-latest`.
 
-## 3. 提交规范 (Conventional Commits)
+| Command | What it checks |
+| --- | --- |
+| `npm run typecheck` | TypeScript type checking |
+| `npm run lint` | ESLint across the source and tests |
+| `npm run lint:obsidian` | Obsidian community plugin guidelines lint |
+| `npm run test:coverage` | Vitest suite with coverage thresholds |
+| `npm run build` | Production bundle (`main.js`) |
 
-提交信息应采用业界标准的 Conventional Commits 格式：
+CI additionally runs:
+
+- `npm audit --omit=dev --audit-level=high` to fail on high-severity vulnerabilities in production dependencies;
+- an artifact presence check that `main.js`, `manifest.json`, and `styles.css` exist after the build;
+- a stray-gitlink guard that rejects mode `160000` entries before `npm ci` (see [Releases](#releases-maintainers-only)).
+
+Rules:
+
+- **TDD / red-green.** New behavior and bug fixes need automated tests. Bug fixes must include a test that fails before the fix and passes after it.
+- **No skipped or no-op tests.** Do not comment out tests, skip suites, or write assertions that cannot fail to make a gate pass.
+- **No unverified claims.** Do not report a task as complete without running the gates and pasting their real output.
+- **No new runtime dependencies** without prior discussion in the issue. The plugin ships a single `main.js`; dependencies must be bundled or avoided.
+- **Bundle budget.** `main.js` must stay under the 288 KiB hard gate; see [ADR 0009](docs/adr/0009-bundle-budget-288kib.md).
+- **Windows note:** run `npm run test:coverage` from PowerShell. Under Git Bash, drive-letter casing can make coverage report duplicate entries and miss the thresholds.
+
+## Commit messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/):
 
 ```text
 <type>(<scope>): <short description>
 
-[optional longer body explaining 'why', not 'what']
+[optional body explaining why]
 
-[optional issue reference: Closes #123]
+[optional footer, e.g. Closes #123]
 ```
 
-**常用 Type**：
-- `feat`: 新增功能
-- `fix`: 修复缺陷
-- `docs`: 文档变更
-- `refactor`: 代码重构（不增减功能、不修复缺陷）
-- `test`: 增加或修改测试用例
-- `chore`: 构建系统、依赖更新或辅助工具调整
+Types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`.
 
----
+## Pull requests
 
-## 4. 质量红线与测试标准
+- Keep each pull request focused on one issue or closely related change.
+- Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) and paste the real output of all five quality-gate commands.
+- Reference the issue with `Closes #N` or `Related #N`.
+- Update [docs/STATUS.md](docs/STATUS.md) when the change completes a stage, milestone, or key task.
+- Behavior that can write to a vault must happen only after explicit user action; diffs must not contain vault content or secrets.
+- AI-agent contributions require an independent review before the pull request is opened. AI agents must not merge pull requests.
+- Wait for CI to pass on both platforms before requesting review.
 
-- **拒绝无测试代码**：核心业务逻辑、协议解析与状态机迁移必须覆盖自动化单元测试。
-- **真实复现**：修复 Bug 时，提交必须包含先失败后修复的测试证明。
-- **完工确认**：任何功能宣称完成前，必须依据验收标准逐条对照自查。
+## Releases (maintainers only)
 
----
+Only the repository owner creates tags and publishes releases. Contributors and AI agents must not create tags, publish GitHub Releases, or publish to npm or the Obsidian community directory.
 
-## 5. 发布流程
-
-发布由仓库所有者执行，Agent **不自行打 tag 或发布 Release**。
-
-1. 在 `main` 上完成并合入功能分支，确认 `main` 的 CI 为绿色。
-2. 确认 `CHANGELOG.md` 中存在与目标版本对应的小节（`## [x.y.z] - <日期>`）。Release 正文直接取自该小节。
-   - 该小节的日期会原样出现在 GitHub Release 中，若发布日与 `<日期>` 不一致，先改再打 tag。
-   - 标为 `Unreleased` 或 `Not published` 的小节会被脚本拒绝，避免误发布占位内容。
-3. 本地自检（与 `.github/workflows/release.yml` 同源）：
+1. Merge the approved pull request into `main` and confirm CI is green.
+2. Make `manifest.json` and `package.json` versions agree and bump them to `x.y.z`; update `versions.json` if `minAppVersion` changes (tests require the current version to map to `minAppVersion`).
+3. In `CHANGELOG.md`, ensure the section header is `## [x.y.z] - <date>`. The heading and date are copied verbatim into the GitHub Release body, so fix the date before tagging if needed. `scripts/release-notes.mjs` rejects sections titled `Unreleased` or `Not published`, missing sections, empty sections, and heading-only sections.
+4. Run the local pre-flight checks (the same ones used by the release workflow):
 
    ```bash
    npm run build
-   node scripts/verify-bundle.mjs x.y.z     # 校验包体上限、obsidian external、tag 与 manifest 版本一致
-   node scripts/release-notes.mjs x.y.z      # 生成 Release 正文，确认 CHANGELOG 有对应小节
+   node scripts/verify-bundle.mjs x.y.z
+   node scripts/release-notes.mjs x.y.z
    ```
 
-   > 不带输出路径时 Release 正文写入系统临时目录，不会在仓库根目录留下未跟踪文件。命令按 Git Bash 书写；PowerShell 下 `npm run build` 与两个 `node` 命令完全一致，可直接运行。
-
-4. 打附注 tag 并推送，触发 Release 工作流：
+   `verify-bundle.mjs` checks that `main.js` exists and is below 294,912 bytes, that `obsidian` stays external, that `manifest.json` and `package.json` versions match, and that the tag (when present) equals `x.y.z` and matches the manifest. `release-notes.mjs` writes the release body to a temporary directory when no output path is given, leaving no untracked files in the repository root. The commands are identical in Git Bash and PowerShell.
+5. Create an annotated tag and push it to trigger the release workflow:
 
    ```bash
-   git tag -a x.y.z -m "T3-Codian x.y.z - <一句话摘要>"
+   git tag -a x.y.z -m "T3-Codian x.y.z - <one-line summary>"
    git push origin x.y.z
    ```
 
-   工作流会重新构建、校验 tag、上传 `main.js` / `manifest.json` / `styles.css` 并创建 GitHub Release。
+   The workflow rebuilds, verifies the tag, generates the release notes, creates the GitHub Release, and uploads `main.js`, `manifest.json`, and `styles.css`.
+6. Add or update the release report for that version in [docs/releases/](docs/releases/) and record the artifact sizes and SHA-256 hashes shown on the Release page.
 
-5. 核对 [docs/releases/](docs/releases) 中对应版本的发布报告，把产物字节数与 SHA-256 更新为 Release 页面上的实际值。
+**Stray gitlink warning:** a mode `160000` entry on `main` without a `.gitmodules` entry makes `actions/checkout` fail with exit code 128 and aborts the release workflow. Check before tagging:
 
-> 若 `main` 上仍存在被误提交的 gitlink（Git Bash：`git ls-files -s | awk '$1 == 160000'`；PowerShell：`git ls-files -s | Where-Object { $_ -match '^160000' }`），`actions/checkout` 会以退出码 128 中止，Release 工作流也会失败，必须先修复再打 tag。
+```bash
+# Git Bash
+git ls-files -s | awk '$1 == 160000'
 
----
+# Windows PowerShell
+git ls-files -s | Where-Object { $_ -match '^160000' }
+```
 
-## 6. 问题反馈与功能建议
+Fix any stray gitlink before tagging.
 
-- 优先在 GitHub Issues 中提出讨论。
-- 架构层面的重大决策，请参阅并提议新的 [Architecture Decision Record (ADR)](file:///E:/Projects/T3-Codian/docs/adr/README.md)。
+## Issues and feature requests
+
+- Use the GitHub issue templates (bug report or feature request).
+- Report security vulnerabilities through [SECURITY.md](SECURITY.md), never in a public issue with exploit details.
+- For significant architecture or protocol decisions, propose an [Architecture Decision Record (ADR)](docs/adr/README.md).

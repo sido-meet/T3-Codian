@@ -607,7 +607,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       const snapshot = sanitizeSessionSnapshot(raw, key);
       if (snapshot) sessionSnapshots.set(key, snapshot);
     });
-    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot } as unknown as ObsidianT3CodePlugin;
+    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot, manifest: { id: 't-three-codian' } } as unknown as ObsidianT3CodePlugin;
     const view = new ObsidianT3CodeView({} as WorkspaceLeaf, plugin, factory);
     const viewStub = view as unknown as {
       app: unknown;
@@ -722,6 +722,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(vBanner.hidden).toBe(false);
     expect(vBanner.getAttribute('data-tone')).toBe('warning');
     expect(vBanner.querySelector('a')?.getAttribute('href')).toBe('https://app.t3.codes/threads/th-vault');
+    // Generic RPC Vault block has no settings action; only the link is offered.
+    expect(vaultView.root.querySelector('.t3c-banner-settings')!.hidden).toBe(true);
     const sendBtn = vaultView.root.querySelector('.t3c-send-btn')!;
     expect(sendBtn.disabled).toBe(true);
 
@@ -2656,6 +2658,126 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('neutralizes untrusted Markdown when inserting a history reply and keeps the target-switch guard (BL-007)', async () => {
+    const threadA = makeThread({ threadId: 'th-hist-sec', title: '安全历史', updatedAt: '2026-12-17T10:00:00Z' });
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    cliMocks.readThread.mockResolvedValue({
+      thread: threadA,
+      messages: [{ role: 'assistant', text: '看 ![[Private.md]] 和 [点我](javascript:alert(1))' }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 1, ch: 0 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-preview')?.textContent.includes('(blocked embed: Private.md)') === true);
+    const preview = root.querySelector('.t3c-rp-preview')!;
+    expect(preview.textContent).toContain('(blocked link)');
+    expect(preview.textContent).not.toContain('![[Private.md]]');
+    expect(preview.textContent).not.toContain('javascript:');
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('.t3c-rp-insert')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith('看 (blocked embed: Private.md) 和 点我 (blocked link)', cursor);
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('已插入历史回复到当前光标处（已中性化 2 处不安全内容，Ctrl+Z 可撤销）。');
+    const palette = root.querySelector('.t3c-reply-palette')!;
+    expect(palette.hidden).toBe(true);
+
+    // Target note changed while palette is open with a dangerous reply -> refuse insert before writing
+    replaceSpy.mockClear();
+    const beforeGuard = notices.length;
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    activeView.file = { path: 'other.md', name: 'other.md', basename: 'other' } as never;
+    root.querySelector('.t3c-rp-insert')!.click();
+    await flush();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(palette.hidden).toBe(true);
+    expect(notices).toHaveLength(beforeGuard + 1);
+    expect(notices.at(-1)).toBe('目标笔记已切换，已取消插入。');
+    await view.onClose();
+  });
+
+  it('neutralizes untrusted Markdown when inserting a history reply with Enter (BL-007)', async () => {
+    const raw = '<script>alert(1)</script>\n\n```dataviewjs\ndv.io.load("Secret")\n```\n\n正常结尾';
+    const expected = '&lt;script>alert(1)&lt;/script>\n\n```text\ndv.io.load("Secret")\n```\n\n正常结尾';
+    const thread = makeThread({ threadId: 'th-hist-enter', title: '回车安全', updatedAt: '2026-12-17T09:00:00Z' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [{ role: 'assistant', text: raw }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 5, ch: 1 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('.t3c-rp-search')!.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith(expected, cursor);
+    const inserted = replaceSpy.mock.calls[0]![0] as string;
+    expect(inserted).not.toContain('<script');
+    expect(inserted).not.toContain('dataviewjs');
+    expect(inserted).toContain('正常结尾');
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('已插入历史回复到当前光标处（已中性化 3 处不安全内容，Ctrl+Z 可撤销）。');
+    expect(root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('refuses to insert an oversized history reply, keeps the palette open, and never calls replaceRange (BL-007)', async () => {
+    const raw = '![[Secret.md]]\n' + 'x'.repeat(40_001);
+    const thread = makeThread({ threadId: 'th-hist-huge', title: '超长历史', updatedAt: '2026-12-17T08:00:00Z' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [{ role: 'assistant', text: raw }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    activeView.editor.getCursor = () => ({ line: 0, ch: 0 });
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    const palette = root.querySelector('.t3c-reply-palette')!;
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('.t3c-rp-insert')!.click();
+    await flush();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(palette.hidden).toBe(false);
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('回复超过 40,000 字符，未插入；请复制后分段插入。');
+    expect(notices.at(-1)).not.toContain('已插入');
+
+    // Enter path also refuses without closing the palette
+    root.querySelector('.t3c-rp-search')!.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    await flush();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(palette.hidden).toBe(false);
+    expect(notices).toHaveLength(before + 2);
+    expect(notices.at(-1)).toBe('回复超过 40,000 字符，未插入；请复制后分段插入。');
+    await view.onClose();
+  });
+
   it('offers starter prompts, auto-grows the composer, opens history via the search command and enriches session rows', async () => {
     const thread = makeThread({ threadId: 'th-1', title: '知识库治理', updatedAt: '2026-11-27T11:45:00Z' });
     cliMocks.listThreads.mockResolvedValue([thread]);
@@ -3100,6 +3222,51 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await unlocked.view.onClose();
   });
 
+  it('honors the high-risk toggle for an existing non-approval thread when T3 项目目录 is left empty', async () => {
+    const autoThread = makeThread({ threadId: 'th-auto-vault', runtimeMode: 'auto', projectId: 'proj-1' });
+    const detail = {
+      thread: autoThread,
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [],
+      contextUsage: { status: 'unknown' as const },
+      runIds: [],
+      lastSequence: 0,
+      synchronized: true,
+    };
+    const createAutoHarness = (allowVaultNonApproval: boolean) => createRpcHarness({
+      threads: [autoThread],
+      detail,
+      settings: { projectPath: '', allowVaultNonApproval },
+    });
+
+    const locked = createAutoHarness(false);
+    await locked.view.onOpen();
+    await waitReady(locked.view);
+    await (locked.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
+    await flush();
+    const lockedDraft = locked.root.querySelector('.t3c-textarea')!;
+    lockedDraft.value = '锁定状态不应可发';
+    lockedDraft.dispatchEvent(new FakeEvent('input'));
+    expect(locked.root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    await locked.view.onClose();
+
+    const unlocked = createAutoHarness(true);
+    await unlocked.view.onOpen();
+    await waitReady(unlocked.view);
+    await (unlocked.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
+    await flush();
+    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    draft.value = '继续自动模式';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sendBtn = unlocked.root.querySelector('.t3c-send-btn')!;
+    expect(sendBtn.disabled).toBe(false);
+    sendBtn.click();
+    await waitUntil(() => (unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
+    expect((unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
+    await unlocked.view.onClose();
+  });
+
   it('opens an inline @ mention popover with filtering, keyboard selection, dedupe and draft cleanup (#40)', async () => {
     const { view, root, doc, app } = setupView();
     const currentFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
@@ -3249,6 +3416,202 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(nextDetails[1]!.textContent).toContain('npm test');
     expect(nextDetails[1]!.textContent).toContain('all green');
     await h.view.onClose();
+  });
+
+  it('neutralizes untrusted Markdown when inserting a whole assistant reply (BL-007)', async () => {
+    const raw = '要点：![[Secret.md]]\n\n![track](https://evil.example/p.png)\n\n```dataviewjs\nawait dv.io.load("Secret.md")\n```';
+    const expected = '要点：(blocked embed: Secret.md)\n\ntrack (blocked image)\n\n```text\nawait dv.io.load("Secret.md")\n```';
+    const thread = makeThread({ threadId: 'th-sec', title: '安全回复' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: raw }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 2, ch: 4 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelectorAll('.t3c-msg-actions').length === 1);
+    await flush();
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith(expected, cursor);
+    const inserted = replaceSpy.mock.calls[0]![0] as string;
+    expect(inserted).not.toContain('![[Secret.md]]');
+    expect(inserted).not.toContain('dataviewjs');
+    expect(inserted).toContain('要点：');
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('已插入当前光标处（已中性化 3 处不安全内容，Ctrl+Z 可撤销）。');
+    await view.onClose();
+  });
+
+  it('neutralizes embeds, images, fences, raw HTML, unsafe links, inline Dataview, Templater and currency embeds when inserting a whole reply (BL-007)', async () => {
+    const raw = [
+      '要点：![[Secret]] 与 ![x](https://evil.example/p.png)',
+      '',
+      '```dataviewjs',
+      'dv.pages()',
+      '```',
+      '',
+      '<script>alert(1)</script> 与 [x](javascript:alert(1))',
+      '',
+      '[![a](https://evil.example/p.png)](https://example.com)',
+      '',
+      '`$= dv.pages()` 与 <% tp.file.title %>',
+      '',
+      '价格 $5 ![[Secret]] $10',
+    ].join('\n');
+    const expected = [
+      '要点：(blocked embed: Secret) 与 x (blocked image)',
+      '',
+      '```text',
+      'dv.pages()',
+      '```',
+      '',
+      '&lt;script>alert(1)&lt;/script> 与 x (blocked link)',
+      '',
+      '[a (blocked image)](https://example.com)',
+      '',
+      '`\\$= dv.pages()` 与 &lt;% tp.file.title %>',
+      '',
+      '价格 $5 (blocked embed: Secret) $10',
+    ].join('\n');
+    const thread = makeThread({ threadId: 'th-sec-all', title: '全量安全回复' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: raw }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 0, ch: 0 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelectorAll('.t3c-msg-actions').length === 1);
+    await flush();
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith(expected, cursor);
+    const inserted = replaceSpy.mock.calls[0]![0] as string;
+    expect(inserted).not.toContain('![[Secret]]');
+    expect(inserted).not.toContain('javascript:');
+    expect(inserted).not.toContain('dataviewjs');
+    expect(inserted).not.toContain('<script');
+    expect(inserted).not.toContain('`$=');
+    expect(inserted).not.toContain('<%');
+    expect(inserted).toContain('要点：');
+    expect(inserted).toContain('价格 $5');
+    expect(inserted).toContain('`\\$= dv.pages()`');
+    expect(inserted).toContain('&lt;% tp.file.title %>');
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('已插入当前光标处（已中性化 10 处不安全内容，Ctrl+Z 可撤销）。');
+    await view.onClose();
+  });
+
+  it('neutralizes constructs formed only after joining consecutive assistant paragraphs (BL-007)', async () => {
+    const thread = makeThread({ threadId: 'th-join', title: '跨段回复' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [
+        { role: 'user', text: '问' },
+        { role: 'assistant', text: '前缀 ![' },
+        { role: 'assistant', text: 'alt](https://evil.example/a.png) 后缀' },
+      ],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 0, ch: 0 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelectorAll('.t3c-msg-actions').length === 1);
+    await flush();
+    const rows = root.querySelectorAll('.t3c-msg');
+    expect(rows[1]!.querySelector('.t3c-msg-actions')).toBeNull();
+    expect(rows[2]!.querySelector('.t3c-msg-actions')).not.toBeNull();
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    rows[2]!.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith('前缀 alt (blocked image) 后缀', cursor);
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('已插入当前光标处（已中性化 1 处不安全内容，Ctrl+Z 可撤销）。');
+    await view.onClose();
+  });
+
+  it('keeps benign whole-reply insertion byte-identical with the existing notice (BL-007)', async () => {
+    const benign = '建议保留 **重点** 与 [文档](https://example.com) 和 `code` 与 $a < b$';
+    const thread = makeThread({ threadId: 'th-benign', title: '良性回复' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: benign }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const cursor = { line: 1, ch: 2 };
+    activeView.editor.getCursor = () => cursor;
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelectorAll('.t3c-msg-actions').length === 1);
+    await flush();
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
+    await flush();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith(benign, cursor);
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('已插入当前光标处（Ctrl+Z 可撤销）。');
+    expect(notices.at(-1)).not.toContain('中性化');
+    await view.onClose();
+  });
+
+  it('refuses to insert an oversized whole reply and never calls replaceRange (BL-007)', async () => {
+    const raw = '![[Secret.md]]\n' + 'x'.repeat(40_001);
+    const thread = makeThread({ threadId: 'th-huge', title: '超长回复' });
+    cliMocks.listThreads.mockResolvedValue([thread]);
+    cliMocks.readThread.mockResolvedValue({
+      thread,
+      messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: raw }],
+    });
+    const { view, root, app } = setupView();
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    activeView.editor.getCursor = () => ({ line: 0, ch: 0 });
+    const replaceSpy = vi.spyOn(activeView.editor, 'replaceRange');
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
+    await waitUntil(() => root.querySelectorAll('.t3c-msg-actions').length === 1);
+    await flush();
+    const notices = (Notice as unknown as { messages: string[] }).messages;
+    const before = notices.length;
+    root.querySelector('[aria-label="插入整条回复到当前光标处"]')!.click();
+    await flush();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(notices).toHaveLength(before + 1);
+    expect(notices.at(-1)).toBe('回复超过 40,000 字符，未插入；请复制后分段插入。');
+    expect(notices.at(-1)).not.toContain('已插入');
+    await view.onClose();
   });
 
   it('switches composer placeholder by layout and keeps shortcut hints readable (#43)', async () => {
@@ -3459,6 +3822,311 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
     expect(draft.value).toBe('');
+    await view.onClose();
+  });
+
+  it('reports an unreadable attachment as unavailable instead of a budget overflow and blocks sending', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app } = setupView();
+    const currentFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
+    const missingFile = { path: 'Missing.md', name: 'Missing.md', basename: 'Missing' };
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [currentFile, missingFile];
+    (app.vault as unknown as { cachedRead: (file: unknown) => Promise<string> }).cachedRead = async (file) => {
+      if ((file as { path?: string }).path === 'Missing.md') throw new Error('ENOENT');
+      return '';
+    };
+    await view.onOpen();
+    await waitReady(view);
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '';
+    draft.selectionStart = 0;
+    draft.selectionEnd = 0;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    draft.value = '@';
+    draft.selectionStart = 1;
+    draft.selectionEnd = 1;
+    draft.dispatchEvent(new FakeEvent('input'));
+    draft.value = '@mis';
+    draft.selectionStart = 4;
+    draft.selectionEnd = 4;
+    draft.dispatchEvent(new FakeEvent('input'));
+    const mentionItems = root.querySelectorAll('.t3c-mention-item');
+    expect(mentionItems).toHaveLength(1);
+    expect(mentionItems[0]!.getAttribute('data-path')).toBe('Missing.md');
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+    const chips = root.querySelectorAll('.t3c-context-chip');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.textContent).toContain('Missing.md');
+
+    draft.value = '这条提问不应被发送';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => (root.querySelector('.t3c-banner-text')?.textContent ?? '').includes('无法读取'));
+
+    const tab = (view as unknown as {
+      activeTab: { contextPack?: { unavailableCount: number; omittedCount: number } };
+    }).activeTab;
+    expect(tab.contextPack?.unavailableCount).toBe(1);
+    expect(tab.contextPack?.omittedCount).toBe(0);
+    const bannerText = root.querySelector('.t3c-banner-text')?.textContent ?? '';
+    expect(bannerText).toContain('1 条上下文无法读取');
+    expect(bannerText).not.toContain('预算');
+    expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    const chip = root.querySelector('.t3c-context-chip')!;
+    expect(chip.textContent).toContain('不可用');
+    expect(chip.title).toContain('无法读取');
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    expect(cliMocks.sendTurn).not.toHaveBeenCalled();
+    await view.onClose();
+  });
+
+  it('fails closed for new CLI-fallback sessions on an overlapping Vault unless the high-risk toggle is on', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const locked = setupView({ projectPath: vaultDir });
+    await locked.view.onOpen();
+    await waitReady(locked.view);
+    const lockedDraft = locked.root.querySelector('.t3c-textarea')!;
+    lockedDraft.value = 'CLI 重叠项目新会话';
+    lockedDraft.dispatchEvent(new FakeEvent('input'));
+    const lockedSend = locked.root.querySelector('.t3c-send-btn')!;
+    expect(lockedSend.disabled).toBe(true);
+    expect(lockedSend.title).toContain('CLI 降级模式无法为重叠 Vault 的新会话保证');
+    const bannerText = locked.root.querySelector('.t3c-banner-text')?.textContent ?? '';
+    expect(bannerText).toContain('CLI');
+    expect(bannerText).toContain('需要审批');
+    const permChip = locked.root.querySelector('.t3c-perm-chip')!;
+    expect(permChip.textContent).toContain('受限');
+    expect(permChip.getAttribute('aria-label')).toContain('CLI 降级模式');
+    permChip.click();
+    await flush();
+    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('发送已禁用');
+    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('CLI 降级模式');
+    expect(locked.root.querySelector('.t3c-workspace-scope')?.textContent).toContain('CLI 受限');
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    await locked.view.onClose();
+
+    // An empty T3 项目目录 resolves to the Vault root, so it is blocked the same way.
+    const lockedRoot = setupView({ projectPath: '' });
+    await lockedRoot.view.onOpen();
+    await waitReady(lockedRoot.view);
+    const rootDraft = lockedRoot.root.querySelector('.t3c-textarea')!;
+    rootDraft.value = '空目录 CLI 新会话';
+    rootDraft.dispatchEvent(new FakeEvent('input'));
+    expect(lockedRoot.root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    await lockedRoot.view.onClose();
+
+    // An existing approval-required CLI thread on the overlapping Vault can still send.
+    const approvalThread = makeThread({ threadId: 'th-cli-approval', runtimeMode: 'approval-required', projectId: 'proj-1' });
+    cliMocks.listThreads.mockResolvedValue([approvalThread]);
+    cliMocks.readThread.mockResolvedValue({ thread: approvalThread, messages: [] });
+    cliMocks.sendTurn.mockClear();
+    const existing = setupView({ projectPath: vaultDir });
+    await existing.view.onOpen();
+    await waitReady(existing.view);
+    await (existing.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(approvalThread);
+    await flush();
+    const existingDraft = existing.root.querySelector('.t3c-textarea')!;
+    existingDraft.value = '已有审批线程继续发送';
+    existingDraft.dispatchEvent(new FakeEvent('input'));
+    const existingSend = existing.root.querySelector('.t3c-send-btn')!;
+    expect(existingSend.disabled).toBe(false);
+    existingSend.click();
+    await waitUntil(() => cliMocks.sendTurn.mock.calls.length > 0);
+    await existing.view.onClose();
+
+    cliMocks.startThread.mockClear();
+    const unlocked = setupView({ projectPath: vaultDir, allowVaultNonApproval: true });
+    await unlocked.view.onOpen();
+    await waitReady(unlocked.view);
+    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    draft.value = '允许高风险后发送';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sendBtn = unlocked.root.querySelector('.t3c-send-btn')!;
+    expect(sendBtn.disabled).toBe(false);
+    sendBtn.click();
+    await waitUntil(() => cliMocks.startThread.mock.calls.length > 0);
+    await unlocked.view.onClose();
+  });
+
+  it('marks a missing pinned knowledge binding as unavailable instead of silently dropping it', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 100,
+      activeIndex: 0,
+      tabs: [{ draft: '继续项目', notePaths: [], knowledgeBinding: { mode: 'pinned', notePath: 'Pinned.md' } }],
+    }]]);
+    const { view, root } = setupView({}, undefined, snapshots);
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    expect(draft.value).toBe('继续项目');
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => (root.querySelector('.t3c-banner-text')?.textContent ?? '').includes('无法读取'));
+
+    const tab = (view as unknown as {
+      activeTab: {
+        contextPack?: {
+          unavailableCount: number;
+          omittedCount: number;
+          items: Array<{ status: string; ref: { path: string }; retrievalReason: string[] }>;
+        };
+      };
+    }).activeTab;
+    expect(tab.contextPack?.unavailableCount).toBe(1);
+    expect(tab.contextPack?.omittedCount).toBe(0);
+    expect(tab.contextPack?.items[0]).toMatchObject({
+      status: 'unavailable',
+      ref: { path: 'Pinned.md' },
+      retrievalReason: ['pinned-note', 'read-error'],
+    });
+    expect(root.querySelector('.t3c-banner-text')?.textContent ?? '').not.toContain('预算');
+    expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    expect(cliMocks.startThread).not.toHaveBeenCalled();
+    await view.onClose();
+  });
+
+  it('shows 打开设置 on configuration-error banners, opens plugin settings, and resets after recovery (BL-004)', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app, settings } = setupView({ backendPreference: 'cli', projectId: '' });
+    const settingOpen = vi.fn();
+    const openTabById = vi.fn();
+    (app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
+      open: settingOpen,
+      openTabById,
+    };
+
+    await view.onOpen();
+    const banner = root.querySelector('.t3c-banner')!;
+    await waitUntil(() => banner.hidden === false);
+
+    expect(banner.getAttribute('data-tone')).toBe('error');
+    const expectedMessage = '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。';
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toBe(expectedMessage);
+    const actions = banner.querySelector('.t3c-banner-actions')!;
+    expect(actions.querySelector('button')?.textContent).toBe('重试');
+
+    const settingsBtn = root.querySelector('.t3c-banner-settings');
+    expect(settingsBtn).not.toBeNull();
+    expect(settingsBtn!.textContent).toBe('打开设置');
+    expect(settingsBtn!.hidden).toBe(false);
+    expect(settingsBtn!.disabled).toBe(false);
+    expect(settingsBtn!.hasClass('mod-cta')).toBe(true);
+    expect(settingsBtn!.getAttribute('aria-label')).toBe('打开设置：T3-Codian 插件设置');
+    expect(settingsBtn!.getAttribute('title')).toBe('打开 T3-Codian 插件设置');
+
+    settingsBtn!.click();
+    await flush();
+    expect(settingOpen).toHaveBeenCalledTimes(1);
+    expect(openTabById).toHaveBeenCalledTimes(1);
+    expect(openTabById).toHaveBeenCalledWith('t-three-codian');
+    expect(settingOpen.mock.invocationCallOrder[0]!).toBeLessThan(openTabById.mock.invocationCallOrder[0]!);
+    // Clicking 打开设置 must not overwrite the banner with a retry/action error.
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toBe(expectedMessage);
+
+    // Saving a valid project ID reconnects automatically; banner and settings button reset.
+    settings.projectId = 'proj-1';
+    view.backendChanged();
+    await waitReady(view);
+    expect(banner.hidden).toBe(true);
+    expect(settingsBtn!.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('keeps the 打开设置 button hidden for non-configuration banners (BL-004)', async () => {
+    const waitingThread = makeThread({ threadId: 'th-wait', status: 'waiting', pendingRequestCount: 2 });
+    cliMocks.listThreads.mockResolvedValue([waitingThread]);
+    cliMocks.readThread.mockResolvedValue({ thread: waitingThread, messages: [] });
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const settingsButtons = root.querySelectorAll('.t3c-banner-settings');
+    expect(settingsButtons).toHaveLength(1);
+    const settingsBtn = settingsButtons[0]!;
+    expect(settingsBtn.hidden).toBe(true);
+
+    await (view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(waitingThread);
+    await flush();
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('等待处理');
+    expect(banner.querySelector('.t3c-banner-actions')!.querySelector('button')?.textContent).toBe('重试');
+    expect(root.querySelectorAll('.t3c-banner-settings')).toHaveLength(1);
+    expect(root.querySelector('.t3c-banner-settings')).toBe(settingsBtn);
+    expect(settingsBtn.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('offers 打开设置 without a no-op retry on the CLI-only overlapping-Vault banner (BL-004)', async () => {
+    cliMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app } = setupView({ projectPath: vaultDir });
+    const settingOpen = vi.fn();
+    const openTabById = vi.fn();
+    (app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
+      open: settingOpen,
+      openTabById,
+    };
+
+    await view.onOpen();
+    await waitReady(view);
+    const banner = root.querySelector('.t3c-banner')!;
+    await waitUntil(() => banner.hidden === false);
+
+    expect(banner.getAttribute('data-tone')).toBe('warning');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('仅 CLI 模式');
+    const actions = banner.querySelector('.t3c-banner-actions')!;
+    const firstButton = actions.querySelector('button')!;
+    expect(firstButton.textContent).toBe('重试');
+    expect(firstButton.hidden).toBe(true);
+    const settingsBtn = root.querySelector('.t3c-banner-settings')!;
+    expect(settingsBtn.hidden).toBe(false);
+    expect(settingsBtn.disabled).toBe(false);
+    expect(settingsBtn.hasClass('mod-cta')).toBe(true);
+    expect(settingsBtn.getAttribute('aria-label')).toBe('打开设置：T3-Codian 插件设置');
+
+    settingsBtn.click();
+    await flush();
+    expect(settingOpen).toHaveBeenCalledTimes(1);
+    expect(openTabById).toHaveBeenCalledWith('t-three-codian');
+    await view.onClose();
+  });
+
+  it('shows 打开设置 alongside retry on a fallback-CLI banner with a configuration-class reason (BL-004)', async () => {
+    cliMocks.listThreads.mockResolvedValue([makeThread()]);
+    const fakeRpc = {
+      mode: 'rpc',
+      connect: vi.fn(async () => {
+        throw new Error('T3 服务地址不是有效的 URL。');
+      }),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => [makeThread()]),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    } as unknown as RpcBackend;
+    const { view, root } = setupView(
+      { backendPreference: 'auto' },
+      p => new T3BackendManager({ getSettings: () => p.settings, rpcBackend: fakeRpc }),
+    );
+    await view.onOpen();
+    await waitReady(view);
+
+    const banner = root.querySelector('.t3c-banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(banner.getAttribute('data-tone')).toBe('warning');
+    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('CLI 降级模式：T3 服务地址不是有效的 URL。');
+    const actions = banner.querySelector('.t3c-banner-actions')!;
+    const retryBtn = actions.querySelector('button')!;
+    expect(retryBtn.textContent).toBe('重试');
+    expect(retryBtn.hidden).toBe(false);
+    const settingsBtn = root.querySelector('.t3c-banner-settings')!;
+    expect(settingsBtn.hidden).toBe(false);
+    expect(settingsBtn.disabled).toBe(false);
     await view.onClose();
   });
 });

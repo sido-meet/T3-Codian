@@ -68,3 +68,6 @@ coverage/
 # Local export files
 /t.ndjson
 /t.manifest.json
+
+# Autonomous-dev scheduler runtime state and logs
+/.autonomous-dev/

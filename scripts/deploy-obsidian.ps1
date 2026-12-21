@@ -1,12 +1,47 @@
+<#
+.SYNOPSIS
+Deploys the T3-Codian plugin build into an Obsidian vault.
+
+.DESCRIPTION
+Copies main.js, manifest.json, and styles.css into <vault>\.obsidian\plugins\t-three-codian.
+Existing plugin files are backed up outside the vault with SHA-256 verification before
+being overwritten, and the target data.json is preserved untouched.
+-VaultPath is required and has no default; prefer a throwaway test vault.
+
+.PARAMETER VaultPath
+Required. Path to the target Obsidian vault. There is no default; pass a test vault
+unless you really intend to update your real Obsidian vault.
+
+.PARAMETER BackupRoot
+Directory where backup folders are created. Defaults to %LOCALAPPDATA%\T3-Codian\backups.
+
+.PARAMETER MigrateLegacy
+Backs up and removes the legacy .obsidian\plugins\t3-codian folder and copies its
+data.json into the new plugin folder when needed.
+
+.PARAMETER DryRun
+Prints the target folder, planned backup, and artifact SHA-256 values without writing anything.
+
+.EXAMPLE
+pwsh -NoProfile -File .\scripts\deploy-obsidian.ps1 -VaultPath 'C:\path\to\test-vault' -DryRun
+
+.EXAMPLE
+pwsh -NoProfile -File .\scripts\deploy-obsidian.ps1 -VaultPath 'C:\path\to\test-vault'
+
+.NOTES
+Compatible with Windows PowerShell 5.1 and PowerShell 7+. Does not modify the target data.json.
+#>
 [CmdletBinding()]
 param(
-  [string]$VaultPath = 'E:\Documents\Obsidian-Vault',
+  [string]$VaultPath = '',
   [string]$BackupRoot = (Join-Path $env:LOCALAPPDATA 'T3-Codian\backups'),
   [switch]$MigrateLegacy,
   [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($VaultPath)) { throw "Missing required -VaultPath. Pass -VaultPath <path-to-vault> explicitly; use a throwaway test vault unless you really intend to update your real Obsidian vault (target plugin folder: <vault>\.obsidian\plugins\t-three-codian)." }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Artifacts = @('main.js', 'manifest.json', 'styles.css')
@@ -75,6 +110,8 @@ while (Test-Path -LiteralPath $BackupDir) {
 
 if ($DryRun) {
   Write-Output '[deploy-obsidian] DRY RUN (zero writes performed)'
+  Write-Output '  WARNING: A real run writes into the plugin folder shown below. Unless this is a throwaway test vault, it modifies your real Obsidian vault; keep -DryRun or point -VaultPath at a test vault.'
+  Write-Output "  Target vault     : $VaultPath"
   Write-Output "  Source root      : $RepoRoot"
   Write-Output "  Target plugin dir: $TargetPluginDir"
   Write-Output "  Planned backup   : $BackupDir"

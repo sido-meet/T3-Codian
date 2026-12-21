@@ -32,8 +32,8 @@
 
 - 当前笔记、选区、锚定 section/block、显式附件和关系候选共享一个 `CONTEXT_BUDGET_CHARS` 预算。
 - 预算按 Unicode code point 计算，避免 CJK 与 emoji 绕过字符限制。
-- Context Inspector 与实际 `message.dispatch` 使用同一个 `ContextPack` 对象；发送前重新组装一次，超预算或存在 `omitted` 条目时阻止发送。
-- 每个条目携带来源、检索原因、关系、信任级别、原始字符数、实际字符数、预计 token、截断/排除状态。
+- Context Inspector 与实际 `message.dispatch` 使用同一个 `ContextPack` 对象；发送前重新组装一次，超预算或存在 `omitted` 条目时阻止发送；所选来源无法读取（已删除、重命名或读取失败）时标记为独立的 `unavailable` 状态并阻止发送，但不计入预算与 `omitted` 计数（2026-12-20 澄清）。
+- 每个条目携带来源、检索原因、关系、信任级别、原始字符数、实际字符数、预计 token、截断/排除/不可用状态。
 
 ### 3. 四种上下文模式
 

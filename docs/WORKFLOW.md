@@ -89,4 +89,4 @@
 
 ### 阶段 8：用户审核、合并与状态更新
 - **合并特权**：Agent 严禁自行 Merge PR。由项目所有者（用户）在 GitHub 上完成审核与合并。
-- **状态同步**：合并完成后，同步更新 [docs/STATUS.md](file:///E:/Projects/T3-Codian/docs/STATUS.md)，推进里程碑并归档已解决 Issue。
+- **状态同步**：合并完成后，同步更新 [docs/STATUS.md](STATUS.md)，推进里程碑并归档已解决 Issue。

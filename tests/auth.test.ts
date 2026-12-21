@@ -212,4 +212,86 @@ describe('auth', () => {
       cliPath: 'nonexistent-t3-binary-fixture',
     })).rejects.toThrow('无法启动 T3 CLI');
   });
+
+  it('requires a pairing code for remote https origins without invoking the local CLI', async () => {
+    const runCli = vi.fn(async () => JSON.stringify({ token: 'tok-should-not-run', sessionId: 'sess-x' }));
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.endsWith('/oauth/token')) {
+        return new Response(JSON.stringify({
+          token_type: 'Bearer',
+          access_token: 'tok-remote',
+          expires_in: 3600,
+          scope: 'orchestration:read orchestration:operate',
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] }), { status: 200 });
+    });
+    const auth = new T3AuthManager({ platform: 'linux', runCli, fetcher });
+
+    await expect(auth.ensureSession({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      cliPath: '/usr/bin/t3',
+    })).rejects.toThrow('配对码');
+    expect(runCli).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const paired = await auth.pairWithCode({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      pairingCode: '  REMOTE2345CODE  ',
+    });
+    expect(paired.origin).toBe('https://host.tailnet.ts.net:8443');
+    expect(paired.token).toBe('tok-remote');
+    expect(paired.issuedByCli).toBe(false);
+    expect(runCli).not.toHaveBeenCalled();
+    const oauthCall = fetcher.mock.calls.find(call => String(call[0]).endsWith('/oauth/token'))!;
+    expect(String(oauthCall[0])).toBe('https://host.tailnet.ts.net:8443/oauth/token');
+    const body = String((oauthCall[1] as RequestInit).body);
+    expect(body).toContain('subject_token=REMOTE2345CODE');
+    expect(body).toContain('scope=orchestration%3Aread+orchestration%3Aoperate');
+    expect(body).toContain('client_label=T3-Codian');
+
+    // The cached remote session is reused for the same origin/environment.
+    await expect(auth.ensureSession({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+    })).resolves.toMatchObject({ token: 'tok-remote' });
+
+    // A 401 renewal on a remote server clears the memory token and requires a new pairing code;
+    // it must never fall back to the local CLI.
+    await expect(auth.renewOnUnauthorized({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      cliPath: '/usr/bin/t3',
+    })).rejects.toThrow('配对码');
+    expect(runCli).not.toHaveBeenCalled();
+
+    // Plain-http remote origins are rejected before any network call.
+    await expect(auth.pairWithCode({
+      origin: 'http://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      pairingCode: 'REMOTE2345CODE',
+    })).rejects.toThrow('HTTPS');
+    await expect(auth.ensureSession({
+      origin: 'http://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+    })).rejects.toThrow('HTTPS');
+  });
+
+  it('maps remote pairing rejections to an actionable message that keeps the HTTP status', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status: 403 }));
+    const auth = new T3AuthManager({ platform: 'linux', fetcher });
+    await expect(auth.pairWithCode({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      pairingCode: 'EXPIRED23456',
+    })).rejects.toThrow('HTTP 403');
+    await expect(auth.pairWithCode({
+      origin: 'https://host.tailnet.ts.net:8443',
+      environmentId: 'env-r',
+      pairingCode: 'EXPIRED23456',
+    })).rejects.toThrow('配对码无效、已过期或已被使用');
+  });
 });

@@ -14,154 +14,440 @@ const PASSIVE_CODE_LANGUAGES = new Set([
 ]);
 
 const ALLOWED_LINK_SCHEMES = /^(?:https?:|mailto:)/i;
+const URL_RE = /^<([^>]*)>|^(\S+)/;
 const DANGEROUS_ELEMENTS = 'script, iframe, object, embed, img, audio, video, style, form, link, picture, source, base, meta';
-const DANGEROUS_TAG_SET = new Set(DANGEROUS_ELEMENTS.split(',').map(s => s.trim().toUpperCase()));
+const DANGEROUS_TAG_SET = new Set(DANGEROUS_ELEMENTS.split(', ').map(s => s.toUpperCase()));
 
-function escapeHtmlLeading(segment: string): string {
-  return segment.replace(/<(?=[/?!]?[a-zA-Z!])/g, '&lt;');
+const DANGEROUS_MATH = /\\(?:href|url|require|includegraphics|html\w*|style|class|cssId)(?![A-Za-z])/g;
+// A line may be preceded by repeatable blockquote/list/task/footnote containers; a fence marker is optional.
+const LINE_RE = /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?:[ \t]*\[[ xX]\])?|\[\^[^\]\r\n]+\]:))*[ \t]*)(`{3,}|~{3,})?(.*)$/;
+// Inside a code fence a `<` is usually a comparison or a generic type, so only genuinely active tags are escaped there.
+const CODE_ACTIVE_TAG_RE = /<(?=\/?(?:script|iframe|object|embed|img|audio|video|source|picture|style|link|meta|base|form|svg|math|applet|frameset|noscript|marquee|template)\b)/gi;
+
+interface SanitizeState {
+  n: number;
+  b: number;
+}
+
+function fenceInfo(info: string): [string, boolean] {
+  const t = info.trim();
+  if (t === '') return ['', false];
+  const lang = t.split(/\s+/)[0].toLowerCase();
+  return PASSIVE_CODE_LANGUAGES.has(lang) && t === lang ? [lang, false] : ['text', true];
+}
+
+function isEscaped(s: string, i: number): boolean {
+  let n = 0;
+  for (; s[--i] === '\\'; ) n++;
+  return (n & 1) === 1;
+}
+
+/**
+ * A fence is only guaranteed to stay a fence when it opens at the left margin (CommonMark allows up to
+ * three leading spaces). List, quote, task and footnote containers change how Obsidian continues the
+ * block, and an indented block (four spaces or a tab) is an indented code block rather than a fence at
+ * all, so their content is neutralized as well instead of being trusted to stay inert.
+ */
+function isContainerPrefix(prefix: string): boolean {
+  if (/\S/.test(prefix)) return true;
+  return /(?:^|\s)\t/.test(prefix) || / {4}/.test(prefix);
 }
 
 function normalizeLinkUrl(rawInner: string): string {
-  const trimmed = rawInner.trim();
-  const unwrapped = trimmed.startsWith('<') && trimmed.includes('>')
-    ? trimmed.slice(1, trimmed.indexOf('>'))
-    : trimmed.split(/\s+/)[0] ?? '';
-  return unwrapped.trim();
+  const m = URL_RE.exec(rawInner.trim());
+  return (m ? m[1] ?? m[2] : '').trim();
 }
 
 function isSafeUrl(url: string): boolean {
   if (!ALLOWED_LINK_SCHEMES.test(url)) return false;
   for (let i = 0; i < url.length; i++) {
     const code = url.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) return false;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return false;
   }
   return true;
 }
 
-function rewriteImagesAndLinks(segment: string): string {
-  // Block wiki-style embeds (![[...]]) even when preceded by backslashes (e.g. `\![[Secret]]`).
-  let neutralized = segment
-    .replace(/\\*!\[\[([^\]]*)\]\]/g, (_m, target: string) => `(blocked embed: ${target.trim() || 'embed'})`)
-    .replace(/\\*!\[\[/g, '(blocked embed) [[');
-
-  // Rewrite inline images (`![alt](url)`, including multiline) and links (`[label](url)`) using balanced parens.
-  let out = '';
-  let i = 0;
-  while (i < neutralized.length) {
-    let bangStart = i;
-    while (bangStart < neutralized.length && neutralized[bangStart] === '\\') bangStart++;
-    const isEscapedImage = neutralized[bangStart] === '!' && neutralized[bangStart + 1] === '[';
-
-    const bracketPos = isEscapedImage ? bangStart + 1 : (neutralized[i] === '[' ? i : -1);
-    if (bracketPos < 0 || (!isEscapedImage && i > 0 && (neutralized[i - 1] === '!' || neutralized[i - 1] === '\\'))) {
-      out += neutralized[i++];
-      continue;
+function bracketMatch(s: string): Int32Array {
+  const match = new Int32Array(s.length).fill(-1);
+  const stack: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 92) {
+      i++;
+    } else if (c === 91) {
+      stack.push(i);
+    } else if (c === 93) {
+      const open = stack.pop();
+      if (open !== undefined) match[open] = i;
     }
-
-    const closeBracket = neutralized.indexOf(']', bracketPos + 1);
-    if (closeBracket < 0) {
-      out += neutralized[i++];
-      continue;
-    }
-
-    if (neutralized[closeBracket + 1] === '(') {
-      let depth = 1;
-      let p = closeBracket + 2;
-      while (p < neutralized.length && depth > 0) {
-        if (neutralized[p] === '(') depth++;
-        else if (neutralized[p] === ')') depth--;
-        p++;
-      }
-      if (depth !== 0) {
-        out += neutralized[i++];
-        continue;
-      }
-      const label = neutralized.slice(bracketPos + 1, closeBracket);
-      const rawTarget = neutralized.slice(closeBracket + 2, p - 1);
-      if (isEscapedImage) {
-        out += `${label.trim() || 'image'} (blocked image)`;
-      } else {
-        const url = normalizeLinkUrl(rawTarget);
-        out += isSafeUrl(url) ? `[${label}](${url})` : `${label.trim() || 'link'} (blocked link)`;
-      }
-      i = p;
-      continue;
-    }
-
-    if (isEscapedImage) {
-      const alt = neutralized.slice(bracketPos + 1, closeBracket);
-      let nextIdx = closeBracket + 1;
-      if (neutralized[nextIdx] === '[') {
-        const refClose = neutralized.indexOf(']', nextIdx + 1);
-        if (refClose >= 0) nextIdx = refClose + 1;
-      }
-      out += `${alt.trim() || 'image'} (blocked image)`;
-      i = nextIdx;
-      continue;
-    }
-
-    out += neutralized[i++];
   }
-
-  // Neutralize unsafe or image-tracker link reference definitions ([ref]: url).
-  neutralized = out.replace(
-    /^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:<([^>\r\n]+)>|(\S+))([^\r\n]*)$/gm,
-    (full, id: string, wrapped?: string, bare?: string) => {
-      const candidate = (wrapped ?? bare ?? '').trim();
-      return isSafeUrl(candidate) ? full : `(${id.trim()}: blocked link reference)`;
-    },
-  );
-
-  return escapeHtmlLeading(neutralized);
+  return match;
 }
 
-function sanitizeProseBlock(block: string): string {
-  // Preserve inline code spans (`...`) and math ($...$ / $$...$$) verbatim.
+function matchParen(s: string, open: number, state: SanitizeState): number {
+  let depth = 1;
+  let quote = 0;
+  let p = open + 1;
+  while (p < s.length) {
+    if (--state.b < 0) return -1;
+    const c = s.charCodeAt(p);
+    if (c === 92) {
+      p += 2;
+      continue;
+    }
+    if (quote) {
+      if (c === quote) quote = 0;
+    } else if (c === 34 || c === 39) {
+      quote = c;
+    } else if (c === 40) {
+      depth++;
+    } else if (c === 41 && --depth === 0) {
+      return p + 1;
+    }
+    p++;
+  }
+  return -1;
+}
+
+function neutralizeImages(s: string, state: SanitizeState, depth: number): string {
+  const match = bracketMatch(s);
   let out = '';
   let i = 0;
-  let plainStart = 0;
-
-  while (i < block.length) {
-    if (block[i] === '`') {
-      out += rewriteImagesAndLinks(block.slice(plainStart, i));
-      let ticks = 0;
-      while (i + ticks < block.length && block[i + ticks] === '`') ticks++;
-      const close = block.indexOf('`'.repeat(ticks), i + ticks);
-      if (close >= 0) {
-        const end = close + ticks;
-        out += block.slice(i, end);
-        i = end;
-        plainStart = end;
+  while (i < s.length) {
+    let b = i;
+    while (s[b] === '\\') b++;
+    if (s[b] === '!' && s[b + 1] === '[') {
+      const open = b + 1;
+      const close = match[open];
+      if (close < 0) {
+        out += '(blocked image)';
+        state.n++;
+        i = open + 1;
         continue;
       }
+      let next = close + 1;
+      if (s[next] === '(') {
+        const p = matchParen(s, next, state);
+        if (p > 0) next = p;
+      } else if (s[next] === '[' && match[next] >= 0) {
+        next = match[next] + 1;
+      }
+      let label = s.slice(open + 1, close);
+      if (label.includes('![')) {
+        label = depth < 6 ? neutralizeImages(label, state, depth + 1) : '';
+      }
+      out += `${label.trim() || 'image'} (blocked image)`;
+      state.n++;
+      i = next;
+      continue;
+    }
+    out += s[i++];
+  }
+  return out;
+}
+
+function fixLabel(label: string, state: SanitizeState, depth: number): string {
+  if (!label.includes('[')) return label;
+  return depth < 6 ? neutralizeLinks(label, state, depth + 1) : (state.n++, '');
+}
+
+function neutralizeLinks(s: string, state: SanitizeState, depth: number): string {
+  const match = bracketMatch(s);
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] !== '[') {
+      out += s[i++];
+      continue;
+    }
+    const close = match[i];
+    if (close < 0 || s[close + 1] !== '(') {
+      out += '[';
+      i++;
+      continue;
+    }
+    const label = s.slice(i + 1, close);
+    const p = matchParen(s, close + 1, state);
+    if (p < 0) {
+      if (ALLOWED_LINK_SCHEMES.test(s.slice(close + 2, close + 42).trimStart())) {
+        out += '[';
+        i++;
+        continue;
+      }
+      out += `[${fixLabel(label, state, depth)}]\\(`;
+      state.n++;
+      i = close + 2;
+      continue;
+    }
+    const safeLabel = fixLabel(label, state, depth);
+    const url = normalizeLinkUrl(s.slice(close + 2, p - 1));
+    if (isSafeUrl(url)) {
+      out += `[${safeLabel}](${url})`;
+    } else {
+      out += `${safeLabel.trim() || 'link'} (blocked link)`;
+      state.n++;
+    }
+    i = p;
+  }
+  return out;
+}
+
+function parseDefDest(text: string): [string, boolean] | null {
+  const m = URL_RE.exec(text.trim());
+  return m ? [m[1] ?? m[2], m[1] !== undefined] : null;
+}
+
+function neutralizeRefDefs(block: string, state: SanitizeState): string {
+  const lines = block.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const prefix = LINE_RE.exec(lines[i])?.[1] ?? '';
+    const def = /^\[((?:\\.|[^[\]\\])*)\]:(.*)$/.exec(lines[i].slice(prefix.length));
+    if (!def || def[1].startsWith('^')) continue;
+    let dest = parseDefDest(def[2]);
+    let next = false;
+    let nextPrefix = '';
+    if (!dest && i + 1 < lines.length) {
+      nextPrefix = LINE_RE.exec(lines[i + 1])?.[1] ?? '';
+      dest = parseDefDest(lines[i + 1].slice(nextPrefix.length));
+      next = dest !== null;
+    }
+    if (!dest) continue;
+    if (isSafeUrl(dest[0])) {
+      if (dest[1]) {
+        if (next) lines[i + 1] = `${nextPrefix}${dest[0]}`;
+        else lines[i] = `${prefix}[${def[1]}]: ${dest[0]}`;
+      }
+      continue;
+    }
+    lines[i] = `(${def[1].trim()}: blocked link reference)`;
+    state.n++;
+  }
+  return lines.join('\n');
+}
+
+function rewriteImagesAndLinks(s: string, state: SanitizeState, code: boolean): string {
+  // Block wiki-style embeds (![[...]]) even when preceded by backslashes or repeated bangs.
+  s = s.replace(/\\*!\[\[([^\]]*)\]\]/g, (_m, target: string) => {
+    state.n++;
+    return `(blocked embed: ${target.trim() || 'embed'})`;
+  });
+  s = s.replace(/\\*!\[\[/g, () => {
+    state.n++;
+    return '(blocked embed) [[';
+  });
+  s = neutralizeImages(s, state, 0);
+  s = neutralizeLinks(s, state, 0);
+  s = neutralizeRefDefs(s, state);
+  if (code) {
+    return s.replace(CODE_ACTIVE_TAG_RE, () => {
+      state.n++;
+      return '&lt;';
+    });
+  }
+  return s.replace(/<(?=[/?!]?[a-zA-Z!])/g, () => {
+    state.n++;
+    return '&lt;';
+  });
+}
+
+function transformPlain(chunk: string, insertion: boolean, state: SanitizeState, code: boolean): string {
+  if (!insertion) return chunk;
+  if (!code) {
+    chunk = chunk.replace(/%(?=%)/g, () => {
+      state.n++;
+      return '% ';
+    });
+  }
+  return chunk.replace(DANGEROUS_MATH, () => {
+    state.n++;
+    return '(blocked math)';
+  });
+}
+
+function sanitizeProseBlock(block: string, insertion: boolean, state: SanitizeState, code: boolean): string {
+  // Protect inline code spans (`...`) and math ($...$ / $$...$$) with sentinels while rewriting prose.
+  // Pick a border-free sentinel that never occurs in the block (grow as `\u0002` + `\u0001`*k if needed).
+  let marker = '\u0002';
+  for (let k = 1; block.includes(marker); k *= 2) marker = `\u0002${'\u0001'.repeat(k)}`;
+  const spans: string[] = [];
+  let out = '';
+  let plainStart = 0;
+  let i = 0;
+
+  const addSpan = (span: string): void => {
+    out += `${marker}${spans.length}${marker}`;
+    spans.push(span);
+  };
+  const pushMath = (start: number, end: number): void => {
+    out += transformPlain(block.slice(plainStart, start), insertion, state, code);
+    let span = block.slice(start, end);
+    if (insertion && span.match(DANGEROUS_MATH)) {
+      span = '(blocked math)';
+      state.n++;
+    }
+    addSpan(span);
+    i = end;
+    plainStart = end;
+  };
+
+  while (i < block.length) {
+    const ch = block[i];
+    if (ch === '`') {
+      let ticks = 0;
+      while (block[i + ticks] === '`') ticks++;
+      let j = i + ticks;
+      let close = -1;
+      while (j < block.length) {
+        if (block[j] === '`') {
+          let run = 0;
+          while (block[j + run] === '`') run++;
+          if (run === ticks) {
+            close = j;
+            break;
+          }
+          j += run;
+        } else {
+          j++;
+        }
+      }
+      if (close < 0) {
+        i += ticks;
+        continue;
+      }
+      out += transformPlain(block.slice(plainStart, i), insertion, state, code);
+      const content = block.slice(i + ticks, close);
+      let span = block.slice(i, close + ticks);
+      const trimmedStart = content.trimStart();
+      if (insertion && /^\$?=/.test(trimmedStart)) {
+        const at = ticks + content.length - trimmedStart.length;
+        span = `${span.slice(0, at)}\\${span.slice(at)}`;
+        state.n++;
+      }
+      addSpan(span);
+      i = close + ticks;
       plainStart = i;
-      i += ticks;
       continue;
     }
 
-    if (block[i] === '$' && (i === 0 || block[i - 1] !== '\\')) {
-      const isDisplay = block[i + 1] === '$';
-      const delim = isDisplay ? '$$' : '$';
-      const close = block.indexOf(delim, i + delim.length);
-      if (close >= 0 && (isDisplay || !/\s/.test(block[i + 1] ?? ''))) {
-        out += rewriteImagesAndLinks(block.slice(plainStart, i));
-        const end = close + delim.length;
-        out += block.slice(i, end);
-        i = end;
-        plainStart = end;
-        continue;
+    if (ch === '$' && !isEscaped(block, i)) {
+      if (block[i + 1] === '$') {
+        const close = block.indexOf('$$', i + 2);
+        if (close >= 0) {
+          pushMath(i, close + 2);
+          continue;
+        }
+      } else {
+        const next = block[i + 1];
+        if (!/\s/.test(next)) {
+          let close = -1;
+          let j = i + 1;
+          while (j < block.length && block[j] !== '\n') {
+            if (block[j] === '$' && !isEscaped(block, j)) {
+              const prev = block[j - 1];
+              const after = block[j + 1];
+              if (!/\s/.test(prev) && !/\d/.test(after)) {
+                close = j;
+                break;
+              }
+            }
+            j++;
+          }
+          if (close >= 0) {
+            pushMath(i, close + 1);
+            continue;
+          }
+        }
       }
     }
     i++;
   }
+  out += transformPlain(block.slice(plainStart), insertion, state, code);
+  const work = rewriteImagesAndLinks(out, state, code);
+  if (spans.length === 0) return work;
+  return work.split(marker).map((part, idx) => ((idx & 1) === 0 ? part : spans[+part])).join('');
+}
 
-  out += rewriteImagesAndLinks(block.slice(plainStart));
-  return out;
+function sanitizeCore(raw: string, insertion: boolean, state: SanitizeState): string {
+  state.b = raw.length * 8 + 2048;
+  const lines = raw.split(/\r\n?|\n/);
+  const result: string[] = [];
+  let prose: string[] = [];
+  let fence: { c: string; l: number; p: string; s: boolean } | null = null;
+  let fenceLines: string[] = [];
+
+  const flush = (): void => {
+    if (prose.length === 0) return;
+    result.push(sanitizeProseBlock(prose.join('\n'), insertion, state, false));
+    prose = [];
+  };
+  const flushFenceLines = (): void => {
+    if (fenceLines.length === 0) return;
+    result.push(sanitizeProseBlock(fenceLines.join('\n'), insertion, state, true));
+    fenceLines = [];
+  };
+
+  for (const line of lines) {
+    const mayBeFence = /[`~]{3}/.test(line);
+    if (fence) {
+      const fm = mayBeFence ? LINE_RE.exec(line) : null;
+      if (fm && fm[2] && fm[3].trim() === '' && fm[2][0] === fence.c && fm[2].length >= fence.l) {
+        flushFenceLines();
+        result.push(line);
+        fence = null;
+        continue;
+      }
+      if (!fence.s) {
+        result.push(line);
+        continue;
+      }
+      if (fm && fm[2] && (fm[2][0] !== '`' || !fm[3].includes('`'))) {
+        const [outInfo, changed] = fenceInfo(fm[3]);
+        if (changed) {
+          state.n++;
+          fenceLines.push(`${fm[1]}${fm[2]}${outInfo}`);
+          continue;
+        }
+      }
+      fenceLines.push(line);
+      continue;
+    }
+
+    const m = mayBeFence ? LINE_RE.exec(line) : null;
+    if (m && m[2]) {
+      const prefix = m[1];
+      const marker = m[2];
+      const info = m[3];
+      if (marker[0] !== '`' || !info.includes('`')) {
+        flush();
+        fence = {
+          c: marker[0],
+          l: marker.length,
+          s: isContainerPrefix(prefix),
+          p: prefix
+            .replace(/\[[ xX]\]\s*/g, '')
+            .replace(/\[\^[^\]]+\]:\s*/g, '    ')
+            .replace(/[^\s>]/g, ' '),
+        };
+        const [outInfo, changed] = fenceInfo(info);
+        result.push(`${prefix}${marker}${outInfo}`);
+        if (changed) state.n++;
+        continue;
+      }
+    }
+    prose.push(line);
+  }
+  flush();
+  flushFenceLines();
+  if (fence && insertion) {
+    result.push(`${fence.p}${fence.c.repeat(fence.l)}`);
+    state.n++;
+  }
+  return result.join('\n');
 }
 
 /**
  * Sanitizes untrusted AI Markdown before passing it to Obsidian's MarkdownRenderer:
- * - Blocks executable / third-party code fences (including inside blockquotes or list items) by rewriting to `text`.
+ * - Blocks executable / third-party code fences (including inside blockquotes, lists, tasks, and footnotes) by rewriting to `text`.
  * - Neutralizes Vault embeds (`![[...]]`), inline/multiline/reference images, backslash escapes, raw HTML tags, and unsafe links.
  * - Falls back to inert plain text above 40,000 chars.
  */
@@ -169,54 +455,36 @@ export function sanitizeUntrustedMarkdown(raw: string): { markdown: string; iner
   if (raw.length > MAX_RICH_MARKDOWN_CHARS) {
     return { markdown: raw, inertFallback: true };
   }
+  return { markdown: sanitizeCore(raw, false, { n: 0, b: 0 }), inertFallback: false };
+}
 
-  const lines = raw.split(/\r?\n/);
-  const result: string[] = [];
-  let proseLines: string[] = [];
-  let fence: { char: '`' | '~'; minLen: number } | null = null;
+export interface MarkdownInsertionSanitization {
+  text: string;
+  neutralizedCount: number;
+  inertFallback: boolean;
+}
 
-  const flushProse = () => {
-    if (proseLines.length === 0) return;
-    result.push(sanitizeProseBlock(proseLines.join('\n')));
-    proseLines = [];
-  };
-
-  for (const line of lines) {
-    if (fence) {
-      result.push(line);
-      const closeMatch = line.match(/^(?:[ \t]*(?:>[ \t]*)*) {0,3}(`{3,}|~{3,})\s*$/);
-      if (closeMatch && closeMatch[1][0] === fence.char && closeMatch[1].length >= fence.minLen) {
-        fence = null;
-      }
-      continue;
-    }
-
-    const openMatch = line.match(/^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])?[ \t]*)(`{3,}|~{3,})(.*)$/);
-    if (openMatch) {
-      const prefix = openMatch[1];
-      const marker = openMatch[2];
-      const info = openMatch[3];
-      const isBacktick = marker[0] === '`';
-      if (!isBacktick || !info.includes('`')) {
-        flushProse();
-        fence = { char: isBacktick ? '`' : '~', minLen: marker.length };
-        const langToken = info.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-        if (!langToken) {
-          result.push(`${prefix}${marker}`);
-        } else if (PASSIVE_CODE_LANGUAGES.has(langToken) && info.trim() === langToken) {
-          result.push(`${prefix}${marker}${langToken}`);
-        } else {
-          result.push(`${prefix}${marker}text`);
-        }
-        continue;
-      }
-    }
-
-    proseLines.push(line);
+/**
+ * Neutralizes untrusted AI/history Markdown before writing it into a user's note:
+ * - Rejects replies above 40,000 chars (`inertFallback: true`, caller must not write `text`).
+ * - Applies the shared sanitization core plus insertion-only defenses (`<%`, `%%`, inline Dataview code,
+ *   dangerous math commands, leading frontmatter delimiter, unclosed fence closure) and reports event count.
+ */
+export function sanitizeMarkdownForInsertion(raw: string): MarkdownInsertionSanitization {
+  if (raw.length > MAX_RICH_MARKDOWN_CHARS) {
+    return { text: '', neutralizedCount: 0, inertFallback: true };
   }
-  flushProse();
-
-  return { markdown: result.join('\n'), inertFallback: false };
+  const state: SanitizeState = { n: 0, b: 0 };
+  let text = sanitizeCore(raw, true, state);
+  text = text.replace(/<%/g, () => {
+    state.n++;
+    return '&lt;%';
+  });
+  if (/^---[ \t]*(?:\n|$)/.test(text)) {
+    text = `\\${text}`;
+    state.n++;
+  }
+  return { text, neutralizedCount: state.n, inertFallback: false };
 }
 
 /** Defense-in-depth DOM hardening applied to staged MarkdownRenderer output before mounting. */

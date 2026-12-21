@@ -4,6 +4,7 @@ import type {
   ContextUsageSnapshot,
   ModelOptionDescriptor,
   ProviderDescriptor,
+  TokenUsageTotals,
 } from '../t3/backend';
 import type { CliThread, ModelSelection } from '../t3/cli';
 
@@ -54,7 +55,37 @@ export interface StatusBanner {
   tone: 'warning' | 'error';
   message: string;
   showRetry: boolean;
+  showSettings?: boolean;
   link?: string;
+}
+
+/**
+ * Anchored phrases from real plugin error messages whose fix lives in the T3-Codian settings tab.
+ * Deliberately avoids broad terms like `/设置/`, `/插件设置/` or `/配置/` so safety warnings
+ * (e.g. Vault high-risk switch prompts) are never routed to settings.
+ */
+const CONFIGURATION_ERROR_PATTERNS: readonly RegExp[] = [
+  // Project ID binding
+  /请在插件设置绑定.*项目 ID|解析到了其他项目|填写「T3 项目 ID」|未匹配到已注册的 T3 项目|配置的项目 ID 在服务端指向当前知识库目录/,
+  // Project directory / workspace
+  /请输入 T3 项目绝对路径|无法访问 T3 项目目录|请使用当前知识库目录，或选择与知识库分离的项目|T3 工作区必须是绝对路径/,
+  // T3 server address / backend mode
+  /T3 服务地址(?:不是有效的 URL|必须是 http\(s\) URL|只能包含 origin)/,
+  /远程 T3 Code 服务必须使用 HTTPS|远程 T3 Code (?:服务|地址)必须使用 RPC 模式|无法通过配对切换至 RPC 实时模式/,
+  // Remote pairing / auth configuration
+  /需要一次性配对码授权|未找到可用的 T3 CLI|配对码兑换失败|配对码或配对 URL|^请(?:先)?输入(?:一次性)?配对码|^配对(?:链接| URL)/,
+  // CLI path / Windows .cmd launcher
+  /请检查插件设置中的 CLI 路径|Windows 批处理不支持的字符|指定的 T3 \.cmd 启动器不存在|无法启动 T3 CLI 进行鉴权/,
+  /T3 CLI 启动器|未识别的 T3 \.cmd 启动器结构|未通过 T3 \.cmd 启动器|T3 \.cmd (?:环境变量|运行模式|执行模板|可执行路径|环境路径)/,
+];
+
+/** Whether an error message describes a configuration problem fixable from plugin settings. */
+export function isConfigurationErrorMessage(message?: string): boolean {
+  if (!message) return false;
+  // Negative-first: protocol/version incompatibility needs a T3 Code upgrade, not plugin settings.
+  // Combined fallback errors (`<rpcReason> CLI 降级同样不可用：<cliReason>`) must not route to settings.
+  if (/不支持 Orchestrator 协议 v2|版本与运行时文件不匹配/.test(message)) return false;
+  return CONFIGURATION_ERROR_PATTERNS.some(pattern => pattern.test(message));
 }
 
 export const ACTIVE_THREAD_STATUSES = new Set([
@@ -191,7 +222,7 @@ export function formatContextUsage(usage?: ContextUsageSnapshot): {
   ];
   if (usage.inputTokens !== undefined) {
     lines.push(
-      `输入 ${usage.inputTokens.toLocaleString('en-US')}${usage.cachedInputTokens !== undefined ? `（缓存 ${usage.cachedInputTokens.toLocaleString('en-US')}）` : ''}`,
+      `输入 ${usage.inputTokens.toLocaleString('en-US')}${usage.cachedInputTokens !== undefined ? `（提示缓存 ${usage.cachedInputTokens.toLocaleString('en-US')}）` : ''}`,
     );
   }
   if (usage.outputTokens !== undefined) {
@@ -199,7 +230,111 @@ export function formatContextUsage(usage?: ContextUsageSnapshot): {
       `输出 ${usage.outputTokens.toLocaleString('en-US')}${usage.reasoningOutputTokens !== undefined ? `（思考 ${usage.reasoningOutputTokens.toLocaleString('en-US')}）` : ''}`,
     );
   }
+  const hitRateLine = formatPromptCacheHitLine(usage);
+  if (hitRateLine) lines.push(hitRateLine);
+  const latestTurn = usage.usageBreakdown?.latestTurn;
+  if (latestTurn) {
+    const latestLine = formatLatestTurnLine(latestTurn);
+    if (latestLine) lines.push(latestLine);
+  }
+  const session = usage.usageBreakdown?.session;
+  if (session && isNonNegativeFinite(session.turns) && session.turns > 0
+    && !isDuplicateFirstTurnSession(session, latestTurn)) {
+    const sessionLine = formatUsageBreakdownLine(
+      `会话累计 ${session.turns.toLocaleString('en-US')} 轮：`,
+      session,
+      true,
+    );
+    if (sessionLine) lines.push(sessionLine);
+  }
   return { shortLabel, ...(pct !== undefined ? { percent: pct } : {}), detailLines: lines };
+}
+
+function isNonNegativeFinite(value: number | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function formatPromptCacheHitPercent(
+  cached: number | undefined,
+  input: number | undefined,
+  allowRatio: boolean,
+): string | undefined {
+  if (!allowRatio || !isNonNegativeFinite(cached) || !isNonNegativeFinite(input) || input <= 0 || cached > input) {
+    return undefined;
+  }
+  return `${((cached / input) * 100).toFixed(2)}%`;
+}
+
+function formatPromptCacheHitLine(usage: ContextUsageSnapshot): string | undefined {
+  const { inputTokens, cachedInputTokens } = usage;
+  if (!isNonNegativeFinite(inputTokens) || !isNonNegativeFinite(cachedInputTokens)
+    || inputTokens <= 0 || cachedInputTokens > inputTokens) {
+    return undefined;
+  }
+  const scope = usage.source === 'providerTurn' ? '最近一次响应 ' : '';
+  const percent = ((cachedInputTokens / inputTokens) * 100).toFixed(2);
+  return `提示缓存命中率 ${percent}%（${scope}${cachedInputTokens.toLocaleString('en-US')} / ${inputTokens.toLocaleString('en-US')} 输入 tokens）`;
+}
+
+function formatUsageTotalParts(totals: TokenUsageTotals, allowRatio: boolean): string[] {
+  const parts: string[] = [];
+  if (isNonNegativeFinite(totals.inputTokens)) {
+    const cached = isNonNegativeFinite(totals.cachedInputTokens) ? totals.cachedInputTokens : undefined;
+    const percent = formatPromptCacheHitPercent(cached, totals.inputTokens, allowRatio);
+    const cachedPart = cached !== undefined
+      ? `（提示缓存 ${cached.toLocaleString('en-US')}${percent ? `，命中率 ${percent}` : ''}）`
+      : '';
+    parts.push(`输入 ${totals.inputTokens.toLocaleString('en-US')}${cachedPart}`);
+  }
+  const reasoning = isNonNegativeFinite(totals.reasoningTokens) && totals.reasoningTokens > 0
+    ? totals.reasoningTokens
+    : undefined;
+  if (isNonNegativeFinite(totals.outputTokens)) {
+    parts.push(
+      `输出 ${totals.outputTokens.toLocaleString('en-US')}${reasoning !== undefined ? `（思考 ${reasoning.toLocaleString('en-US')}）` : ''}`,
+    );
+  } else if (reasoning !== undefined) {
+    parts.push(`思考 ${reasoning.toLocaleString('en-US')}`);
+  }
+  return parts;
+}
+
+function formatUsageBreakdownLine(
+  prefix: string,
+  totals: TokenUsageTotals,
+  allowRatio: boolean,
+): string | undefined {
+  const hasNumericField = [totals.inputTokens, totals.cachedInputTokens, totals.outputTokens, totals.reasoningTokens]
+    .some(isNonNegativeFinite);
+  if (!hasNumericField) return undefined;
+  const parts = formatUsageTotalParts(totals, allowRatio);
+  return parts.length > 0 ? `${prefix}${parts.join(' · ')}` : undefined;
+}
+
+function formatLatestTurnLine(latest: TokenUsageTotals & { usageStatus?: string }): string | undefined {
+  const status = latest.usageStatus;
+  if (status === 'unavailable') return '本轮累计：未上报';
+  if (status === undefined || status === 'complete') {
+    return formatUsageBreakdownLine('本轮累计：', latest, true);
+  }
+  if (status === 'partial') {
+    return formatUsageBreakdownLine('本轮累计（部分上报）：', latest, false);
+  }
+  return formatUsageBreakdownLine('本轮累计（未知状态）：', latest, false);
+}
+
+function isDuplicateFirstTurnSession(
+  session: TokenUsageTotals & { turns?: number },
+  latest: (TokenUsageTotals & { usageStatus?: string }) | undefined,
+): boolean {
+  if (!latest || session.turns !== 1) return false;
+  if (latest.usageStatus !== undefined && latest.usageStatus !== 'complete') return false;
+  const displayed = (value: number | undefined) => (isNonNegativeFinite(value) ? value : undefined);
+  const displayedReasoning = (value: number | undefined) => (isNonNegativeFinite(value) && value > 0 ? value : undefined);
+  return displayed(session.inputTokens) === displayed(latest.inputTokens)
+    && displayed(session.cachedInputTokens) === displayed(latest.cachedInputTokens)
+    && displayed(session.outputTokens) === displayed(latest.outputTokens)
+    && displayedReasoning(session.reasoningTokens) === displayedReasoning(latest.reasoningTokens);
 }
 
 /** Formats account quota windows or honest unsupported/unknown states. */
@@ -387,6 +522,9 @@ export function resolveStatusBanner(input: {
   supportsApprovals?: boolean;
   hasUncertainDispatch?: boolean;
   blocksVaultSend: boolean;
+  blocksVaultMessage?: string;
+  blocksVaultNeedsSettings?: boolean;
+  blocksVaultRetry?: boolean;
   thread?: CliThread;
   safeLink?: string;
 }): StatusBanner | null {
@@ -398,10 +536,12 @@ export function resolveStatusBanner(input: {
     };
   }
   if (!input.ready && (!input.checking || input.error)) {
+    const message = input.error || '本地 T3 Code 未连接。';
     return {
       tone: 'error',
-      message: input.error || '本地 T3 Code 未连接。',
+      message,
       showRetry: true,
+      ...(isConfigurationErrorMessage(message) ? { showSettings: true } : {}),
     };
   }
   if (input.hasUncertainDispatch) {
@@ -416,6 +556,7 @@ export function resolveStatusBanner(input: {
       tone: 'error',
       message: input.error,
       showRetry: false,
+      ...(isConfigurationErrorMessage(input.error) ? { showSettings: true } : {}),
     };
   }
   if (input.threadError) {
@@ -423,13 +564,15 @@ export function resolveStatusBanner(input: {
       tone: 'error',
       message: input.threadError,
       showRetry: true,
+      ...(isConfigurationErrorMessage(input.threadError) ? { showSettings: true } : {}),
     };
   }
   if (input.blocksVaultSend) {
     return {
       tone: 'warning',
-      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
-      showRetry: false,
+      message: input.blocksVaultMessage || '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
+      showRetry: input.blocksVaultRetry ?? (input.connectionPhase === 'fallback-cli'),
+      ...(input.blocksVaultNeedsSettings ? { showSettings: true } : {}),
       ...(input.safeLink ? { link: input.safeLink } : {}),
     };
   }
@@ -454,6 +597,7 @@ export function resolveStatusBanner(input: {
       tone: 'warning',
       message: `CLI 降级模式：${input.fallbackReason}`,
       showRetry: true,
+      ...(isConfigurationErrorMessage(input.fallbackReason) ? { showSettings: true } : {}),
     };
   }
   return null;

@@ -460,3 +460,130 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 版本号升至 `0.3.2`（`manifest.json`、`package.json`、`package-lock.json`、`versions.json`），`CHANGELOG.md` 新增 `[0.3.2]` 小节。
 - **验证结果（本分支实跑）**：`npm run typecheck` 通过；`npm run lint` 通过；`npm run lint:obsidian` `0` errors / `1` 既有 warning；`npm run test` `35` 个测试文件 / `263` 条测试全过；`npm run build` 通过（`main.js` `273,020` bytes < `294,912`，version `0.3.2`）。
 - **待用户执行**：合并本分支 PR 后在 `main` 打 `0.3.2` tag 并推送触发 Release；目录 draft 会自动重新扫描 `0.3.2`。按 AGENTS.md §11 / §12，Agent 不合并 PR、不发布 Release。
+
+---
+
+## 2026-12-20 — 100 天自主研发计划启动与第 1 轮（分支 `feat/autonomous-dev`，基于 `origin/main` `510c56c`）
+
+- **状态**：初始化与第 1 轮已完成并**本地提交**（`73a7dfc` 产品修复 + 系统初始化提交），**尚未 push、未创建 PR、未合并、未打 tag、未发布**；计划任务 `T3-Codian-AutonomousDev` 只完成脚本/单测/试运行，**未注册、未启用**，等待用户确认；真实 Vault 未读写。
+- **持久化自主研发系统**：新增 `CLAUDE.md`、`.claude/skills/{autonomous-dev,product-research,product-evaluation}`、`.claude/agents/{researcher,reviewer,qa,ux-auditor}.md`、`.claude/settings.json`（SessionStart 摘要 + 自主模式 PreToolUse 守卫）、`docs/autonomous-dev/`（GOAL、STATE、BACKLOG、RESEARCH、EVALUATION、DECISIONS、LESSONS、SCHEDULER、journal、20 份第 1 轮研究报告）；计划周期 2026-12-20 → 2027-03-29（第 100 天）。
+- **调度器与守卫**：`scripts/autonomous-dev/policy.mjs`、`runner.mjs`、`guard-hook.mjs`、`session-start.mjs`、`config.json`、`prompt.md`、`install-scheduled-task.ps1`、`uninstall-scheduled-task.ps1`；实现单实例锁、90 分钟超时与进程树终止、每日 4 次/当日 $4/单轮 $1.5 上限、失败退避 `[15,60,180]` 分钟、3 次连续失败熔断、第 100 天自动停止、pause/stop 标记、日志与状态持久化；`claude -p --permission-mode dontAsk --allowedTools <白名单> --max-budget-usd <cap>`，不使用跳过权限参数。`tests/autonomous-dev-policy.test.ts` 31 条单测通过；`claude -p` 冒烟：$0.05 预算触发 `error_max_budget_usd`（$0.147555），$0.40 成功（`OK`，$0.116545），当前模型按约 $5/M 回退计价，预算档位待用户确认。
+- **第 1 轮调研**：20 个具名子 Agent 并行完成架构、文档一致性、测试、安全、UX、性能、发布合规、T3 上游、Obsidian API、竞品（Copilot/Smart Connections/Claudian/Text Generator/Khoj 等）、Agent 模式、运行环境、评估基线、GitHub 历史、既有调研、知识工作流、开源成熟度审计；结论汇总至 `docs/autonomous-dev/RESEARCH.md` 与 `BACKLOG.md`（47 项活跃任务）。关键发现：README 多处安全/隐私描述失实（BL-001）；Issue #60 出现“项目级 MCP server + `tools.list`”解封路径（BL-026）；插入回复绕过 Markdown 净化（BL-007）；`deploy-obsidian.ps1` 默认指向真实 Vault（BL-002）；`lint:obsidian` 未覆盖 manifest/LICENSE/package；Git Bash 盘符大小写导致 `test:coverage` 误报阈值失败。
+- **第 1 轮修复（`73a7dfc`）**：Context Pack 不再把无法读取的附件/固定绑定笔记/缺失锚点计为预算 `omitted`；新增独立 `unavailable` 状态与 `unavailableCount`（不占预算），发送被阻止时提示“无法读取”而非“超出预算”，检查器/芯片/发送按钮/历史摘要同步；新增回归测试（TDD 先红后绿）。README/README.zh-CN、ADR-0004、CHANGELOG `[Unreleased]` 同步描述。
+- **独立审查与 QA**：Reviewer 首轮 request-changes（守卫读工具绕过、引号拼接/边界写/主分支切换绕过、dry-run 抢锁、marker 竞态、未知成本记 0、文档提前声称完成、固定绑定缺失静默跳过）→ 修复后复审 approve-with-fixes（残余项已处理）；QA 首轮 pass-with-gaps → 复核 pass。
+- **最终门禁（PowerShell，实跑）**：`npm run typecheck` 0 错误；`npm run lint` 0 错误 0 警告；`npm run lint:obsidian` 0 errors / 1 既有 warning（`src/settings-tab.ts:5`）；`npm run test:coverage` **36 文件 / 298 用例全过**，**87.32% Stmts / 79.94% Branch / 89.86% Funcs / 87.32% Lines**；`npm run build` 通过，`main.js` **274,338 B** < 294,912 B（288 KiB 门禁，余量 20,574 B），version 0.3.2；运行时依赖 0。
+- **待用户执行/授权**：审阅并授权推送 `feat/autonomous-dev` / 创建 PR；处理开放 PR #67 与 `main` 的冲突；确认调度器预算档位并授权启用计划任务（`install-scheduled-task.ps1 -Enable`）；社区插件目录提交与后续 Release 仍由用户执行。下一轮优先事项见 `docs/autonomous-dev/STATE.md`（BL-001 → BL-002 → BL-003）。
+
+---
+
+## 2026-12-20 — 迭代 2：README 真相修正、高风险开关空路径修复与 T3 Code 后端方向确认（分支 `feat/autonomous-dev`）
+
+- **状态**：迭代 2 已完成并**本地提交**（`3c8d93a` 代码修复 + `0cb3f17` README 修正 + 文档/ADR/研究记录提交），**尚未 push、未创建 PR、未合并、未发布**；真实 Vault 未读写。
+- **README/zh-CN 真相修正（BL-001，`0cb3f17`）**：英中各 8 处——重叠 Vault 阻止规则改为与 `threadBlocksSending` 一致（禁止非审批模式发送、`approval-required` 仍可发送；仅 Vault 根目录可作重叠项目；解锁仅靠插件高风险开关）；“只读访问”改为“Agent 写入仅限批准的 `t3c-edit`，用户主动插入回复经编辑器 API 且可撤销”；`data.json` 持久化字段补齐；Skills 面板 lstat 检查与确认后写入 `<workspace>/.agents/skills/<skill-id>/SKILL.md` 披露；移除 `decisions/openQuestions` 过度声称；RPC/CLI 新会话默认权限与 FAQ 术语统一。
+- **高风险开关空路径修复（`3c8d93a`）**：`ObsidianT3CodeView.threadBlocksSending` 在 `T3 项目目录` 留空（默认 Vault 根）时早退忽略了 `allowVaultNonApproval`；按 TDD 新增 sidebar-view 锁定/解锁回归用例（先红后绿），`CHANGELOG.md [Unreleased]` 记录。新发现既有安全缺口：CLI 降级模式下重叠 Vault 的实际运行权限与守卫假设不一致（登记 BACKLOG BL-049，待修）。
+- **产品方向确认（用户 2026-12-20）**：坚持 T3 Code 作为 Agent 后端，不自研直连 Agent 后端；插件专注 T3 Code → Obsidian 适配层。完成 T3 Code server 能力复核报告 `docs/autonomous-dev/research/2026-12-20/21-t3-server-capabilities.md`：T3 Code 提供协议 v2 HTTP+WS server、`t3 serve`/后台服务、LAN/Tailscale Serve、配对码（5 分钟）/`/oauth/token`（scope 只能收窄）/wsTicket/DPoP 续期；T3 Connect 仅官方客户端、无第三方契约。写入 `docs/adr/0010-t3-code-backend-adaptation-direction.md`（Accepted）：loopback 默认 + 并行规划显式 HTTPS 远程配对（方案 A，Tailscale Serve 首选）、不原生接入 T3 Connect、只读检测服务状态并给可复制命令；拆出 BACKLOG BL-050（双机 spike，需用户环境）～BL-054。
+- **独立复核**：researcher 对照源码两轮复核（README P0 失实 5→0）、reviewer approve、QA pass（Medium 已关闭）。
+- **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 299 用例全过**，**87.32% Stmts / 79.96% Branch / 89.86% Funcs / 87.32% Lines**；build 通过 `main.js` **274,387 B** < 294,912 B（余量 20,525 B），version 0.3.2。
+- **待用户执行/授权**：审阅并授权推送 `feat/autonomous-dev` / 创建 PR；处理 PR #67；确认调度器预算并授权启用；如推进远程连接，确认是否提供双机/Tailnet 环境做 BL-050 spike；社区目录提交与 Release 仍由用户执行。
+
+---
+
+## 2026-12-20 — 迭代 3：CLI 降级重叠 Vault 新会话 fail-closed（BL-049，分支 `feat/autonomous-dev`）
+
+- **状态**：迭代 3 已完成并本地提交 `4d73a2c`（+ 文档提交），已推送分支并创建 [PR #82](https://github.com/sido-meet/T3-Codian/pull/82)（未合并）；计划任务仍未启用；真实 Vault 未读写。
+- **修复（BL-049，安全）**：CLI 降级模式下 `t3 thread start` 不能设置运行权限，新会话按 T3 Code 项目默认权限运行，而原实现假定已强制 `approval-required`。现在：项目与 Vault 重叠且未开启高风险开关时，CLI 降级模式的**新会话**在视图层禁用发送（横幅区分“仅 CLI 模式”/“RPC 降级”并保留重试按钮、按钮 title、权限 Chip 显示「受限」、权限弹层与工作区标签同步说明），并在 `T3BackendManager.executeSend` 以 `VaultSecurityError` 作为第二道防线；已有 `approval-required` 线程仍可发送，已有非审批线程仍被阻止，开启高风险开关后可解锁。`resolveStatusBanner` 支持自定义 `blocksVaultMessage` 且在 `fallback-cli` 保留重试。
+- **测试**：新增/增强 backend-manager、sidebar-model、sidebar-view 用例（锁定/解锁、空目录、已有 approval-required 线程、`VaultSecurityError`、banner 覆盖与重试），TDD 先红后绿。README/zh、CHANGELOG `[Unreleased]` 同步；`SCHEDULER.md` 增加预算档位表（保守 $1.5/$4、标准 $4/$10、积极 $8/$20）。
+- **独立审查**：reviewer 首轮 approve-with-fixes（fallback-cli 重试回归、权限 Chip/弹层展示失真、测试缺口、私有主机/IP 脱敏、文档同步）→ 全部修复；QA 复核未在提交前返回，主协调者已独立复跑门禁。
+- **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **36 文件 / 300 用例全过**，**87.40% Stmts / 80.15% Branch / 89.89% Funcs / 87.40% Lines**（Branch 首次达到 80% 目标）；build 通过 `main.js` **276,413 B** < 294,912 B（余量 18,499 B），version 0.3.2。
+- **待用户确认**：调度预算档位（三档见 `SCHEDULER.md` §8）与是否启用计划任务；PR 审阅与合并；PR #67 冲突处理。
+
+---
+
+## 2026-12-20 — 迭代 4：BL-050 双机远程连接 Spike（分支 `feat/autonomous-dev`，PR #82）
+
+- **状态**：文档/研究记录更新（无源码改动）；PR #82 在 `01c8e80` 时 CI 双平台通过（ubuntu-latest / windows-latest），本轮提交后再次触发 CI。
+- **Spike 结果**（`docs/autonomous-dev/research/2026-12-20/22-t3-remote-spike.md`）：T3 主机经 `t3 pair --tailscale --tailscale-serve-port 10000 --ttl 5m --scope orchestration:read --scope orchestration:operate` 暴露临时 Tailscale Serve；从第二台 Ubuntu 机实测 `/.well-known/t3/environment`（协议 2）→ `/oauth/token`（Bearer、scope 收窄为两项、约 30 天）→ `/api/auth/session` → `/api/auth/websocket-ticket/rpc` → `wss /ws`（HTTP 101，TLSv1.3）全链路成功。
+- **关键发现**：两台机器分属不同 tailnet（MagicDNS 无法解析、tailnet 双向不可达），真实 tailnet 直连未能验证；本次通过 SSH 反向隧道 + 正确 SNI/Host 完成跨机 TLS/协议验证。真实直连需用户把设备放入同一 tailnet 或双向共享并启用 MagicDNS；BL-052 需加入 DNS/TLS/连通错误分类与跨机文件系统边界提示。
+- **清理**：`tailscale serve --https=10000 off` 后 Serve 配置与操作前逐字节一致；`t3 auth session revoke` 撤销 `T3-Codian-spike` 会话；配对列表为空；删除含配对码/token 的临时文件；真实 Vault 未读写；计划任务仍未启用。
+- **下一步**：迭代 5 首选 BL-052 远程连接 MVP（先 origin 校验/配对 URL 解析/远程鉴权与 wsTicket 纯逻辑 + TDD），备选 BL-051/BL-002/BL-003；调度预算三档仍待用户确认启用。
+
+---
+
+## 2026-12-20 — 迭代 5：远程 T3 Code 连接第一阶段（BL-052，提交 `06d017b`，PR #82）
+
+- **状态**：代码与测试已本地提交 `06d017b`（+ 文档/记录提交），待推送 PR #82 触发 CI；计划任务仍未启用；真实 Vault 未读写。
+- **新增能力（实验性远程模式，阶段 1）**：显式 `https://` T3 服务地址或粘贴 `t3 pair` 配对 URL / `t3code://pair?pairingUrl=…` / 12 位配对码即可配对并建立 RPC；`/oauth/token` 只请求 `orchestration:read orchestration:operate`，Bearer 仅存内存；远程模式只走 RPC（不调用本机 `t3` CLI 签发/续期/降级）、必须填写 T3 项目 ID、不向远端发送本机 `cwd`、远程 workspaceRoot 不进入本机重叠/Skills 路径逻辑；明文 `http://` 远端与非回环 pairing URL 被拒绝；错误按超时/TLS 证书/DNS/MagicDNS/网络分类；瞬时断线/重连耗尽保留内存配对令牌（401 或重载后重新配对）。
+- **设置与文档**：设置页更新服务地址/项目 ID/配对说明，支持配对 URL/码并在成功后刷新表单；README 英中新增“远程 T3 Code（实验性）”章节，隐私声明同步（网络访问、远程 Bearer ~30 天仅内存、库外文件本机/远程差异、无遥测范围）；CHANGELOG `[Unreleased]` 增补。
+- **独立复核**：QA pass-with-gaps（低项已修：畸形 `%` 解码、401 续期测试、远程文案）；Reviewer approve-with-fixes（F1–F8 全部修复）→ 复核 **approve**（残余低风险不阻断：远端重连耗尽 401 提示、view 远端配对专门测试、Electron 错误分类兜底）。
+- **门禁（PowerShell 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **37 文件 / 316 用例全过**，**87.39% Stmts / 80.50% Branch / 90.07% Funcs / 87.39% Lines**；build 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B，4.1%），version 0.3.2。
+- **验证缺口与待办**：真实同 tailnet/双向共享 + 隔离 Obsidian 下 HTTPS/WSS 与 CORS/证书行为未实测（BL-055）；调度预算三档仍待用户确认并启用；PR #82 合并权归用户。
+
+---
+
+## 2026-12-20 — 迭代 6：部署脚本护栏、上手与贡献表面修复（BL-002 / BL-003 / BL-005，提交 `9b85c9e`，PR #82）
+
+- **状态**：已完成并本地提交 `9b85c9e`（+ 记录提交），已推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；`src/**` 与 `main.js` 未改动；计划任务仍未启用（用户 2026-12-20 决定不启用外部调度器、不设预算，继续 `/loop`）；真实 Vault 未读写。
+- **重大事实修正（社区目录）**：官方 `obsidianmd/obsidian-releases` 的 `community-plugins.json:82483-82489` 已于 2026-12-20T04:21:38Z（镜像提交 `6262d93b10`）列入 `t-three-codian`；目录页 <https://community.obsidian.md/plugins/t-three-codian> HTTP 200，显示 0.3.2、MIT、Desktop only、Obsidian 1.7.2+、Health Excellent / Review Satisfactory；条目注明 “has not been manually reviewed by Obsidian staff”。README 英中同步把“尚未上架”改为已列入目录（Option A Community plugins 推荐 + B BRAT / C Manual / D From source），不声称人工审核或官方认可。应用内 Browse 安装未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README。
+- **BL-002 部署/回滚脚本安全护栏**：`scripts/deploy-obsidian.ps1`、`scripts/rollback-obsidian.ps1` 移除默认 Vault 路径，`[string]$VaultPath = ''` + `IsNullOrWhiteSpace` 守卫（在首个 Vault `Join-Path` 之前）；纯 ASCII 注释帮助；`-DryRun` 新增 `WARNING` 与 `Target vault`；rollback `-BackupDir` 空白显式走 `-Latest`/报错；备份/SHA-256/`data.json`/`-MigrateLegacy`/`-Latest` 行为保留。PS 5.1 与 7 各 23/23 隔离临时库校验通过。
+- **BL-003 上手文档**：README 英中（各 289 行、26 标题、10 配置行 / 8 排障行、4 个代码块逐字节一致）新增 T3 Code 安装渠道与 Agent 登录、`### Before you start: T3 Code self-check`（5 项 + 10 行带 try/catch PowerShell 片段，PS 5.1/7 实测）、`### First-run checklist`、远程模式只需主机装 T3 与配对先开侧栏说明、`t3 project add <path>`、配置表 `T3 项目 ID`/`T3 服务地址`/`T3 CLI 路径` 准确说明、排障表实际中文报错与新增行、移除 `3425` 示例、账号/Provider 费用披露、插件不安装/更新 T3 Code/Agent/Node.js、独立项目声明、开发命令补 `lint:obsidian`。
+- **BL-005 贡献表面**：英文 `CONTRIBUTING.md`（五门禁、准确 CI 附加步骤、分支/提交/TDD/发布规则、欢迎中文提交）；新增 `SECURITY.md`（如实写明本仓库 GitHub 私密漏洞报告未启用、仅联系 `@sido-meet`、上游 `pingdotgg/t3code` 已启用、无邮箱/SLA/赏金）；英文 issue 表单（真实占位符 `1.15.1` / `0.1.18-nightly.20261219.6491` / `0.3.2`、`t3 --version` 提示、`prd-reference` 可选、无 `MVP v0.1`）与 PR 模板（五门禁）；修复 `docs/TESTING.md:11`、`docs/WORKFLOW.md:92` 断链；`CHANGELOG.md [Unreleased]` 同步。
+- **测试**：新增 `tests/deploy-script.test.ts`（11 静态 + 7 动态，动态仅 Windows+pwsh，临时 fixture 仓库 + 合成 `main.js`，显式 90s 超时，省略 `-VaultPath` 测试前静态安全前置）与 `tests/onboarding-surface.test.ts`（35 条），共 53 条。
+- **独立复核**：20 子 Agent 波次（Wave A 8 审计/研究、Wave B 7 实现/测试、Wave C 5 独立审查/QA/事实核查/链接/UX）。Reviewer 首轮 request-changes（3 阻断：动态测试 5s 超时、CI 缺 `main.js`、ubuntu pwsh 反斜杠路径）→ 修复后 **approve**；QA 首轮 FAIL（同一超时）→ 修复后 **pass-with-gaps**；事实核查 P1–P5 修复后确认；链接/对称复检 PASS；UX must-fix M1–M5 全部修复。
+- **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning（`src/settings-tab.ts:6`）；test:coverage **39 文件 / 369 用例全过**，**87.39% Stmts / 80.48% Branch / 90.07% Funcs / 87.39% Lines**；build + verify-bundle 通过 `main.js` **282,801 B** < 294,912 B（余量 12,111 B / 4.11%），version 0.3.2，0 运行时依赖。
+- **下一步**：按用户 2026-12-20 指示，迭代 7 用 `minimax-m3.1-flash` 做实机验证、搭建评测、验证 KV cache 与工具调用（BL-061）；之后 BL-004/BL-006/BL-012/BL-014/BL-051 等。调度预算档位问题关闭（用户选择不启用外部调度器、不设预算）；PR #82 合并权归用户。
+---
+
+## 2026-12-20 — 迭代 7：minimax-m3.1-flash 实机评测（BL-061，PR #82）
+
+- **状态**：已完成并本地提交 `d8e0826`（+ 记录提交），推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；`src/**`、README、package、manifest 未改动；真实 Vault 未读写；未启用后台调度（用户决定不启用、不设预算）。
+- **新增评测脚手架**：零依赖 Node 22 ESM `scripts/eval/t3-eval.mjs`（不进插件包体；`--provider codex --model minimax-cn/MiniMax-M3.1-Flash --scenarios kv-cache,tool-approval --out <json> --timeout-ms --dry-run --self-test --help`）：回环 origin + 协议 2 校验；`t3 auth session issue` 仅 `orchestration:read`+`orchestration:operate`（15m，finally revoke）+ `/api/auth/session` 预检；WS Effect-RPC v2 客户端；`os.tmpdir()` 临时项目 `t3 project add` → 两场景 → `finally` 清理（project remove --force → `/api/projects` 核验 → session revoke → session list 核验 → 临时目录删除；SIGINT/SIGTERM 幂等清理）；`tool-approval` 精确 allowlist（仅规范 `pwsh(.exe) -Command 'echo T3-CODIAN-TOOL-OK'`，CR/LF/复合命令拒绝）+ `approval_request.nativeItemRef` 唯一关联 `command_execution.input`（fail-closed）；脱敏 + 报告 `t3-codian-eval/v1`；离线模式零副作用。
+- **真实实跑（3 次，均 `ok=true`、清理 5/5、零残留）**：
+  - run-1（`.autonomous-dev/eval/minimax-run-1.json`，主表）：`durationMs=22417`；kv Turn1 `EVAL-TURN-1`（ttft 6111 / total 6213 ms，input 15119 / cached 189 = 1.25%，output 8）→ Turn2 `KV-MARKER-7421`（ttft 2302 / total 2375 ms，input 18411 / cached 18391 = 99.89%，output 9）；tool-approval：审批 observed command/accept 19 ms，命令 `"C:\Program Files\PowerShell\7\pwsh.exe" -Command 'echo T3-CODIAN-TOOL-OK'` completed，reply `T3-CODIAN-TOOL-OK`，ttft 7515 / total 7608 ms，providerTurn input 16870 / cached 16640 = 98.64% / output 11 / used 16881 / max 950000 / tokenUsageEvents 4，turnTokenUsage 聚合 input 33645 / cached 20992 = 62.39% / output 48 / reasoning 0。
+  - QA 独立复跑（`minimax-run-qa.json`）：20493 ms；kv Turn1 15052/128=0.85% → Turn2 18344/18324=99.89%；tool accept 23 ms，providerTurn 16872/16775=99.43%，聚合 33647/16903=50.24%。
+  - 安全修复后 run-2（`minimax-run-2.json`）：23938 ms；`commandSource=turn-item:nativeItemRef`；accept 18 ms；kv Turn1 15054/128=0.85% → Turn2 18423/15104=81.98%；tool providerTurn 16939/16843=99.43%，聚合 33783/17033=50.42%；清理 5/5。
+  - 口径：`ttftSource=stream` 但全部 `streamed=false` → `ttftMs` 为 dispatch→首个非空 `assistant_message` 事件（≈响应到达延迟，非 token 级 TTFT）；`cachedInputTokens` 为提示缓存命中 token（计入 inputTokens），非内部 KV cache 直接测量；`providerTurn.tokenUsage`（最后响应）与 `turnTokenUsage`（整轮累计）分开记录。
+- **测试与文档**：新增 `tests/t3-eval.test.ts` 112 条（白名单/关联 fail-closed/脱敏/比率/参数/CLI 离线模式，私有临时目录断言零副作用）；`EVALUATION.md` 第 7 轮章节（含复跑一致性）；研究报告 34–44、46–50；plan `2026-12-20-r7-minimax-eval.md`；BACKLOG 新增 BL-063～BL-069；DECISIONS D-010；LESSONS L-024～L-026。
+- **独立复核**：20 子 Agent（Wave A 9 研究/审计 → Wave B 4 实现/文档 → Wave C 7 Reviewer/QA/事实/清理/指标/UX/发布）。Reviewer 首轮 approve-with-fixes（高危：校验前剥离 `\ncwd` 可绕过；中危：approval 无关联时启发式回退）→ 修复（nativeItemRef 强关联 fail-closed、sessionVerified 计入 ok、waitCode 保留、project UUID 提前记录、动态配额、摘要图例/streamed、help 扩充等）→ 复核 approve-with-fixes（仅文档，已修）；QA 首轮 pass-with-gaps（H1：48 报告含 session UUID）→ 脱敏/重建报告 38/47 → 复核 **pass-with-gaps**（无提交阻断，最终扫描干净）；事实核查/指标复算/清理/UX/发布卫生均关闭阻断。
+- **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 481 用例全过**，**87.39% Stmts / 80.48% Branch / 90.07% Funcs / 87.39% Lines**；build + verify-bundle `main.js` **282,801 B**（< 294,912 B，余量 12,111 B / 4.11%），version 0.3.2，0 运行时依赖；`--self-test` 106 passed。
+- **下一步**：BL-066 用量 UI（提示缓存命中率 + 整轮聚合，承接本轮评测）或 BL-004 配置错误横幅「打开设置」（25.33）/ BL-006 Plan 入口（20.00）/ BL-012 标题祖先链（19.00）；BL-056 稳定版协议实测；PR #82 合并权归用户；应用内 Browse 安装与隔离 Obsidian 实测留待后续。
+
+---
+
+## 2026-12-20 — 迭代 8：配置类错误横幅「打开设置」（BL-004，PR #82）
+
+- **状态**：已完成并本地提交（`06c24ab` + 记录提交），推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；未启用后台调度；真实 Vault 未读写；版本仍 0.3.2。
+- **实现**：`src/ui/sidebar-model.ts` 新增 `StatusBanner.showSettings?` 与导出纯函数 `isConfigurationErrorMessage(message?)`（7 组锚定正则覆盖项目 ID/目录、T3 服务地址/后端模式、远程配对/CLI 缺席、CLI 路径/.cmd 启动器；负向优先排除 `不支持 Orchestrator 协议 v2|版本与运行时文件不匹配`；排除回环运行态与安全/高风险提示）；`resolveStatusBanner` 在 `!ready` 错误、`input.error`、`threadError` 按消息分类、`fallback-cli` 按原始原因分类，`blocksVaultSend` 经显式 `blocksVaultNeedsSettings/blocksVaultRetry` 支持 CLI 重叠 Vault 新会话横幅（显示设置、隐藏无效重试；自动 CLI 降级保留重试+设置）。`src/ui/ObsidianT3CodeView.ts` 在「重试」后创建 `t3c-banner-settings`「打开设置」按钮（`mod-cta`、`aria-label="打开设置：T3-Codian 插件设置"`、`title`、默认隐藏、永不禁用、点击 `openPluginSettings()`、随横幅 `hidden=!banner?.showSettings` 复位；`cliVaultBlock` 传入上述标志）。`styles.css` `.t3c-banner-actions` 换行防护；移除警告/错误色调文字色（仅边框），`.t3c-banner-text` 使用 `--text-normal` 提升浅色对比度。README 英中（L206/L254）与 CHANGELOG `[Unreleased]` 措辞精准化。
+- **测试**：`tests/sidebar-model.test.ts` 15→22（分类器真实源码字面量正/负例、拼接错误负向优先、分支语义、reconnecting/显式 CLI flags）；`tests/sidebar-view.test.ts` 47→51（配置错误显示设置主按钮并依次 `app.setting.open()`→`openTabById('t-three-codian')`、非配置隐藏、CLI-only 重叠 Vault 隐藏重试显示设置、通用 RPC Vault 阻断隐藏设置、fallback-CLI 配置原因显示重试+设置；夹具补 `manifest.id`、逐用例注入 `app.setting`）。
+- **独立复核**：20 子 Agent（8 审计 51–58 → 3 实现/文档 → 9 复核 60–65 及 Reviewer/UX/无障碍）。Reviewer 首轮 approve-with-fixes（分类器测试缺分支/负例/拼接、README 措辞过宽、组合错误负向优先）→ 全部修复 → 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，214/214 探针）；UX must-fix（主按钮突出、文档收紧、对比度）已处理；无障碍/包体/文档/事实/发布/回归均通过或仅低风险备注。
+- **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 492 用例全过**，**87.51% Stmts / 80.60% Branch / 90.24% Funcs / 87.51% Lines**；build + verify-bundle `main.js` **284,743 B** < 294,912 B（余量 10,169 B / 3.45%）；`styles.css` 54,329 B；version 0.3.2；0 运行时依赖。
+- **下一步**：BL-066 用量 UI（提示缓存命中率 + 整轮聚合）/ BL-006 Plan 入口 / BL-012 标题祖先链 / BL-014 错误分类 / BL-072 保存后清理与重检 / BL-070 横幅 live region 无障碍 / BL-071 字段深链；隔离 Obsidian 桌面验证（240px 换行、主题对比度、`openTabById` 聚焦、读屏）为验证缺口；PR #82 合并权归用户。
+
+---
+
+## 2026-12-20 — 迭代 9：用量弹层提示缓存命中率、本轮累计与会话累计（BL-066，提交 `7513101`，PR #82）
+
+- **状态**：已完成并本地提交 `7513101`（+ 记录提交），推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；未启用后台调度；真实 Vault 未读写；版本仍 0.3.2。
+- **实现**：
+  - `src/t3/backend.ts`：新增 `TokenUsageTotals`、`TokenUsageBreakdown`（`latestTurn` 含 `usageStatus?`/`models?`；`session` 含 `turns?`；不解析 `hasSubagents`）；`ContextUsageSnapshot` 增 `usageBreakdown?`，`source` 增 `'contextTransfer'`。
+  - `src/t3/protocol-v2.ts`：解析 `providerTurns[].turnTokenUsage`（有限非负数；`usageStatus` 缺失省略、非空串 trim、`''`/非字符串→`'unknown'`；仅状态 `unavailable`/`partial`/未知保留为无数值 `latestTurn`，仅状态 `complete`/缺失/`unknown` 丢弃）；`session` 仅纳入原始状态缺失或 trim `'complete'` 且有数值的轮次，按显示中的 provider thread 过滤（active 有对应 turn 用 active，否则用回退选中 turn 的 `providerThreadId`），之后按非空 id 去重（后写覆盖）；仅 `providerTurn` 分支附加 `usageBreakdown`；`contextTransfers` 回退标 `'contextTransfer'`；`provider-turn.updated` 缺省 payload 保留既有 `tokenUsage`/`turnTokenUsage`；`updatedAt` 并列时数组后者胜。
+  - `src/ui/sidebar-model.ts`：`formatContextUsage` 顶层 `输入 X（提示缓存 Y）`、`输出 O（思考 R）`；新增 `提示缓存命中率 Z%（[最近一次响应 ]C / I 输入 tokens）`（范围词仅 `source === 'providerTurn'`，`input>0` 且 `0≤cached≤input`）；`本轮累计：输入 X（提示缓存 Y[，命中率 Z%]） · 输出 O（思考 R）`（`complete`/缺失；reasoning 仅 >0）、`本轮累计（部分上报）：…` / `本轮累计（未知状态）：…`（无内联命中率，无可显示数值则省略行）、`本轮累计：未上报`（`unavailable` 恒显示）；`会话累计 N 轮：…`（1 轮且最新轮为 `complete`/缺失且数值相同则隐藏）；仪表 `shortLabel`/`percent` 不变。README 英中 L184 与 CHANGELOG `[Unreleased]` 同步。
+- **测试**：`tests/protocol-v2.test.ts` 15→29（时间戳并列、active 线程切换、仅 session、仅状态 `unavailable`/`partial`、原始状态资格、`' complete '`、跨线程重复 id、reducer 保留）；`tests/sidebar-model.test.ts` 22→27（命中率/范围词、本轮四态、会话行/首轮去重、无数值省略、`usageStatus: ''`）；全套 40 文件 / 511 用例。
+- **独立复核**：20 子 Agent（8 审计 66–73 → 3 实现/文档 → 9 复核 74–80 及 Reviewer/UX/无障碍）。Reviewer 首轮 **request-changes**（High：仅状态非 complete 轮被丢弃、`unavailable` 与数字同行矛盾；Medium：fallback session 跨 provider thread；Low：`hasSubagents` 死字段、transfer 误标范围词、原始状态资格/文案）→ 两轮修复 → 复核 **approve**；QA 首轮 pass-with-gaps → 复核 **pass-with-gaps**（无阻断，6 项变异检查均被捕获）；事实核查终稿 **PASS**；格式/包体/文档/发布/回归复核完成。
+- **门禁（PowerShell 7.6.11 实跑，串行）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 511 用例全过**，**87.71% Stmts / 81.12% Branch / 90.45% Funcs / 87.71% Lines**；build + verify-bundle `main.js` **288,117 B** < 294,912 B（余量 **6,795 B / 2.30%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
+- **下一步**：BL-013 包体软预警/esbuild metafile（15.20，紧迫）/ BL-012 标题祖先链（19.00）/ BL-014 错误分类（18.00）/ BL-007 净化边界（18.00）/ BL-056 稳定版协议实测（14.40）/ BL-070 横幅 live region / BL-072 保存后清理与重检 / BL-073 用量口径收尾；隔离 Obsidian 桌面实测（用量弹层窄栏换行、主题、读屏）为验证缺口；PR #82 合并权归用户。
+
+---
+
+## 2026-12-21 — 迭代 10：插入回复/历史回复写笔记前的 Markdown 净化边界（BL-007 / SEC-1，PR #82）
+
+- **状态**：已完成并本地提交（产品提交 + 记录提交），推送 `origin/feat/autonomous-dev`（PR #82 更新，未合并）；未启用后台调度；真实 Vault 未读写；版本仍 0.3.2。
+- **问题**：回复与历史回复此前**原样** `editor.replaceRange` 写入用户的笔记，绕过 `markdown.ts` 的全部净化——模型产出的 `![[嵌入]]`、远程图片、Templater `<% %>`、Dataview 行内 JS 会原样进入笔记。渲染层净化对已落盘的笔记无效（竞品五家均只做渲染层，写入时原样落盘）。
+- **实现**：
+  - `src/ui/markdown.ts`：共享净化内核重构为 `sanitizeCore(raw, insertion, state)`；新增插入专用 API `sanitizeMarkdownForInsertion(raw): { text, neutralizedCount, inertFallback }`。插入专属规则：`<%`→`&lt;%`、行内代码以 `$=`/`=` 开头则反斜杠转义、正文 `%%`→`% %`、危险数学命令→`(blocked math)`、首行 `---`→`\---`、未闭合围栏自动补闭合、>40,000 字符拒绝写入（`inertFallback:true`，绝不返回原文）。
+  - `src/ui/ObsidianT3CodeView.ts`：历史回复面板与整条回复两条插入路径接入净化；发生中性化时 Notice 报告处数；超长拒绝写入并提示复制后分段插入（不调用 `replaceRange`）；既有撤销（Ctrl/Cmd+Z）与 `aria-label`/`title`/CSS 不变。
+  - README 英中 L48/L49/L195/L199/L234/L238 同号改写；CHANGELOG `[Unreleased]` 新增 1 条 `### Fixed`；计划 `docs/superpowers/plans/2026-12-20-r10-insert-reply-sanitization.md` 固定最终契约并追加协调者复核修订。
+- **协调者复核修复（报告 95）**：**F1** 围栏内容改用「代码模式」（只转义真正会激活的标签、不折叠 `%%`），修复本轮一度引入的代码损坏（`if (i<j)` → `if (i&lt;j)`、`Array<string>` → `Array&lt;string>`）；**F2** `isContainerPrefix()` 把 ≥4 空格/Tab 的深缩进按容器处理，修复「4 空格缩进围栏不是 CommonMark 围栏」导致的 `![[嵌入]]` 绕过。
+- **测试**：`tests/markdown.test.ts` 6→20（良性逐字节不变与幂等、嵌入/图片/危险链接与计数、引用定义与脚注、货币 `$`、容器围栏、深缩进、`<%`/`%%`/Dataview 行内/危险数学/首行 `---`/未闭合围栏、40,000 与 40,001 边界、性能）；`tests/sidebar-view.test.ts` 51→59（历史回复点击/Enter 插入、整条回复插入、超长拒绝、良性回归、目标切换守卫仍生效）；全套 40 文件 / 533 用例。
+- **独立复核**：20 子 Agent（Wave A 8 审计 81–88 → Wave B 2 实现 → Wave C 9 复核）。**Wave C 中 8 个因 OpenCode Go 周用量上限（HTTP 429）中断、无结论**，仅 `r10-release-checker` 给出 **GO**；协调者以 **44 条攻击面探针 + 9 个变异体**做替代性独立验证（变异体 9/9 全部可观测 → 9 条防御均为承重墙），发现并修复 F1/F2。**验证缺口**：无独立 Reviewer/QA 结论（自审偏差风险）、未做隔离 Obsidian 真实渲染器实测（BL-079）。
+- **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 533 用例全过**，**87.99% Stmts / 81.63% Branch / 90.66% Funcs / 87.99% Lines**（`markdown.ts` 100/94.86/100/100）；build + verify-bundle `main.js` **291,607 B** < 294,912 B（余量 **3,305 B / 1.12%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
+- **下一步**：先补一次真正的独立 Reviewer/QA（配额恢复后第一件事），再 **BL-013 包体软预警/esbuild metafile**（余量已到 1.12%，最紧迫），随后 BL-075（插入时光标上下文守卫，P1）/ BL-076（`t3c-edit` 提案净化）/ BL-077（剪贴板复制出口净化）/ BL-012 标题祖先链 / BL-014 错误分类 / BL-056 稳定版协议实测；PR #82 合并权归用户。
