@@ -4,6 +4,7 @@ import {
   MAX_RICH_MARKDOWN_CHARS,
   hardenRenderedMarkdown,
   renderSafeMarkdown,
+  sanitizeMarkdownForInsertion,
   sanitizeUntrustedMarkdown,
 } from '../src/ui/markdown';
 
@@ -266,5 +267,493 @@ describe('safe native markdown sanitization & rendering', () => {
       expect(ok).toBe(true);
       expect(container.classes.has('t3c-msg-plain')).toBe(false);
     }
+  });
+});
+
+describe('safe markdown insertion sanitization (BL-007 / SEC-1)', () => {
+  const insert = (raw: string) => sanitizeMarkdownForInsertion(raw);
+
+  function expectIdempotent(raw: string) {
+    const first = sanitizeMarkdownForInsertion(raw);
+    const second = sanitizeMarkdownForInsertion(first.text);
+    expect(second).toEqual({
+      text: first.text,
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    return first;
+  }
+
+  it('keeps benign Markdown byte-identical with zero count and is idempotent', () => {
+    const benign = [
+      '# 标题', '', '建议拆分模块', '', '- 第一点', '- 第二点', '',
+      '[文档](https://example.com) 与 [邮件](mailto:a@b.example) 和 `inline` 与 $E=mc^2$', '',
+      '$$a < b$$', '', '[ref]: https://example.com/x', '', '[ref] 与 arr[0', '',
+      '[[Note|alias]]', '',
+      '```ts', 'const x = 1;', '```', '',
+      'text[^1]', '', '[^1]: 脚注内容', '', 'a < b', '',
+    ].join('\n');
+
+    expect(insert(benign)).toEqual({ text: benign, neutralizedCount: 0, inertFallback: false });
+    expect(insert('')).toEqual({ text: '', neutralizedCount: 0, inertFallback: false });
+    expect(insert('[[Note]] 与 [[Note#标题|别名]]')).toEqual({
+      text: '[[Note]] 与 [[Note#标题|别名]]',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('[wrapped](<https://example.com/x>)')).toEqual({
+      text: '[wrapped](https://example.com/x)',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expectIdempotent(benign);
+  });
+
+  it('neutralizes wiki embeds and all image forms with exact markers and counts', () => {
+    expect(insert('![[Note]]')).toEqual({ text: '(blocked embed: Note)', neutralizedCount: 1, inertFallback: false });
+    expect(insert(String.raw`\![[Note]]`)).toEqual({ text: '(blocked embed: Note)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('!![[Note]]')).toEqual({ text: '!(blocked embed: Note)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![[Note|alias]]')).toEqual({ text: '(blocked embed: Note|alias)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![[Note#Heading]]')).toEqual({ text: '(blocked embed: Note#Heading)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![[]]')).toEqual({ text: '(blocked embed: embed)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![[Note')).toEqual({ text: '(blocked embed) [[Note', neutralizedCount: 1, inertFallback: false });
+
+    expect(insert('![alt](https://remote.example/x.png)')).toEqual({ text: 'alt (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![](data:image/png;base64,AAA)')).toEqual({ text: 'image (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![alt](attachments/x.png)')).toEqual({ text: 'alt (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert(String.raw`\![alt](https://remote.example/x.png)`)).toEqual({ text: 'alt (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![alt][ref]')).toEqual({ text: 'alt (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![ref]')).toEqual({ text: 'ref (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![ref][]')).toEqual({ text: 'ref (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![multi\nalt](https://evil.example/multi.png)')).toEqual({ text: 'multi\nalt (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![alt](https://evil.example/p.png "a(b")')).toEqual({ text: 'alt (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert(String.raw`![a\]b](https://evil.example/p.png)`)).toEqual({ text: String.raw`a\]b (blocked image)`, neutralizedCount: 1, inertFallback: false });
+    expect(insert('![a [b]](javascript:alert(1))')).toEqual({ text: 'a [b] (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![broken')).toEqual({ text: '(blocked image)broken', neutralizedCount: 1, inertFallback: false });
+
+    expect(insert('[![alt](https://remote.example/x.png)](https://example.com)')).toEqual({
+      text: '[alt (blocked image)](https://example.com)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('[![alt](https://remote.example/x.png)](javascript:alert(1))')).toEqual({
+      text: 'alt (blocked image) (blocked link)',
+      neutralizedCount: 2,
+      inertFallback: false,
+    });
+    expect(insert('[x ![alt](https://remote.example/x.png) y](https://example.com)')).toEqual({
+      text: '[x alt (blocked image) y](https://example.com)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+
+    const nested = expectIdempotent('![a ![b](https://evil.example/p.png)](https://evil2.example/q.png)');
+    expect(nested.neutralizedCount).toBe(2);
+    expect(nested.text).toBe('a b (blocked image) (blocked image)');
+    expect(nested.text).not.toContain('![');
+    expect(nested.text).not.toContain('evil');
+
+    expect(insert('![`x`](https://remote.example/x.png)')).toEqual({ text: '`x` (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![$x$](https://remote.example/x.png)')).toEqual({ text: '$x$ (blocked image)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('![alt](https://remote/`x`.png)')).toEqual({ text: 'alt (blocked image)', neutralizedCount: 1, inertFallback: false });
+
+    expect(insert('![[A]] ![b](https://x.example/y.png) [c](javascript:1)')).toEqual({
+      text: '(blocked embed: A) b (blocked image) c (blocked link)',
+      neutralizedCount: 3,
+      inertFallback: false,
+    });
+    expectIdempotent('![[A]] ![b](https://x.example/y.png) [c](javascript:1)');
+  });
+
+  it('blocks unsafe links including nested labels, escapes, quotes, and unbalanced destinations', () => {
+    const cases: Array<[string, string, number]> = [
+      ['[bad](javascript:alert(1))', 'bad (blocked link)', 1],
+      ['[file](file:///etc/passwd)', 'file (blocked link)', 1],
+      ['[obs](obsidian://open?vault=x)', 'obs (blocked link)', 1],
+      ['[data](data:text/html,hi)', 'data (blocked link)', 1],
+      ['[rel](Note.md)', 'rel (blocked link)', 1],
+      ['[frag](#heading)', 'frag (blocked link)', 1],
+      ['[proto](//host/x)', 'proto (blocked link)', 1],
+      ['[ctrl](https://example.com/\x01)', 'ctrl (blocked link)', 1],
+      ['[wrapbad](<javascript:alert(1)>)', 'wrapbad (blocked link)', 1],
+      ['[x](javascript:alert(1) "a(b")', 'x (blocked link)', 1],
+      [String.raw`[x](javascript:alert\(1)`, 'x (blocked link)', 1],
+      [String.raw`\\[x](javascript:alert(1))`, String.raw`\\x (blocked link)`, 1],
+      [String.raw`[a\]b](javascript:alert(1))`, String.raw`a\]b (blocked link)`, 1],
+      ['[a [b] c](javascript:alert(1))', 'a [b] c (blocked link)', 1],
+      ['[x](<javascript:alert(1)>)', 'x (blocked link)', 1],
+      ['[x]( //host)', 'x (blocked link)', 1],
+      ['[`a`](javascript:alert(1))', '`a` (blocked link)', 1],
+      ['[$x$](javascript:alert(1))', '$x$ (blocked link)', 1],
+      ['[a [b](javascript:alert(1)) c](https://example.com)', '[a b (blocked link) c](https://example.com)', 1],
+      ['[unbalanced](http://x and [text](noturl', String.raw`[unbalanced](http://x and [text]\(noturl`, 1],
+      ['[x](javascript:alert(1)', String.raw`[x]\(javascript:alert(1)`, 1],
+    ];
+    for (const [raw, text, count] of cases) {
+      expect(insert(raw)).toEqual({ text, neutralizedCount: count, inertFallback: false });
+    }
+
+    const safe = insert('[ok](https://example.com/path) 与 [mail](mailto:user@example.com) 与 [wiki](https://en.wikipedia.org/wiki/A_(b))');
+    expect(safe).toEqual({
+      text: '[ok](https://example.com/path) 与 [mail](mailto:user@example.com) 与 [wiki](https://en.wikipedia.org/wiki/A_(b))',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+
+    expectIdempotent('![a](https://evil.example/p.png) [x](javascript:alert(1) "a(b") [a [b](javascript:alert(2)) c](https://ok.example)');
+  });
+
+  it('sanitizes reference definitions in containers and across lines without touching footnotes', () => {
+    expect(insert('> [r]: javascript:alert(1)')).toEqual({ text: '(r: blocked link reference)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('- [r]: javascript:alert(1)')).toEqual({ text: '(r: blocked link reference)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('- [ ] [r]: obsidian://open?vault=x')).toEqual({ text: '(r: blocked link reference)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('1. [r]: file:///etc/passwd')).toEqual({ text: '(r: blocked link reference)', neutralizedCount: 1, inertFallback: false });
+    expect(insert('> [r]:\n> obsidian://open?vault=x')).toEqual({
+      text: '(r: blocked link reference)\n> obsidian://open?vault=x',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('[r]:\n  javascript:alert(1)')).toEqual({
+      text: '(r: blocked link reference)\n  javascript:alert(1)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('[r]:\n  https://example.com/x')).toEqual({
+      text: '[r]:\n  https://example.com/x',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('[safe]: https://example.com/x')).toEqual({
+      text: '[safe]: https://example.com/x',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('> [safe]: https://example.com/x')).toEqual({
+      text: '> [safe]: https://example.com/x',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('   [safe]: https://example.com/x')).toEqual({
+      text: '   [safe]: https://example.com/x',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('    [r]: javascript:alert(1)')).toEqual({
+      text: '(r: blocked link reference)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('- item\n\n    [r]: javascript:alert(1)')).toEqual({
+      text: '- item\n\n(r: blocked link reference)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('- item\n\n    [safe]: https://example.com/x')).toEqual({
+      text: '- item\n\n    [safe]: https://example.com/x',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert(String.raw`[esc\]ref]: javascript:alert(1)`)).toEqual({
+      text: String.raw`(esc\]ref: blocked link reference)`,
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('[wrapped]: <javascript:alert(1)>')).toEqual({
+      text: '(wrapped: blocked link reference)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('[wrapped]: <https://example.com/x>')).toEqual({
+      text: '[wrapped]: https://example.com/x',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+
+    expect(insert('text[^1]\n\n[^1]: just a note')).toEqual({
+      text: 'text[^1]\n\n[^1]: just a note',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('text[^1]\n\n[^1]: ![[Secret]]')).toEqual({
+      text: 'text[^1]\n\n[^1]: (blocked embed: Secret)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('text[^1]\n\n[^1]: [x](javascript:alert(1))')).toEqual({
+      text: 'text[^1]\n\n[^1]: x (blocked link)',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('![shortcut]\n[shortcut]: https://evil.example/a.png\n[badref]: obsidian://open?vault=x')).toEqual({
+      text: 'shortcut (blocked image)\n[shortcut]: https://evil.example/a.png\n(badref: blocked link reference)',
+      neutralizedCount: 2,
+      inertFallback: false,
+    });
+    expectIdempotent('> [r]: javascript:alert(1)\n[r2]:\n  javascript:alert(2)\n[ok]: https://example.com/x\ntext[^1]\n[^1]: note');
+  });
+
+  it('rewrites active fences in nested containers and normalizes line endings without extra counts', () => {
+    const cases: Array<[string, string, number]> = [
+      ['- - ```dataviewjs\n    x\n    ```', '- - ```text\n    x\n    ```', 1],
+      ['> - > ```templater\n> - > x\n> - > ```', '> - > ```text\n> - > x\n> - > ```', 1],
+      ['- ```templater\n  <% tp.file.title %>\n  ```', '- ```text\n  &lt;% tp.file.title %>\n  ```', 2],
+      ['1. ```mermaid\n   graph TD\n   ```', '1. ```text\n   graph TD\n   ```', 1],
+      ['[^1]: ```dataviewjs\n    x\n    ```', '[^1]: ```text\n    x\n    ```', 1],
+      ['- [ ] ```dataviewjs\n  x\n  ```', '- [ ] ```text\n  x\n  ```', 1],
+      ['```dataviewjs\rx\r```', '```text\nx\n```', 1],
+      ['# A\r\n\r\n```ts\r\nconst a = 1;\r\n```', '# A\n\n```ts\nconst a = 1;\n```', 0],
+      ['```js`notfence', '```js`notfence', 0],
+      ['```\nplain\n```', '```\nplain\n```', 0],
+      ['```ts\nconst a = 1;\n```', '```ts\nconst a = 1;\n```', 0],
+      ['```text\nconst a = 1;\n```', '```text\nconst a = 1;\n```', 0],
+      ['```ts  \nconst a = 1;\n```', '```ts\nconst a = 1;\n```', 0],
+      ['```TS\nx\n```', '```text\nx\n```', 1],
+      ['```ts title="x"\nx\n```', '```text\nx\n```', 1],
+      ['~~~mermaid\ngraph TD\n~~~', '~~~text\ngraph TD\n~~~', 1],
+      ['```ts\nconst x = 1;', '```ts\nconst x = 1;\n```', 1],
+      ['```dataviewjs\nx', '```text\nx\n```', 2],
+      ['> ```ts\n> x', '> ```ts\n> x\n> ```', 1],
+      ['- ```ts\n  x', '- ```ts\n  x\n  ```', 1],
+      ['- [ ] ```ts\n  x', '- [ ] ```ts\n  x\n  ```', 1],
+      ['[^1]: ```ts\n    x', '[^1]: ```ts\n    x\n    ```', 1],
+      ['```ts', '```ts\n```', 1],
+    ];
+    for (const [raw, text, count] of cases) {
+      expect(insert(raw)).toEqual({ text, neutralizedCount: count, inertFallback: false });
+    }
+    expectIdempotent('- - ```dataviewjs\n    x\n    ```\n> - > ```templater\n> - > y\n> - > ```\n```ts\nz');
+  });
+
+  it('neutralizes prose that escapes container-opened fences in both insertion and rendering', () => {
+    const blockquote = '> ```ts\n![[Secret]]\n> ```';
+    expect(insert(blockquote)).toEqual({
+      text: '> ```ts\n(blocked embed: Secret)\n> ```',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(sanitizeUntrustedMarkdown(blockquote)).toEqual({
+      markdown: '> ```ts\n(blocked embed: Secret)\n> ```',
+      inertFallback: false,
+    });
+
+    const list = '- ```ts\n![[Secret]]\n  ```';
+    expect(insert(list)).toEqual({
+      text: '- ```ts\n(blocked embed: Secret)\n  ```',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(sanitizeUntrustedMarkdown(list)).toEqual({
+      markdown: '- ```ts\n(blocked embed: Secret)\n  ```',
+      inertFallback: false,
+    });
+
+    const benign = '> ```ts\n> const x = 1;\n> ```';
+    expect(insert(benign)).toEqual({ text: benign, neutralizedCount: 0, inertFallback: false });
+    expect(sanitizeUntrustedMarkdown(benign)).toEqual({ markdown: benign, inertFallback: false });
+
+    const escapedFence = '> ```ts\n```dataviewjs\nx\n```';
+    expect(insert(escapedFence)).toEqual({
+      text: '> ```ts\n```text\nx\n```',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(sanitizeUntrustedMarkdown(escapedFence).markdown).toBe('> ```ts\n```text\nx\n```');
+
+    expectIdempotent(blockquote);
+    expectIdempotent(list);
+    expectIdempotent(benign);
+    expectIdempotent(escapedFence);
+  });
+
+  it('tightens inline math so currency text does not shield embeds, images, or HTML', () => {
+    const cases: Array<[string, string, number]> = [
+      ['I paid $5 for ![[Secret]] and $10', 'I paid $5 for (blocked embed: Secret) and $10', 1],
+      ['price $5 ![alt](https://remote.example/x.png) $10', 'price $5 alt (blocked image) $10', 1],
+      ['cost $5 <img src=x> $10', 'cost $5 &lt;img src=x> $10', 1],
+      ['$5 ![[Secret]] $ 10', '$5 (blocked embed: Secret) $ 10', 1],
+      ['$x$5 ![[Secret]]', '$x$5 (blocked embed: Secret)', 1],
+      ['$a < b$ and $E=mc^2$', '$a < b$ and $E=mc^2$', 0],
+      ['$$a < b$$', '$$a < b$$', 0],
+      ['inline `<img src=x>` and $a < b$', 'inline `<img src=x>` and $a < b$', 0],
+    ];
+    for (const [raw, text, count] of cases) {
+      expect(insert(raw)).toEqual({ text, neutralizedCount: count, inertFallback: false });
+    }
+    expectIdempotent('I paid $5 for ![[Secret]] and $10; price $5 ![alt](https://remote.example/x.png) $10');
+  });
+
+  it('neutralizes insertion-only constructs: Templater, Dataview inline code, comments, dangerous math, frontmatter', () => {
+    const cases: Array<[string, string, number]> = [
+      ['<% tp.file.title %>', '&lt;% tp.file.title %>', 1],
+      ['<%* await tp.file.read() %>', '&lt;%* await tp.file.read() %>', 1],
+      ['`$= dv.pages()`', '`\\$= dv.pages()`', 1],
+      ['`= this.file.name`', '`\\= this.file.name`', 1],
+      ['``$= dv.pages()``', '``\\$= dv.pages()``', 1],
+      ['<% tp.file.title %> and `$= x`', '&lt;% tp.file.title %> and `\\$= x`', 2],
+      ['%% hidden %%', '% % hidden % %', 2],
+      ['%%%', '% % %', 2],
+      ['%% ![[Note]] %%', '% % (blocked embed: Note) % %', 3],
+      ['$\\href{javascript:alert(1)}{x}$', '(blocked math)', 1],
+      ['$\\url{https://example.com}$', '(blocked math)', 1],
+      ['$$\\require{html}\\href{javascript:alert(1)}{x}$$', '(blocked math)', 1],
+      ['$\\href{a}\\url{b}$', '(blocked math)', 1],
+      [String.raw`\(\href{javascript:alert(1)}{x}\)`, String.raw`\((blocked math){javascript:alert(1)}{x}\)`, 1],
+      [String.raw`\require{html}`, '(blocked math){html}', 1],
+      [
+        String.raw`\href{a}\url{b}\require{c}\includegraphics{d}\htmlClass{e}\style{f}\class{g}\cssId{h}`,
+        '(blocked math){a}(blocked math){b}(blocked math){c}(blocked math){d}(blocked math){e}(blocked math){f}(blocked math){g}(blocked math){h}',
+        8,
+      ],
+      ['---\npublish: true\n---', '\\---\npublish: true\n---', 1],
+      ['---', '\\---', 1],
+      ['---  \nx', '\\---  \nx', 1],
+      ['text\n---\nmore', 'text\n---\nmore', 0],
+      ['```text\n<% x %>\n```', '```text\n&lt;% x %>\n```', 1],
+      ['`<% x %>`', '`&lt;% x %>`', 1],
+    ];
+    for (const [raw, text, count] of cases) {
+      expect(insert(raw)).toEqual({ text, neutralizedCount: count, inertFallback: false });
+    }
+    expectIdempotent('---\ntags: [a]\n---\n<% tp.file.title %>\n`$= dv.pages()`\n%% hidden %%\n$\\href{javascript:alert(1)}{x}$\n$\\require{html}$');
+  });
+
+  it('enforces the 40,000-character insertion limit without returning raw oversize text', () => {
+    const atLimit = 'a'.repeat(MAX_RICH_MARKDOWN_CHARS);
+    expect(insert(atLimit)).toEqual({ text: atLimit, neutralizedCount: 0, inertFallback: false });
+
+    const boundary = `${'a'.repeat(MAX_RICH_MARKDOWN_CHARS - 11)}![[Secret]]`;
+    expect(boundary).toHaveLength(MAX_RICH_MARKDOWN_CHARS);
+    const boundaryOut = insert(boundary);
+    expect(boundaryOut.inertFallback).toBe(false);
+    expect(boundaryOut.neutralizedCount).toBe(1);
+    expect(boundaryOut.text).toBe(`${'a'.repeat(MAX_RICH_MARKDOWN_CHARS - 11)}(blocked embed: Secret)`);
+
+    const over = 'x'.repeat(MAX_RICH_MARKDOWN_CHARS + 1);
+    expect(insert(over)).toEqual({ text: '', neutralizedCount: 0, inertFallback: true });
+
+    const hostileOver = `![[Secret]]\n\`\`\`dataviewjs\nx\n\`\`\`\n${'z'.repeat(MAX_RICH_MARKDOWN_CHARS)}`;
+    expect(insert(hostileOver)).toEqual({ text: '', neutralizedCount: 0, inertFallback: true });
+  });
+
+  it('handles pathological link and bracket input in linear time and stays idempotent', () => {
+    const vector = '[a]('.repeat(10_000);
+    expect(vector).toHaveLength(MAX_RICH_MARKDOWN_CHARS);
+    const started = performance.now();
+    const out = insert(vector);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(200);
+    expect(out).toEqual({ text: String.raw`[a]\(`.repeat(10_000), neutralizedCount: 10_000, inertFallback: false });
+
+    // Escaping expands `[a](` to `[a]\(`; use 8,000 repeats so the escaped output still fits the 40,000 limit.
+    const escaped = insert('[a]('.repeat(8_000));
+    expect(escaped).toEqual({ text: String.raw`[a]\(`.repeat(8_000), neutralizedCount: 8_000, inertFallback: false });
+    expect(escaped.text).toHaveLength(MAX_RICH_MARKDOWN_CHARS);
+    expect(insert(escaped.text)).toEqual({ text: escaped.text, neutralizedCount: 0, inertFallback: false });
+
+    const brackets = '['.repeat(20_000);
+    expect(insert(brackets)).toEqual({ text: brackets, neutralizedCount: 0, inertFallback: false });
+  });
+
+  it('bounds deep nesting and preserves control characters alongside inline code', () => {
+    const deep = [
+      '[a [b [c [d [e [f [g [h](javascript:alert(1))](https://s.example)',
+      '](https://s.example)](https://s.example)](https://s.example)',
+      '](https://s.example)](https://s.example)](https://s.example)',
+    ].join('');
+    const out = expectIdempotent(deep);
+    expect(out.neutralizedCount).toBe(1);
+    expect(out.text).not.toContain('javascript:');
+
+    expect(insert('a\u0001`code`\u0001b')).toEqual({
+      text: 'a\u0001`code`\u0001b',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('a\u0002`code`\u0002b')).toEqual({
+      text: 'a\u0002`code`\u0002b',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(insert('a\u0001\u0002`$= x`\u0002\u0001b')).toEqual({
+      text: 'a\u0001\u0002`\\$= x`\u0002\u0001b',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+  });
+
+  it('keeps an adversarial mixed reply idempotent and free of active constructs', () => {
+    const adversarial = [
+      '![[Secret]] and \\![[Escaped]] and !![[Double]]',
+      '![alt](https://evil.example/p.png) and ![ref][r] and ![shortcut]',
+      '`code` and `<img src=x>` and $$a < b$$ and $x$',
+      '[ok](https://example.com) and [bad](javascript:alert(1))',
+      '[a\\]b](javascript:alert(2)) and [a [b](javascript:alert(3)) c](https://ok.example)',
+      '> [q]: javascript:alert(4)',
+      '- [l]: obsidian://open',
+      '```dataviewjs',
+      'dv.io.load("x")',
+      '```',
+      '<script>alert(1)</script> and %% note %% and <%- tp %>',
+      '---',
+      '`$= dv.pages()`',
+    ].join('\n');
+
+    const first = expectIdempotent(adversarial);
+    expect(first.inertFallback).toBe(false);
+    expect(first.neutralizedCount).toBeGreaterThan(0);
+    expect(first.text).not.toContain('![[');
+    expect(first.text).not.toContain('![alt]');
+    expect(first.text).not.toContain('javascript:');
+    expect(first.text).not.toContain('dataviewjs');
+    expect(first.text).not.toContain('<script');
+    expect(first.text).not.toContain('<%');
+    expect(first.text).not.toContain('%%');
+    expect(first.text).not.toMatch(/`\s*\$=/);
+  });
+
+  it('keeps code inside container fences intact while still neutralizing active constructs there', () => {
+    const codeCases: Array<[string, string]> = [
+      ['- ```ts\n  if (i<j) { return a<b; }\n  ```', '- ```ts\n  if (i<j) { return a<b; }\n  ```'],
+      ['- ```ts\n  const s: Array<string> = [];\n  ```', '- ```ts\n  const s: Array<string> = [];\n  ```'],
+      ['> ```ts\n> if (i<j) {}\n> ```', '> ```ts\n> if (i<j) {}\n> ```'],
+      ['- ```ts\n  const mod = a % b;\n  ```', '- ```ts\n  const mod = a % b;\n  ```'],
+      ['- ```py\n  x = 1 $ 2\n  ```', '- ```py\n  x = 1 $ 2\n  ```'],
+      ['    ```ts\n    if (i<j) {}\n    ```', '    ```ts\n    if (i<j) {}\n    ```'],
+      ['  ```ts\n  if (i<j) {}\n  ```', '  ```ts\n  if (i<j) {}\n  ```'],
+    ];
+    for (const [raw, text] of codeCases) {
+      expect(insert(raw)).toEqual({ text, neutralizedCount: 0, inertFallback: false });
+      expect(sanitizeUntrustedMarkdown(raw).markdown).toBe(text);
+    }
+
+    // Active constructs inside a container fence are still neutralized.
+    expect(insert('- ```ts\n  ![[Secret]]\n  ```')).toEqual({
+      text: '- ```ts\n  (blocked embed: Secret)\n  ```',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('- ```html\n  <script>alert(1)</script>\n  ```')).toEqual({
+      text: '- ```html\n  &lt;script>alert(1)&lt;/script>\n  ```',
+      neutralizedCount: 2,
+      inertFallback: false,
+    });
+
+    expectIdempotent('- ```ts\n  if (i<j) {}\n  ```');
+  });
+
+  it('treats an indented block as a code block rather than a fence, so its content is neutralized', () => {
+    expect(insert('    ```text\n    ![[Secret]]\n    ```')).toEqual({
+      text: '    ```text\n    (blocked embed: Secret)\n    ```',
+      neutralizedCount: 1,
+      inertFallback: false,
+    });
+    expect(insert('\t```text\n\t![[Secret]]\n\t```').text).not.toContain('![[');
+    // Two or three leading spaces are still a real CommonMark fence, so its content stays inert.
+    expect(insert('  ```text\n  ![[Secret]]\n  ```')).toEqual({
+      text: '  ```text\n  ![[Secret]]\n  ```',
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expectIdempotent('    ```text\n    ![[Secret]]\n    ```');
   });
 });

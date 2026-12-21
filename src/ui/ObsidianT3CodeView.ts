@@ -55,7 +55,7 @@ import type { T3StoreState } from '../t3/store';
 import type { Message } from '../t3/transcript';
 import { resolveWorkspacePath, workspacesOverlap } from '../t3/workspace';
 import { collectHistoryReplies, filterHistoryReplies, type HistoryReplyItem } from './history-replies';
-import { renderSafeMarkdown } from './markdown';
+import { renderSafeMarkdown, sanitizeMarkdownForInsertion } from './markdown';
 import { buildProjectStorageKey, sanitizeSessionSnapshot, type PersistedTabSnapshot } from './session-snapshot';
 import {
   ACTIVE_THREAD_STATUSES,
@@ -1204,8 +1204,15 @@ export default class ObsidianT3CodeView extends ItemView {
       this.closeReplyPalette(true);
       return;
     }
-    target.editor.replaceRange(item.text, target.editor.getCursor());
-    new Notice('已插入历史回复到当前光标处（Ctrl+Z 可撤销）。');
+    const safe = sanitizeMarkdownForInsertion(item.text);
+    if (safe.inertFallback) {
+      new Notice('回复超过 40,000 字符，未插入；请复制后分段插入。');
+      return;
+    }
+    target.editor.replaceRange(safe.text, target.editor.getCursor());
+    new Notice(safe.neutralizedCount > 0
+      ? `已插入历史回复到当前光标处（已中性化 ${safe.neutralizedCount} 处不安全内容，Ctrl+Z 可撤销）。`
+      : '已插入历史回复到当前光标处（Ctrl+Z 可撤销）。');
     this.closeReplyPalette(false);
     (target.editor as unknown as { focus?: () => void }).focus?.();
   }
@@ -4881,9 +4888,16 @@ export default class ObsidianT3CodeView extends ItemView {
     this.iconButton(actions, 'corner-down-left', '插入整条回复到当前光标处', () => {
       const editor = this.note()?.editor;
       if (!editor) throw new Error('请先打开要插入内容的 Markdown 笔记。');
-      editor.replaceRange(this.assistantBlockText(entry), editor.getCursor());
+      const safe = sanitizeMarkdownForInsertion(this.assistantBlockText(entry));
+      if (safe.inertFallback) {
+        new Notice('回复超过 40,000 字符，未插入；请复制后分段插入。');
+        return;
+      }
+      editor.replaceRange(safe.text, editor.getCursor());
       if (this.ready && this.actionError) this.setActionError(undefined);
-      new Notice('已插入当前光标处（Ctrl+Z 可撤销）。');
+      new Notice(safe.neutralizedCount > 0
+        ? `已插入当前光标处（已中性化 ${safe.neutralizedCount} 处不安全内容，Ctrl+Z 可撤销）。`
+        : '已插入当前光标处（Ctrl+Z 可撤销）。');
     });
   }
 

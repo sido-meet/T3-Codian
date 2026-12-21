@@ -45,8 +45,8 @@
 - **结构化原生编辑。** 审阅并批准选区改写、章节插入、创建笔记（可选从已有笔记追加 wikilink）与 Properties 更新；保留 CRLF/LF/CR 与 heading/block anchor，版本变化或越界路径会中止写入。
 - **知识工作 Skills。** `literature-review`、`project-resume`、`knowledge-audit` 经确认后安装为 T3 `SKILL.md`。
 - **内联审批与中途停止。** 在侧栏批准或拒绝命令，随时停止运行；工具调用与思考过程折叠为可展开条目。
-- **复制或插入回复。** 以 Markdown 复制整条回复，或通过 `editor.replaceRange` 插入到当前光标处（Ctrl/Cmd+Z 可撤销）。
-- **历史回复选择器。** 搜索当前项目的历史助手回复并插入当前笔记，不会新建会话或发送消息。
+- **复制或插入回复。** 以 Markdown 复制整条回复，或通过 `editor.replaceRange` 插入到当前光标处（Ctrl/Cmd+Z 可撤销）；插入前会先中性化不安全的 Markdown 构造（Vault 嵌入、图片、原始 HTML、不安全链接、非被动代码围栏、Obsidian 注释、Templater 标签、Dataview 行内代码、危险数学命令、行首 `---` 行与未闭合围栏），并在发生中性化时给出含处数的提示。
+- **历史回复选择器。** 搜索当前项目的历史助手回复，并将中性化后的 Markdown 插入当前笔记，不会新建会话或发送消息。
 - **会话历史搜索。** 从命令面板搜索会话历史（如需快捷键，可在 **设置 → 热键** 中自行绑定）；更早的已结算会话按需加载。
 - **草稿保护。** 切换会话时，未发送草稿与 `@` 附件按会话暂存，可一键返回继续编辑。
 - **重载恢复。** 按「Vault + T3 项目」恢复标签、活动标签、草稿与 `@` 笔记路径；不保存笔记正文、配对码或任何凭据。
@@ -192,11 +192,11 @@ pwsh -NoProfile -File scripts/rollback-obsidian.ps1 -VaultPath 'C:\path\to\test-
 - 审批请求以内联卡片展示，可直接批准或拒绝，无需切回 T3 Code。
 - 连续的助手段落合并为一条回复，复制 / 插入操作只出现在末段。
 - 工具调用与思考过程是可展开的 Pill，包含命令、文本或输出摘要。
-- **插入到光标处** 通过编辑器 API 写入，支持撤销，并给出成功提示。
+- **插入到光标处** 会先中性化不安全的 Markdown 构造，再将处理后的 Markdown 通过编辑器 API 写入：Vault 嵌入（`![[...]]`）、图片（内联、引用式、远程或本地）、原始 HTML、协议不是 `http:`/`https:`/`mailto:` 的链接与引用定义、非被动代码围栏（改写为 `text`）、Obsidian `%%` 注释、Templater `<% ... %>` 标签、Dataview 行内 `$=`/`=` 代码、危险数学命令与行首 `---` 行会被中性化或转义，插入内容末尾未闭合的围栏会自动补上闭合围栏。代码块内的代码内容保持原样；位于列表、引用、任务或缩进代码块中的活跃构造（嵌入、图片、不安全链接、活跃标签）同样会被中性化；普通 Markdown（标题、列表、强调、引用、表格、Callout、高亮、普通链接、被动代码围栏、行内代码、数学公式与脚注）与普通 `[[wikilink]]` 保持不变。支持 Ctrl/Cmd+Z 撤销；成功提示会在发生中性化时报告处数；超过 40,000 字符的内容不会被插入，提示会建议复制后分段插入。
 
 ### 历史与草稿
 
-- 命令面板「搜索并插入历史回复到当前笔记」：搜索当前项目的助手回复、预览安全渲染后的 Markdown，并插入到捕获的光标位置。
+- 命令面板「搜索并插入历史回复到当前笔记」：搜索当前项目的助手回复、预览安全渲染后的 Markdown，并将中性化后的 Markdown 插入到当前光标处；采用与整条回复插入相同的中性化处理，超过 40,000 字符的回复不会被插入。
 - 未发送草稿与 `@` 引用按会话暂存；输入区上方提示来源会话、字数与引用数，并支持一键「返回」。
 - 重载 Obsidian 后恢复标签、活动标签、草稿与笔记引用，且不会自动发送。
 - 若恢复的会话已不存在，草稿会保留并提示；发送时创建新会话。
@@ -231,11 +231,11 @@ pwsh -NoProfile -File scripts/rollback-obsidian.ps1 -VaultPath 'C:\path\to\test-
 
 - **需要账号。** 完整功能需要 T3 Code（本机或远程）与已登录的 AI Agent Provider 账号（如 OpenAI/Codex 或 Anthropic/Claude）。T3-Codian 自身没有账号系统；Agent Provider 可能按其条款另行收费。本插件免费且以 MIT 开源。
 - **安全报告。** 请按 [SECURITY.md](SECURITY.md) 私下报告漏洞，不要公开发 Issue。
-- **默认只读，Agent 写入必须获批。** 笔记通过 Obsidian API 与 Vault 文件列表读取；插件不会自行改写笔记：Agent 写入只会通过你在 Diff 审阅中批准的 `t3c-edit` 提案执行（见上文「结构化原生编辑」）。你也可以主动通过编辑器 API 插入回复或历史回复，这类写入可用 Ctrl/Cmd+Z 撤销。
+- **默认只读，Agent 写入必须获批。** 笔记通过 Obsidian API 与 Vault 文件列表读取；插件不会自行改写笔记：Agent 写入只会通过你在 Diff 审阅中批准的 `t3c-edit` 提案执行（见上文「结构化原生编辑」）。你也可以主动通过编辑器 API 插入回复或历史回复；写入前会先中性化不安全的 Markdown 构造，这类写入可用 Ctrl/Cmd+Z 撤销。
 - **仅显式发送。** 请求只包含你的消息与主动附带的笔记/选区（上限 8,000 字符），发往已配置的 T3 Code 服务（默认本机，或你显式配对的远程服务），再由其转发给你配置的 Provider。
 - **凭据不落盘，插件数据只存本地元数据。** 本机 CLI 签发的会话票据短期有效；远程配对令牌是按服务端有效期（通常约 30 天）仅存内存的 Bearer 令牌，插件重载即丢弃。配对码不会写入 `data.json`、Vault 或日志。插件 `data.json` 保存设置、按 Vault 路径与项目 ID/路径索引的会话快照（标签、会话 ID、草稿、笔记路径、锚定引用、上下文模式、关系深度、附带当前笔记开关、知识会话绑定、模型选择及是否显式选择、额外选项）、知识会话元数据（绑定、笔记/项目路径、任务标题、状态、已批准产出路径与类型、最近访问时间）以及最近 100 条编辑审计记录（路径、时间、提案 ID、类型、结果、可撤销标记）；不保存笔记正文。
 - **知识库重叠保护（高风险解锁默认关闭）。** 当绑定项目为 Vault 根目录时，非审批运行模式的发送会被阻止，`approval-required` 会话仍可发送；RPC 模式下新会话默认锁定为 `approval-required`，而 CLI 降级模式在重叠 Vault 上会阻止新会话（CLI 会话跟随 T3 Code 项目默认权限，插件无法将其设为需要审批）。只有在插件设置中显式开启高风险开关后，才可选择自动接受编辑 / 自动 / 完全访问。除非你信任该项目直接修改笔记，否则请保持关闭。
-- **渲染净化。** 助手 Markdown 会预净化并做 DOM 加固，阻止可执行代码块与不安全嵌入；超长回复降级为纯文本。
+- **渲染净化。** 助手 Markdown 会预净化并做 DOM 加固，阻止可执行代码块与不安全嵌入；超长回复降级为纯文本。回复与历史回复插入笔记前也会先中性化：不安全的构造会被改写或转义，不会按原样写入，超过 40,000 字符的内容不会被插入。
 - **网络访问。** 默认情况下，插件只连接本机回环地址（`127.0.0.1`、`localhost` 或 `[::1]`）。如果你显式配置 `https://` 远程 T3 Code 服务（或粘贴远程配对 URL），插件只通过 HTTPS/WSS 连接该 origin；远程明文 `http://` 会被拒绝。它通过 HTTP（`/.well-known/t3/environment`、`/api/auth/session`、`/oauth/token`、`/api/auth/websocket-ticket/rpc`（失败时回退 `/api/auth/websocket-ticket`）、`/api/orchestration/shell` 与 `/api/orchestration/threads/.../bounded`）访问已配置的 T3 Code 服务，通过 WebSocket（本机 `/ws`，远程 `wss://…/ws`）接收流式输出，并且仅在本机模式下于服务不可用时降级调用本机 `t3` CLI。你的消息与附带内容发送给已配置的 T3 Code 服务，再由其转发给你在 T3 Code 中配置的 AI Provider（Codex、Claude Agent、Antigravity 或其他 ACP Agent）。插件不会连接其他服务器；界面中的「在 T3 Code 中调整权限」链接仅在你点击时于浏览器打开 `https://app.t3.codes`。
 - **知识库以外的文件。** 本机模式下，为发现并驱动本机 T3 Code 运行时，插件会读取 `<T3CODE_HOME>/userdata/server-runtime.json`（或 `userdata/dev/server-runtime.json`）以及 T3 CLI 启动器（设置中的路径；Windows 上为 `%USERPROFILE%\.t3\bin\t3.cmd` 或 `t3.exe` 以及 T3 桌面端内置的 `resources\t3.exe`；其他平台依次查找 `~/.local/bin/t3`、`/usr/local/bin/t3`、`/opt/homebrew/bin/t3` 与 `PATH` 中的 `t3`）。插件以 `shell: false` 启动 T3 CLI（`t3 auth session issue` / `revoke` 及 CLI 降级模式下的会话命令），在 Windows 上还可能调用 `taskkill.exe` 终止超时或已取消的 CLI 进程；远程模式下不会读取本机运行时文件或启动本机 T3 CLI。插件同时会解析当前知识库与所配置 T3 项目目录的真实路径以检测目录重叠。当你打开 Skills 面板或确认安装内置的知识工作 Skills 时，插件会检查并（在确认后）写入 `<workspace>/.agents/skills/<skill-id>/SKILL.md`，以便 T3 Code 将其作为 Agent Skills 加载；若绑定的本地工作区位于 Vault 之外，这些文件也会在 Vault 之外读写。除上述路径外，插件不会读写知识库以外的其他文件。
 - **无遥测。** 插件不含分析、崩溃上报、广告或自动更新机制，也没有除已配置的 T3 Code 连接（本机回环，或你显式配对的 HTTPS 远程源）之外的网络请求。
