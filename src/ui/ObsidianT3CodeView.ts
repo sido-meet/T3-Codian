@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import { basename, isAbsolute } from 'node:path';
+import { basename } from 'node:path';
 import { Component, FileSystemAdapter, ItemView, MarkdownView, Notice, setIcon } from 'obsidian';
 import type { Editor, TFile, WorkspaceLeaf } from 'obsidian';
 import type ObsidianT3CodePlugin from '../main';
@@ -53,7 +53,6 @@ import { isLoopbackOrigin, isRemoteServerUrl } from '../t3/remote';
 import { UncertainWriteError } from '../t3/rpc-backend';
 import type { T3StoreState } from '../t3/store';
 import type { Message } from '../t3/transcript';
-import { resolveWorkspacePath, workspacesOverlap } from '../t3/workspace';
 import { collectHistoryReplies, filterHistoryReplies, type HistoryReplyItem } from './history-replies';
 import { renderSafeMarkdown, sanitizeMarkdownForInsertion } from './markdown';
 import { buildProjectStorageKey, sanitizeSessionSnapshot, type PersistedTabSnapshot } from './session-snapshot';
@@ -271,8 +270,6 @@ export default class ObsidianT3CodeView extends ItemView {
   private lastSavedSnapshotSig?: string;
   private lastProjectStorageKey?: string;
   private resizeCleanup?: () => void;
-  private vaultOverlapCache?: { vaultPath: string; projectPath: string; overlaps: boolean };
-  private vaultAccessWarningAcknowledged = false;
 
   private rootEl!: HTMLElement;
   private resizerEl!: HTMLElement;
@@ -484,8 +481,6 @@ export default class ObsidianT3CodeView extends ItemView {
     await this.flushSessionSnapshot();
     this.visible = false;
     this.openPopover = null;
-    this.vaultOverlapCache = undefined;
-    this.vaultAccessWarningAcknowledged = false;
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.stopResize();
@@ -497,18 +492,6 @@ export default class ObsidianT3CodeView extends ItemView {
     for (const entry of this.rows.values()) this.disposeRow(entry);
     this.rows.clear();
     await this.backendManager?.dispose();
-  }
-
-  /** Refresh permission affordances after the Vault safety opt-in changes. */
-  permissionsChanged(): void {
-    if (!this.visible) return;
-    if (this.plugin.settings.allowVaultNonApproval !== true) {
-      for (const tab of this.tabs) {
-        if (!tab.threadId) tab.pendingRuntimeMode = undefined;
-      }
-    }
-    this.refreshControls();
-    if (this.openPopover === 'perm') this.renderPermPopover();
   }
 
   /** Command entry point for session search (registered as an Obsidian command; users can bind a hotkey). */
@@ -1446,8 +1429,6 @@ export default class ObsidianT3CodeView extends ItemView {
     this.ready = false;
     this.workspaceValidated = false;
     this.actionError = undefined;
-    this.vaultOverlapCache = undefined;
-    this.vaultAccessWarningAcknowledged = false;
     this.cachedThreads = [];
     this.threadsLoaded = false;
     this.lastTabBadgesSig = undefined;
@@ -1814,7 +1795,7 @@ export default class ObsidianT3CodeView extends ItemView {
         titleEl.createSpan({ cls: 't3c-cap-count', text: String(snapshots.length) });
         const adapter = this.app.vault.adapter;
         const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
-        const currentWorkspace = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
+        const currentWorkspace = vaultPath;
         const normalize = (value: string) => value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
         const currentKey = normalize(currentWorkspace);
         const query = this.capabilitiesSnapshotQuery.trim().toLowerCase();
@@ -1941,8 +1922,7 @@ export default class ObsidianT3CodeView extends ItemView {
       rerender();
       return;
     }
-    const workspace = this.backendManager?.getResolvedWorkspaceRoot()
-      ?? resolveWorkspacePath(this.plugin.settings.projectPath, adapter.getBasePath());
+    const workspace = this.backendManager?.getResolvedWorkspaceRoot() ?? adapter.getBasePath();
     try {
       const ids = await installedBundledKnowledgeSkillIds(workspace);
       this.installedSkillIds = new Set(ids);
@@ -1959,8 +1939,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.setActionError('当前 Vault 不是本地文件系统，无法安装 Skills。');
       return;
     }
-    const workspace = this.backendManager?.getResolvedWorkspaceRoot()
-      ?? resolveWorkspacePath(this.plugin.settings.projectPath, adapter.getBasePath());
+    const workspace = this.backendManager?.getResolvedWorkspaceRoot() ?? adapter.getBasePath();
     const accepted = await this.requestConfirmation(
       '安装知识工作 Skills',
       `将把 3 个 SKILL.md 写入：\n${workspace}\\.agents\\skills\\<skill>\\SKILL.md\n\n`
@@ -2019,7 +1998,7 @@ export default class ObsidianT3CodeView extends ItemView {
       return;
     }
     try {
-      await this.resolveWorkspacePaths();
+      await this.resolveVaultPath();
       const list = await this.ensureManager().refreshThreads();
       if (!this.visible || rev !== this.backendRevision) return;
       this.cachedThreads = list;
@@ -2678,10 +2657,7 @@ export default class ObsidianT3CodeView extends ItemView {
     panel.empty();
     const tab = this.activeTab;
     const caps = this.storeState.capabilities;
-    const isOverlapping = this.vaultOverlapCache?.overlaps === true;
-    const allowVaultNonApproval = this.plugin.settings.allowVaultNonApproval === true;
-    const cliBlocked = this.cliVaultNewSessionBlocked(tab);
-    const currentMode = cliBlocked ? undefined : (tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab));
+    const currentMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
     const activeProvider = this.storeState.providers.find(
       p => p.instanceId === (tab.thread?.providerInstanceId ?? tab.selection?.provider),
     );
@@ -2694,22 +2670,9 @@ export default class ObsidianT3CodeView extends ItemView {
     this.createPopoverCloseButton(head, '运行权限');
     const canSwitchExisting = caps.supportsRuntimeModeSwitch && Boolean(tab.threadId);
     const canPreselectNew = caps.supportsRuntimeModeSwitch && !tab.threadId;
-    const lockBannerId = 't3c-perm-lock-banner';
-    if (isOverlapping && !allowVaultNonApproval) {
-      const banner = panel.createDiv({ cls: 't3c-perm-lock-banner', attr: { id: lockBannerId, role: 'note' } });
-      setIcon(banner.createSpan({ cls: 't3c-perm-lock-ico' }), 'lock');
-      banner.createSpan({
-        text: cliBlocked
-          ? 'CLI 降级模式：重叠 Vault 的新会话无法保证「需要审批」，发送已禁用。请恢复 RPC 连接，或开启高风险权限选择。'
-          : canPreselectNew
-            ? '知识库锁定：当前绑定知识库目录，新会话仅允许「需要审批」。'
-            : '知识库锁定：当前绑定知识库目录，已锁定仅允许「需要审批」。',
-      });
-    }
 
     for (const mode of RUNTIME_MODES) {
       if (allowedModes && !allowedModes.has(mode.id)) continue;
-      const lockedByVault = isOverlapping && mode.id !== 'approval-required' && !allowVaultNonApproval;
       const isCurrent = mode.id === currentMode;
 
       if (canSwitchExisting || canPreselectNew) {
@@ -2728,12 +2691,7 @@ export default class ObsidianT3CodeView extends ItemView {
         });
         btn.addClass('t3c-perm-row', 'is-interactive');
         btn.setAttribute('aria-pressed', String(isCurrent));
-        if (lockedByVault) {
-          btn.setAttribute('aria-describedby', lockBannerId);
-          btn.title = '知识库锁定：可在设置中显式开启高风险权限选择';
-        }
         if (isCurrent) btn.addClass('is-current');
-        btn.disabled = lockedByVault;
         setIcon(btn.createSpan({ cls: 't3c-perm-row-ico' }), mode.icon);
         const copy = btn.createDiv({ cls: 't3c-perm-row-copy' });
         const head = copy.createDiv({ cls: 't3c-perm-row-title', text: mode.label });
@@ -2745,36 +2703,22 @@ export default class ObsidianT3CodeView extends ItemView {
         setIcon(row.createSpan({ cls: 't3c-perm-row-ico' }), mode.icon);
         const copy = row.createDiv({ cls: 't3c-perm-row-copy' });
         const head = copy.createDiv({ cls: 't3c-perm-row-title', text: mode.label });
-        if (isCurrent) head.createSpan({ cls: 't3c-perm-badge', text: '当前生效' });
+        if (isCurrent) head.createSpan({ cls: 't3c-perm-badge', text: tab.threadId ? '当前生效' : '默认' });
         copy.createDiv({ cls: 't3c-perm-row-desc', text: mode.description });
       }
     }
 
     let note: string;
-    if (cliBlocked) {
-      note = '当前为 CLI 降级模式：t3 CLI 无法为重叠 Vault 的新会话设置或核验运行权限；请恢复 RPC 连接，或在设置中开启高风险开关。';
-    } else if (isOverlapping && allowVaultNonApproval) {
-      note = '已解锁知识库目录权限：Agent 可能未经逐项确认直接修改笔记（高风险）。建议仅在独立代码目录使用非审批权限。';
-    } else if (isOverlapping) {
-      note = canPreselectNew
-        ? '当前绑定知识库目录，新会话将锁定「需要审批」；可在设置中显式开启高风险权限选择。'
-        : '当前绑定知识库目录，已锁定仅允许「需要审批」。';
-    } else if (canPreselectNew) {
-      note = '选择将用于即将创建的新会话；未选择时继承 T3 Code 项目默认设置。';
+    if (canPreselectNew) {
+      note = '默认「需要审批」，可按需切换用于即将创建的新会话。';
     } else if (canSwitchExisting) {
       note = '点击可即时切换当前会话运行权限。';
     } else if (!tab.threadId) {
-      note = '当前为新会话：项目默认权限由 T3 Code 项目设置控制，当前连接未提供项目默认值，创建会话后在此显示实测状态。';
+      note = '当前为新会话：当前连接不支持预设运行权限，创建会话后在此显示实测状态。';
     } else {
       note = '权限由 T3 Code 项目设置控制，侧栏仅显示实测状态。';
     }
     panel.createEl('p', { cls: 't3c-muted-note', text: note });
-    if (isOverlapping) {
-      const actions = panel.createDiv({ cls: 't3c-perm-actions' });
-      const settingsBtn = this.button(actions, '打开设置', () => this.openPluginSettings());
-      settingsBtn.addClass('t3c-perm-settings-btn');
-      settingsBtn.setAttribute('aria-label', '打开设置：知识库目录权限选项');
-    }
     const link = this.safeThreadLink(tab.thread);
     if (link) {
       panel.createEl('a', { text: '在 T3 Code 中调整权限 ↗', href: link, attr: { target: '_blank', rel: 'noopener noreferrer' } });
@@ -2786,31 +2730,17 @@ export default class ObsidianT3CodeView extends ItemView {
     return link && /^https:\/\/app\.t3\.codes\/threads\//i.test(link) ? link : undefined;
   }
 
-  private async resolveWorkspacePaths(): Promise<{ vaultPath: string; projectPath: string }> {
+  private async resolveVaultPath(): Promise<string> {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error('无法取得当前知识库的本地目录。');
     const vaultPath = adapter.getBasePath();
-    const projectPath = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
-    if (!isAbsolute(projectPath)) throw new Error('请输入 T3 项目绝对路径。');
-    const [vault, workspace] = await Promise.all([realpath(vaultPath), realpath(projectPath)])
-      .catch(() => { throw new Error('无法访问 T3 项目目录。'); });
-    this.vaultOverlapCache = {
-      vaultPath,
-      projectPath: this.plugin.settings.projectPath,
-      overlaps: vault === workspace || workspacesOverlap(vault, workspace),
-    };
-    if (vault !== workspace && workspacesOverlap(vault, workspace)) {
-      throw new Error('请使用当前知识库目录，或选择与知识库分离的项目。');
-    }
-    return { vaultPath, projectPath: workspace };
+    return realpath(vaultPath).catch(() => { throw new Error('无法访问当前知识库目录。'); });
   }
 
   private currentSessionKey(): string | undefined {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) return undefined;
-    const vaultPath = adapter.getBasePath();
-    const projectPath = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
-    return buildProjectStorageKey({ vaultPath, projectPath, projectId: this.plugin.settings.projectId });
+    return buildProjectStorageKey({ vaultPath: adapter.getBasePath() });
   }
 
   private restoreTabsFromSnapshot(): boolean {
@@ -2951,16 +2881,6 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
-  private validateCliProjectBinding(id: string): void {
-    if (!/^[a-z0-9][a-z0-9._:-]*$/i.test(id)) {
-      throw new Error('请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。');
-    }
-    const threads = this.ensureManager().store.getSnapshot().threads;
-    if (threads.some(thread => thread.projectId !== id)) {
-      throw new Error('当前目录解析到了其他项目。请核对已登记的项目根目录和项目 ID。');
-    }
-  }
-
   private async check(force = false): Promise<void> {
     const tab = this.activeTab;
     if (!force && (tab.checking || tab.submitting || (this.ready && tab.busy))) return;
@@ -2973,16 +2893,10 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshControls();
 
     try {
-      const { vaultPath } = await this.resolveWorkspacePaths();
+      const vaultPath = await this.resolveVaultPath();
       if (!this.visible || rev !== this.backendRevision) return;
-      if (this.plugin.settings.backendPreference === 'cli' && !/^[a-z0-9][a-z0-9._:-]*$/i.test(this.plugin.settings.projectId)) {
-        throw new Error('请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。');
-      }
-      await manager.connect(vaultPath, this.plugin.settings.projectPath, this.plugin.settings.projectId);
+      await manager.connect(vaultPath);
       if (!this.visible || rev !== this.backendRevision) return;
-      if (manager.activeMode === 'cli') {
-        this.validateCliProjectBinding(this.plugin.settings.projectId);
-      }
       this.workspaceValidated = true;
       this.ready = true;
       this.actionError = undefined;
@@ -3709,7 +3623,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const seq = ++tab.contextBuildSeq;
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
-    const workspaceRoot = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
+    const workspaceRoot = vaultPath;
     const notePath = this.note()?.file?.path;
     const sources = await this.collectContextSources(tab);
     if (seq !== tab.contextBuildSeq || tab !== this.activeTab) return tab.contextPack;
@@ -3719,7 +3633,6 @@ export default class ObsidianT3CodeView extends ItemView {
       mode: tab.contextMode,
       scope: {
         ...(notePath ? { notePath } : {}),
-        ...(this.plugin.settings.projectId ? { projectId: this.plugin.settings.projectId } : {}),
         ...(workspaceRoot ? { workspaceRoot } : {}),
       },
       budget: CONTEXT_BUDGET_CHARS,
@@ -4173,8 +4086,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const tab = this.activeTab;
     const draft = this.draftEl.value;
     const notes = tab.notes;
-    if (!this.ready || tab.busy || tab.checking || !draft.trim() || this.threadBlocksSending(tab)) return;
-    if (!(await this.ensureVaultAccessDisclosure())) return;
+    if (!this.ready || tab.busy || tab.checking || !draft.trim()) return;
     const pack = await this.rebuildContextPack(tab);
     if (!pack) return;
     if (pack.unavailableCount > 0) {
@@ -4200,7 +4112,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const manager = this.ensureManager();
     const commandId = randomUUID();
     try {
-      await this.resolveWorkspacePaths();
+      await this.resolveVaultPath();
       if (this.isStaleTab(tab, rev, selectionRevision)) return;
 
       if (tab.threadId && !tab.threadSub && this.storeState.capabilities.supportsStreaming) {
@@ -4220,7 +4132,7 @@ export default class ObsidianT3CodeView extends ItemView {
         : this.newSessionRuntimeMode(tab);
       const result = await manager.sendMessage({
         commandId,
-        projectId: this.plugin.settings.projectId,
+        projectId: '',
         threadId: tab.threadId,
         text: wireText,
         title: promptTitle(draft),
@@ -4291,24 +4203,6 @@ export default class ObsidianT3CodeView extends ItemView {
         }
       }
     }
-  }
-
-  private async ensureVaultAccessDisclosure(): Promise<boolean> {
-    try {
-      if (!this.vaultOverlapCache) await this.resolveWorkspacePaths();
-    } catch (error) {
-      this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '无法验证工作区权限。'));
-      return false;
-    }
-    if (!this.vaultOverlapCache?.overlaps || this.vaultAccessWarningAcknowledged) return true;
-    const accepted = await this.requestConfirmation(
-      '工作区与 Vault 重叠',
-      '当前 T3 工作区与 Obsidian Vault 重叠。\n\n'
-      + '关闭“附带当前笔记”只会停止本轮 Prompt 注入，不会阻止 Agent 通过文件或终端工具读取 Vault。\n\n'
-      + '继续发送即表示你允许当前会话在现有运行权限下访问该工作区。',
-    );
-    if (accepted) this.vaultAccessWarningAcknowledged = true;
-    return accepted;
   }
 
   private async requestConfirmation(title: string, message: string): Promise<boolean> {
@@ -4465,40 +4359,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private newSessionRuntimeMode(tab = this.activeTab): string | undefined {
     if (tab.threadId) return tab.thread?.runtimeMode;
-    const overlap = this.vaultOverlapCache?.overlaps === true;
-    const allow = this.plugin.settings.allowVaultNonApproval === true;
-    if (overlap) return allow ? (tab.pendingRuntimeMode ?? 'approval-required') : 'approval-required';
-    return tab.pendingRuntimeMode;
-  }
-
-  private overlapsCurrentVault(): boolean {
-    const adapter = this.app.vault.adapter;
-    if (!(adapter instanceof FileSystemAdapter)) return false;
-    const path = this.plugin.settings.projectPath;
-    const vaultPath = adapter.getBasePath();
-    if (!path) return true;
-    return this.vaultOverlapCache?.vaultPath === vaultPath && this.vaultOverlapCache?.projectPath === path
-      ? this.vaultOverlapCache.overlaps
-      : workspacesOverlap(resolveWorkspacePath(path, vaultPath), vaultPath);
-  }
-
-  private cliVaultNewSessionBlocked(tab = this.activeTab): boolean {
-    return !tab.thread
-      && this.backendManager?.activeMode === 'cli'
-      && this.plugin.settings.allowVaultNonApproval !== true
-      && this.overlapsCurrentVault();
-  }
-
-  private threadBlocksSending(tab = this.activeTab): boolean {
-    if (!tab.thread) {
-      // CLI fallback cannot set a runtime mode for a new session, so an
-      // overlapping Vault cannot be guaranteed approval-required without the opt-in.
-      return this.cliVaultNewSessionBlocked(tab);
-    }
-    if (!(this.app.vault.adapter instanceof FileSystemAdapter)) return true;
-    return this.overlapsCurrentVault()
-      && tab.thread.runtimeMode !== 'approval-required'
-      && this.plugin.settings.allowVaultNonApproval !== true;
+    return tab.pendingRuntimeMode ?? 'approval-required';
   }
 
   private tabDisplayTitle(tab: SidebarTab): string {
@@ -4593,27 +4454,15 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!this.visible || !this.workspaceScopeEl) return;
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
-    const workspace = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
-    const mode = this.cliVaultNewSessionBlocked(this.activeTab)
-      ? 'CLI 受限'
-      : (this.activeTab.thread?.runtimeMode ?? this.newSessionRuntimeMode(this.activeTab) ?? '继承 T3 项目默认');
-    const overlap = Boolean(this.vaultOverlapCache?.overlaps);
-    this.workspaceScopeEl.setText(
-      overlap
-        ? `⚠ 与 Vault 重叠 · 权限：${mode}`
-        : `工作区：${shortenWorkspacePath(workspace || '未配置')} · 权限：${mode}`,
-    );
-    this.workspaceScopeEl.toggleClass('is-warning', overlap);
-    this.workspaceScopeEl.setAttribute('aria-label', `工作区：${workspace || '未配置'} · 权限：${mode}${overlap ? ' · 与当前 Vault 重叠' : ''}`);
-    this.workspaceScopeEl.title = overlap
-      ? `工作区：${workspace || '未配置'} · 与当前 Vault 重叠：关闭“附带当前笔记”只影响本轮 Prompt 注入；T3 工作区工具仍可能读取整个 Vault。需要严格隔离时，请把 T3 项目配置到 Vault 之外的目录。`
-      : `工作区：${workspace || '未配置'} · 权限：${mode}`;
+    const mode = this.activeTab.thread?.runtimeMode ?? this.newSessionRuntimeMode(this.activeTab) ?? 'approval-required';
+    this.workspaceScopeEl.setText(`知识库：${shortenWorkspacePath(vaultPath || '未打开')} · 权限：${mode}`);
+    this.workspaceScopeEl.setAttribute('aria-label', `知识库：${vaultPath || '未打开'} · 权限：${mode}`);
+    this.workspaceScopeEl.title = `知识库：${vaultPath || '未打开'} · 权限：${mode}`;
   }
 
   private refreshBanner(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
-    const blocksVault = this.threadBlocksSending(tab);
     const safeLink = this.safeThreadLink(tab.thread);
     const fallbackReason = this.storeState.connectionPhase === 'fallback-cli'
       ? this.storeState.connectionError
@@ -4621,8 +4470,6 @@ export default class ObsidianT3CodeView extends ItemView {
     const displayError = this.storeState.connectionPhase === 'reconnecting'
       ? (this.storeState.connectionError ?? this.actionError)
       : (this.actionError ?? (this.storeState.connectionPhase === 'disconnected' ? this.storeState.connectionError : undefined));
-    const cliVaultBlock = blocksVault && !tab.thread && this.backendManager?.activeMode === 'cli';
-    const cliOnlyMode = this.plugin.settings.backendPreference === 'cli';
     const banner = resolveStatusBanner({
       ready: this.ready,
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',
@@ -4632,16 +4479,6 @@ export default class ObsidianT3CodeView extends ItemView {
       connectionPhase: this.storeState.connectionPhase,
       supportsApprovals: this.storeState.capabilities.supportsApprovals,
       hasUncertainDispatch: Boolean(tab.uncertainCommandId),
-      blocksVaultSend: blocksVault,
-      ...(cliVaultBlock
-        ? {
-          blocksVaultNeedsSettings: true,
-          blocksVaultRetry: !cliOnlyMode,
-          blocksVaultMessage: cliOnlyMode
-            ? '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。'
-            : 'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。',
-        }
-        : {}),
       thread: tab.thread,
       safeLink,
     });
@@ -4661,7 +4498,6 @@ export default class ObsidianT3CodeView extends ItemView {
   private refreshSendButton(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
-    const blocksVault = this.threadBlocksSending(tab);
     const hasDraft = Boolean(this.draftEl.value.trim());
     const canStop = tab.busy && this.storeState.capabilities.supportsStop && Boolean(tab.threadId);
     const contextOverflow = (tab.contextPack?.omittedCount ?? 0) > 0;
@@ -4670,16 +4506,12 @@ export default class ObsidianT3CodeView extends ItemView {
     this.stopBtn.hidden = !canStop;
     this.stopBtn.disabled = !canStop;
     this.sendBtn.hidden = !hasDraft || canStop;
-    this.sendBtn.disabled = !this.ready || tab.busy || tab.checking || !hasDraft || blocksVault || contextBlocked;
+    this.sendBtn.disabled = !this.ready || tab.busy || tab.checking || !hasDraft || contextBlocked;
     this.sendBtn.title = contextUnavailable
       ? '本轮上下文有无法读取的条目，请先移除后再发送。'
       : contextOverflow
         ? '本轮上下文超出预算，请先在 Context Inspector 中移除条目。'
-        : blocksVault
-          ? (!tab.thread && this.backendManager?.activeMode === 'cli'
-            ? 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限，请恢复 RPC 连接或开启高风险设置。'
-            : '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。')
-          : '发送';
+        : '发送';
     this.draftEl.readOnly = tab.submitting;
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
   }
@@ -4761,8 +4593,8 @@ export default class ObsidianT3CodeView extends ItemView {
     const tab = this.activeTab;
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
-    const path = resolveWorkspacePath(this.plugin.settings.projectPath, vaultPath);
-    this.wideProjectEl.setText(path ? (basename(path) || path) : '未配置项目');
+    const path = vaultPath;
+    this.wideProjectEl.setText(path ? (basename(path) || path) : '未打开知识库');
     this.wideProjectEl.title = path;
 
     this.renderTabBadges();
@@ -4782,17 +4614,14 @@ export default class ObsidianT3CodeView extends ItemView {
     const activeProvider = (tab.thread?.providerInstanceId ?? tab.selection?.provider ?? '').toLowerCase();
     setIcon(this.modelIconEl, activeProvider.includes('claude') ? 'sparkles' : 'cpu');
 
-    const cliBlocked = this.cliVaultNewSessionBlocked(this.activeTab);
-    const previewMode = cliBlocked ? undefined : (tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab));
+    const previewMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
     const modeMeta = RUNTIME_MODES.find(m => m.id === previewMode);
-    setIcon(this.permIconEl, cliBlocked ? 'lock' : (modeMeta?.icon ?? 'lock'));
-    this.permLabelEl.setText(cliBlocked ? '受限' : (modeMeta?.shortLabel ?? (previewMode ? '权限未知' : '权限')));
-    this.permChipBtn.toggleClass('is-alert', !cliBlocked && previewMode === 'full-access');
-    const permAccessibleName = cliBlocked
-      ? '运行权限：CLI 降级模式无法为重叠 Vault 的新会话保证需要审批'
-      : modeMeta
-        ? `运行权限：${modeMeta.label}`
-        : (previewMode ? '运行权限：未知' : '运行权限：新会话将继承 T3 Code 项目默认权限');
+    setIcon(this.permIconEl, modeMeta?.icon ?? 'lock');
+    this.permLabelEl.setText(modeMeta?.shortLabel ?? (previewMode ? '权限未知' : '权限'));
+    this.permChipBtn.toggleClass('is-alert', previewMode === 'full-access');
+    const permAccessibleName = modeMeta
+      ? `运行权限：${modeMeta.label}`
+      : (previewMode ? '运行权限：未知' : '运行权限：新会话默认需要审批');
     this.permChipBtn.setAttribute('aria-label', permAccessibleName);
     this.permChipBtn.title = permAccessibleName;
 

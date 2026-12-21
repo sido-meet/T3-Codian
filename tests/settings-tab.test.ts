@@ -56,20 +56,12 @@ describe('SettingsTab pairing feedback (#19)', () => {
     expect(saveDataSpy).not.toHaveBeenCalled();
   });
 
-  it('defaults the Vault non-approval opt-in to off and persists an explicit opt-in', async () => {
-    const { plugin, tab, saveDataSpy } = setupTab();
+  it('omits deprecated workspace binding and high-risk Vault lock settings', () => {
+    const { tab } = setupTab();
     tab.display();
-    const safetySetting = MockSetting.records.find(record => record.name.includes('非「需要审批」'))!;
-    expect(safetySetting).toBeDefined();
-    expect(safetySetting.desc).toContain('默认关闭');
-    expect(safetySetting.toggles[0]!.value).toBe(false);
-
-    safetySetting.toggles[0]!.triggerChange(true);
-    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
-    await saveSetting.buttons[0]!.triggerClick();
-    expect(plugin.settings.allowVaultNonApproval).toBe(true);
-    expect(saveDataSpy).toHaveBeenCalled();
-    expect(MockNotice.messages.at(-1)).toBe('T3-Codian 设置已保存。');
+    expect(MockSetting.records.some(record => record.name.includes('T3 项目目录'))).toBe(false);
+    expect(MockSetting.records.some(record => record.name.includes('T3 项目 ID'))).toBe(false);
+    expect(MockSetting.records.some(record => record.name.includes('非「需要审批」'))).toBe(false);
   });
 
   it('reports RPC connected vs CLI fallback honestly in auto mode without persisting pairing codes', async () => {

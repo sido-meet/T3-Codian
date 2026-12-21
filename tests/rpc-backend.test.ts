@@ -256,7 +256,7 @@ describe('RpcBackend', () => {
     // Without an explicit projectId the remote workspace root is not matched via local paths.
     expect(await harness.backend.listThreads('')).toHaveLength(0);
     await expect(harness.backend.sendMessage({ commandId: 'cmd-remote', messageId: 'msg-remote', projectId: '', text: 'hello' }))
-      .rejects.toThrow('远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」');
+      .rejects.toThrow('远程 T3 Code 服务端未匹配到当前知识库项目');
 
     // Provider refresh must not send a local workspace path to the remote server.
     await harness.backend.getProviders(true);

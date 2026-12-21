@@ -523,7 +523,7 @@ describe('Headless loopback HTTP/WS Mock Server E2E (#12)', () => {
     cleanups.push(() => manager.dispose());
 
     // 1. Standard handshake over real fetch + real WebSocket
-    const caps = await manager.connect('E:\\Vault', workspaceRoot, '');
+    const caps = await manager.connect(workspaceRoot);
     expect(caps.mode).toBe('rpc');
     expect(caps.supportsStreaming).toBe(true);
     expect(caps.supportsStop).toBe(true);

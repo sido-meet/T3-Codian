@@ -7,23 +7,19 @@ describe('MVP input boundaries', () => {
   it('preserves note preferences when migrating from the paired backend', () => {
     const settings = normalizeSettings({ origin: 'http://localhost:1234/', includeNote: true });
     expect(settings.cliPath).toMatch(/t3(?:\.cmd)?$/);
-    expect(settings.projectPath).toBe('');
     expect(settings.includeNote).toBe(true);
   });
 
-  it('normalizes the configured paths without changing spaces in folder names', () => {
-    expect(normalizeSettings({ cliPath: ' /opt/t3 ', projectPath: ' /data/Project A ' }))
+  it('normalizes the configured cliPath and ignores legacy workspace binding fields', () => {
+    expect(normalizeSettings({ cliPath: ' /opt/t3 ', projectPath: ' /data/Project A ', projectId: 'old-proj', allowVaultNonApproval: true }))
       .toEqual({
         cliPath: '/opt/t3',
-        projectPath: '/data/Project A',
-        projectId: '',
         provider: 'codex',
         model: 'gpt-6-astra',
         modelPresets: '',
         includeNote: false,
         serverUrl: '',
         backendPreference: 'auto',
-        allowVaultNonApproval: false,
       });
   });
   it('includes the selection ahead of the full note', () => {
@@ -64,7 +60,7 @@ it('groups configured presets without inventing model support', () => {
   ]);
 });
 
-it('preserves all legacy V1/pre-RPC data.json fields losslessly when migrating settings', () => {
+it('preserves active legacy data.json fields while dropping deprecated workspace binding fields', () => {
   const legacyData = {
     cliPath: 'C:\\Users\\Administrator\\.t3\\bin\\t3.cmd',
     projectPath: '',
@@ -75,14 +71,11 @@ it('preserves all legacy V1/pre-RPC data.json fields losslessly when migrating s
   };
   expect(normalizeSettings(legacyData)).toEqual({
     cliPath: 'C:\\Users\\Administrator\\.t3\\bin\\t3.cmd',
-    projectPath: '',
-    projectId: 'fc56c689-08d7-4d91-b13d-a58d330f3625',
     provider: 'codex',
     model: 'minimax-cn/MiniMax-M3.1-Flash',
     modelPresets: '',
     includeNote: true,
     serverUrl: '',
     backendPreference: 'auto',
-    allowVaultNonApproval: false,
   });
 });

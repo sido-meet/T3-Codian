@@ -65,10 +65,6 @@ export interface StatusBanner {
  * (e.g. Vault high-risk switch prompts) are never routed to settings.
  */
 const CONFIGURATION_ERROR_PATTERNS: readonly RegExp[] = [
-  // Project ID binding
-  /请在插件设置绑定.*项目 ID|解析到了其他项目|填写「T3 项目 ID」|未匹配到已注册的 T3 项目|配置的项目 ID 在服务端指向当前知识库目录/,
-  // Project directory / workspace
-  /请输入 T3 项目绝对路径|无法访问 T3 项目目录|请使用当前知识库目录，或选择与知识库分离的项目|T3 工作区必须是绝对路径/,
   // T3 server address / backend mode
   /T3 服务地址(?:不是有效的 URL|必须是 http\(s\) URL|只能包含 origin)/,
   /远程 T3 Code 服务必须使用 HTTPS|远程 T3 Code (?:服务|地址)必须使用 RPC 模式|无法通过配对切换至 RPC 实时模式/,
@@ -521,10 +517,6 @@ export function resolveStatusBanner(input: {
   connectionPhase?: ConnectionPhase;
   supportsApprovals?: boolean;
   hasUncertainDispatch?: boolean;
-  blocksVaultSend: boolean;
-  blocksVaultMessage?: string;
-  blocksVaultNeedsSettings?: boolean;
-  blocksVaultRetry?: boolean;
   thread?: CliThread;
   safeLink?: string;
 }): StatusBanner | null {
@@ -565,15 +557,6 @@ export function resolveStatusBanner(input: {
       message: input.threadError,
       showRetry: true,
       ...(isConfigurationErrorMessage(input.threadError) ? { showSettings: true } : {}),
-    };
-  }
-  if (input.blocksVaultSend) {
-    return {
-      tone: 'warning',
-      message: input.blocksVaultMessage || '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
-      showRetry: input.blocksVaultRetry ?? (input.connectionPhase === 'fallback-cli'),
-      ...(input.blocksVaultNeedsSettings ? { showSettings: true } : {}),
-      ...(input.safeLink ? { link: input.safeLink } : {}),
     };
   }
   if (!input.supportsApprovals && (input.thread?.status === 'waiting' || (input.thread?.pendingRequestCount ?? 0) > 0)) {

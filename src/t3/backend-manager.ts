@@ -18,20 +18,16 @@ import { discoverLocalServer } from './discovery';
 import { isLoopbackOrigin, isRemoteServerUrl, validateServerOrigin } from './remote';
 import { RpcBackend, UncertainWriteError } from './rpc-backend';
 import { T3Store } from './store';
-import { VaultSafetyGuard } from './vault-guard';
-import { resolveWorkspacePath } from './workspace';
 
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
   backendPreference?: 'auto' | 'cli';
-  allowVaultNonApproval?: boolean;
 };
 
 export interface BackendManagerOptions {
   getSettings: () => BackendManagerSettings;
   store?: T3Store;
   auth?: T3AuthManager;
-  vaultGuard?: VaultSafetyGuard;
   rpcBackend?: RpcBackend;
   cliBackend?: CliBackend;
   discoverFn?: typeof discoverLocalServer;
@@ -39,17 +35,13 @@ export interface BackendManagerOptions {
   now?: () => number;
 }
 
-/** Thrown when configured workspace path conflicts with Vault security boundaries. */
-export class VaultSecurityError extends Error {}
-
 /**
- * Coordinates RPC First + CLI Fallback lifecycle, Vault path security enforcement,
+ * Coordinates RPC First + CLI Fallback lifecycle for the current Obsidian Vault
  * and idempotent pending-write tracking across reconnects.
  */
 export class T3BackendManager {
   readonly store: T3Store;
   private readonly auth: T3AuthManager;
-  private readonly vaultGuard: VaultSafetyGuard;
   private readonly rpcBackend: RpcBackend;
   private readonly cliBackend: CliBackend;
   private readonly discoverFn: typeof discoverLocalServer;
@@ -58,15 +50,11 @@ export class T3BackendManager {
 
   private activeBackend: T3Backend;
   private vaultPath = '';
-  private configuredProjectPath = '';
-  private configuredProjectId = '';
-  private workspacePath = '';
   private resolvedServerRoot?: string;
 
   constructor(private readonly options: BackendManagerOptions) {
     this.store = options.store ?? new T3Store();
     this.auth = options.auth ?? new T3AuthManager();
-    this.vaultGuard = options.vaultGuard ?? new VaultSafetyGuard();
     this.discoverFn = options.discoverFn ?? discoverLocalServer;
     this.randomId = options.randomId ?? (() => randomUUID());
     this.now = options.now ?? Date.now;
@@ -92,23 +80,7 @@ export class T3BackendManager {
 
   getResolvedWorkspaceRoot(): string | undefined {
     if (this.activeBackend.mode === 'rpc' && this.resolvedServerRoot) return this.resolvedServerRoot;
-    return this.workspacePath || undefined;
-  }
-
-  async isVaultOverlapping(): Promise<boolean> {
-    if (await this.vaultGuard.isOverlapping(this.vaultPath, this.workspacePath)) return true;
-    if (this.resolvedServerRoot && await this.vaultGuard.isOverlapping(this.vaultPath, this.resolvedServerRoot)) {
-      return true;
-    }
-    return false;
-  }
-
-  private async getGuardContexts(): Promise<Array<{ vaultPath: string; projectWorkspacePath: string }>> {
-    const contexts = [{ vaultPath: this.vaultPath, projectWorkspacePath: this.workspacePath }];
-    if (this.resolvedServerRoot && this.resolvedServerRoot !== this.workspacePath) {
-      contexts.push({ vaultPath: this.vaultPath, projectWorkspacePath: this.resolvedServerRoot });
-    }
-    return contexts;
+    return this.vaultPath || undefined;
   }
 
   private async handleRpcDropped(reason: string): Promise<void> {
@@ -121,16 +93,13 @@ export class T3BackendManager {
       return;
     }
     try {
-      await this.cliBackend.connect(this.workspacePath, this.configuredProjectId);
-      if (this.configuredProjectId && typeof this.cliBackend.verifyWorkspaceProjectBinding === 'function') {
-        await this.cliBackend.verifyWorkspaceProjectBinding(this.configuredProjectId);
-      }
+      await this.cliBackend.connect(this.vaultPath, '');
       this.activeBackend = this.cliBackend;
       this.store.setOlderSettled(undefined);
       this.store.setConnection('fallback-cli', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
       const [providers, threads] = await Promise.all([
         this.cliBackend.getProviders(),
-        this.cliBackend.listThreads(this.configuredProjectId),
+        this.cliBackend.listThreads(''),
       ]);
       this.store.setProviders(providers);
       this.store.setThreads(threads);
@@ -154,46 +123,25 @@ export class T3BackendManager {
   }
 
   private async connectRpc(remote: boolean): Promise<BackendCapabilities> {
-    const caps = await this.rpcBackend.connect(this.workspacePath, this.configuredProjectId);
+    const caps = await this.rpcBackend.connect(this.vaultPath, '');
     const serverRoot = typeof this.rpcBackend.getResolvedProjectWorkspaceRoot === 'function'
       ? this.rpcBackend.getResolvedProjectWorkspaceRoot()
       : undefined;
-    // A remote workspace root lives on another machine; never feed it into local
-    // Vault overlap checks or local Skills path handling.
+    // A remote workspace root lives on another machine; never use it for local Skills paths.
     this.resolvedServerRoot = remote ? undefined : serverRoot;
-    // Cross-machine workspace roots are not comparable with the local Vault path.
-    if (
-      !remote
-      && serverRoot
-      && this.configuredProjectPath
-      && await this.vaultGuard.isOverlapping(this.vaultPath, serverRoot)
-      && !(await this.vaultGuard.isOverlapping(this.vaultPath, this.workspacePath))
-    ) {
-      const msg = '配置的项目 ID 在服务端指向当前知识库目录，但与所填项目目录不一致；请对齐后再连接。';
-      await Promise.allSettled([
-        this.rpcBackend.disconnect(),
-        this.cliBackend.disconnect(),
-      ]);
-      this.activeBackend = this.cliBackend;
-      this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
-      throw new VaultSecurityError(msg);
-    }
     this.activeBackend = this.rpcBackend;
     this.store.setConnection('connected-rpc', caps);
     const [providers, threads] = await Promise.all([
       this.rpcBackend.getProviders(false),
-      this.rpcBackend.listThreads(this.configuredProjectId),
+      this.rpcBackend.listThreads(''),
     ]);
     this.store.setProviders(providers);
     this.store.setThreads(threads);
     return caps;
   }
 
-  async connect(vaultPath: string, configuredProjectPath: string, configuredProjectId: string): Promise<BackendCapabilities> {
+  async connect(vaultPath: string): Promise<BackendCapabilities> {
     this.vaultPath = vaultPath.trim();
-    this.configuredProjectPath = configuredProjectPath.trim();
-    this.configuredProjectId = configuredProjectId.trim();
-    this.workspacePath = resolveWorkspacePath(this.configuredProjectPath, this.vaultPath);
     this.resolvedServerRoot = undefined;
 
     this.store.setConnection('connecting');
@@ -213,7 +161,6 @@ export class T3BackendManager {
     try {
       return await this.connectRpc(remote);
     } catch (rpcErr) {
-      if (rpcErr instanceof VaultSecurityError) throw rpcErr;
       await this.rpcBackend.disconnect().catch(() => undefined);
       const rpcReason = redactSensitiveText(rpcErr instanceof Error ? rpcErr.message : '无法连接本地 T3 Code RPC 服务。');
       if (remote) {
@@ -227,16 +174,13 @@ export class T3BackendManager {
 
   private async connectCliOnly(fallbackReason?: string): Promise<BackendCapabilities> {
     try {
-      const caps = await this.cliBackend.connect(this.workspacePath, this.configuredProjectId);
-      if (this.configuredProjectId && typeof this.cliBackend.verifyWorkspaceProjectBinding === 'function') {
-        await this.cliBackend.verifyWorkspaceProjectBinding(this.configuredProjectId);
-      }
+      const caps = await this.cliBackend.connect(this.vaultPath, '');
       this.activeBackend = this.cliBackend;
       this.store.setOlderSettled(undefined);
       this.store.setConnection('fallback-cli', caps, fallbackReason);
       const [providers, threads] = await Promise.all([
         this.cliBackend.getProviders(),
-        this.cliBackend.listThreads(this.configuredProjectId),
+        this.cliBackend.listThreads(''),
       ]);
       this.store.setProviders(providers);
       this.store.setThreads(threads);
@@ -251,7 +195,7 @@ export class T3BackendManager {
   }
 
   async retryRpc(): Promise<BackendCapabilities> {
-    return this.connect(this.vaultPath, this.configuredProjectPath, this.configuredProjectId);
+    return this.connect(this.vaultPath);
   }
 
   async pairWithCode(pairingCode: string, pairingOrigin?: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
@@ -302,7 +246,7 @@ export class T3BackendManager {
   }
 
   async refreshThreads(): Promise<CliThread[]> {
-    const threads = await this.activeBackend.listThreads(this.configuredProjectId);
+    const threads = await this.activeBackend.listThreads('');
     this.store.setThreads(threads);
     return threads;
   }
@@ -338,25 +282,6 @@ export class T3BackendManager {
     const effectiveRuntimeMode = existingThread
       ? (storeThread?.runtimeMode ?? input.knownRuntimeMode)
       : (input.runtimeMode ?? input.knownRuntimeMode);
-
-    if (!this.allowsVaultNonApproval()) {
-      const contexts = await this.getGuardContexts();
-      // CLI fallback cannot set or verify a runtime mode: `t3 thread start`
-      // follows the T3 Code project default. On an overlapping Vault we cannot
-      // guarantee approval-required for a brand-new thread, so fail closed.
-      if (targetBackend.mode === 'cli' && flags.createdNewThread) {
-        for (const ctx of contexts) {
-          if (await this.vaultGuard.isOverlapping(ctx.vaultPath, ctx.projectWorkspacePath)) {
-            throw new VaultSecurityError(
-              'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限（t3 CLI 会按 T3 Code 项目默认权限创建会话）。请恢复 RPC 连接；若你接受直接修改笔记的风险，可在插件设置中开启高风险开关后重试。',
-            );
-          }
-        }
-      }
-      for (const ctx of contexts) {
-        await this.vaultGuard.assertCanSend(ctx, effectiveRuntimeMode);
-      }
-    }
 
     this.store.upsertPendingDispatch({
       commandId: input.commandId,
@@ -482,16 +407,7 @@ export class T3BackendManager {
   }
 
   async setRuntimeMode(threadId: string, runtimeMode: string): Promise<void> {
-    if (!this.allowsVaultNonApproval()) {
-      for (const ctx of await this.getGuardContexts()) {
-        await this.vaultGuard.assertCanSetRuntimeMode(ctx, runtimeMode);
-      }
-    }
     await this.activeBackend.setRuntimeMode(threadId, this.randomId(), runtimeMode);
-  }
-
-  private allowsVaultNonApproval(): boolean {
-    return this.options.getSettings().allowVaultNonApproval === true;
   }
 
   async setInteractionMode(threadId: string, mode: 'default' | 'plan'): Promise<void> {

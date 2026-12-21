@@ -584,8 +584,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     const settings: Settings = {
       cliPath: 't3',
-      projectPath: projectDir,
-      projectId: 'proj-1',
       provider: 'codex',
       model: 'gpt-5.4',
       modelPresets: [
@@ -596,7 +594,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
       includeNote: false,
       serverUrl: '',
       backendPreference: 'cli',
-      allowVaultNonApproval: false,
       ...settingsPatch,
     };
     const updateSettings = vi.fn(async (patch: Partial<Settings>) => {
@@ -704,7 +701,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(bannerLink.hidden).toBe(false);
     expect(bannerLink.getAttribute('href')).toBe('https://app.t3.codes/threads/th-fail');
 
-    // Vault safety block when projectPath overlaps vaultDir and thread runtimeMode != approval-required
+    // Full-access thread in the bound Vault is allowed without Vault-overlap warning banner
     const fullAccessVaultThread = makeThread({
       threadId: 'th-vault',
       runtimeMode: 'full-access',
@@ -712,20 +709,18 @@ describe('ObsidianT3CodeView V2 UI', () => {
     });
     cliMocks.listThreads.mockResolvedValue([fullAccessVaultThread]);
     cliMocks.readThread.mockResolvedValue({ thread: fullAccessVaultThread, messages: [] });
-    const vaultView = setupView({ projectPath: vaultDir });
+    const vaultView = setupView();
     await vaultView.view.onOpen();
     await waitReady(vaultView.view);
     await (vaultView.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(fullAccessVaultThread);
     await flush();
 
     const vBanner = vaultView.root.querySelector('.t3c-banner')!;
-    expect(vBanner.hidden).toBe(false);
-    expect(vBanner.getAttribute('data-tone')).toBe('warning');
-    expect(vBanner.querySelector('a')?.getAttribute('href')).toBe('https://app.t3.codes/threads/th-vault');
-    // Generic RPC Vault block has no settings action; only the link is offered.
-    expect(vaultView.root.querySelector('.t3c-banner-settings')!.hidden).toBe(true);
-    const sendBtn = vaultView.root.querySelector('.t3c-send-btn')!;
-    expect(sendBtn.disabled).toBe(true);
+    expect(vBanner.hidden).toBe(true);
+    const vDraft = vaultView.root.querySelector('.t3c-textarea')!;
+    vDraft.value = '继续';
+    vDraft.dispatchEvent(new FakeEvent('input'));
+    expect(vaultView.root.querySelector('.t3c-send-btn')!.disabled).toBe(false);
 
     await vaultView.view.onClose();
     await view.onClose();
@@ -761,7 +756,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     ro.trigger(680);
     expect(root.hasClass('is-wide')).toBe(true);
     expect(root.querySelector('.t3c-history-popover')?.hidden).toBe(true);
-    expect(root.querySelector('.t3c-wide-project')?.textContent).toBe('workspace');
+    expect(root.querySelector('.t3c-wide-project')?.textContent).toBe('vault');
 
     // Keyboard ArrowLeft/ArrowRight & pointer drag on resizer adjusts wide sidebar width within clamp
     const resizer = root.querySelector('.t3c-resizer')!;
@@ -1176,7 +1171,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     let seq = 0;
     const { view, root } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({
         getSettings: () => p.settings,
         store,
@@ -1196,10 +1191,10 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelector('.t3c-usage-chip')!.click();
     expect(root.querySelector('.t3c-usage-popover')?.textContent).toContain('暂不支持额度查询');
 
-    // Vault overlap disables non-approval-required mode switches
+    // Runtime mode switches remain enabled in the bound Vault
     root.querySelector('.t3c-perm-chip')!.click();
     const permButtons = root.querySelector('.t3c-perm-popover')!.querySelectorAll('button');
-    expect(permButtons.find(b => b.textContent.includes('完全访问'))?.disabled).toBe(true);
+    expect(permButtons.find(b => b.textContent.includes('完全访问'))?.disabled).toBe(false);
 
     // Mid-thread model switching & provider refresh works live
     root.querySelector('.t3c-model-chip')!.click();
@@ -1327,7 +1322,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     } as unknown as RpcBackend;
 
     const { view, root } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
     );
     await view.onOpen();
@@ -1470,7 +1465,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     } as unknown as RpcBackend;
 
     const { view, root, doc } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
     );
     await view.onOpen();
@@ -1584,7 +1579,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(store.getSnapshot().pendingDispatches.has('cmd-uncertain-tab1')).toBe(false);
 
     // Open a second isolated view instance sharing same plugin -> closing both disposes both cleanly
-    const second = setupView({ projectPath: vaultDir, backendPreference: 'cli' });
+    const second = setupView({ backendPreference: 'cli' });
     cliMocks.listThreads.mockResolvedValue([]);
     await second.view.onOpen();
     await waitReady(second.view);
@@ -1694,7 +1689,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     const { view, root } = setupView(
       {
-        projectPath: vaultDir,
         backendPreference: 'auto',
         provider: 'codex',
         model: 'gpt-default-a',
@@ -1832,7 +1826,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     let idSeq = 0;
     const { view, root } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({
         getSettings: () => p.settings,
         store,
@@ -2023,7 +2017,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     } as unknown as RpcBackend;
 
     const { view, root } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
     );
     await view.onOpen();
@@ -2083,7 +2077,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     } as unknown as RpcBackend;
 
     const { view, root } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
     );
     await view.onOpen();
@@ -2252,7 +2246,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     (view as unknown as { ready: boolean; activeTab: { busy: boolean } }).ready = false;
     (view as unknown as { activeTab: { busy: boolean } }).activeTab.busy = true;
     settings.backendPreference = 'cli';
-    settings.projectId = '';
+    settings.serverUrl = 'https://host.tailnet.ts.net:8443';
     await (view as unknown as { check: () => Promise<void> }).check();
     expect((view as unknown as { activeTab: { busy: boolean } }).activeTab.busy).toBe(false);
 
@@ -2309,7 +2303,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     } as unknown as RpcBackend;
 
     const { view, root } = setupView(
-      { projectPath: vaultDir, backendPreference: 'auto' },
+      { backendPreference: 'auto' },
       p => new T3BackendManager({ getSettings: () => p.settings, store, rpcBackend: fakeRpc }),
     );
     await view.onOpen();
@@ -2456,7 +2450,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       thread: threadA,
       messages: [{ role: 'user', text: '问题' }, { role: 'assistant', text: '历史回复 th-a' }],
     });
-    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
     const snapshots = new Map<string, unknown>([[projectKey, {
       version: 1,
       key: projectKey,
@@ -2517,7 +2511,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       thread: makeThread({ threadId: String(args.at(-1)), title: '现存会话' }),
       messages: [],
     }));
-    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
     const snapshots = new Map<string, unknown>([[projectKey, {
       version: 1,
       key: projectKey,
@@ -2542,38 +2536,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => cliMocks.startThread.mock.calls.length === 1);
     await waitUntil(() => draft.value === '');
     expect(notice.hidden).toBe(true);
-    await view.onClose();
-  });
-
-  it('isolates snapshots per T3 project and restores the target project after switching (#31)', async () => {
-    const threadA = makeThread({ threadId: 'th-a', title: 'A 会话', projectId: 'proj-A' });
-    const threadB = makeThread({ threadId: 'th-b', title: 'B 会话', projectId: 'proj-B' });
-    cliMocks.listThreads.mockResolvedValue([threadB]);
-    cliMocks.readThread.mockResolvedValue({ thread: threadB, messages: [] });
-    const keyA = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-A' });
-    const keyB = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-B' });
-    const snapshots = new Map<string, unknown>([
-      [keyA, { version: 1, key: keyA, updatedAt: 100, activeIndex: 0, tabs: [{ draft: 'A 草稿', notePaths: [] }] }],
-      [keyB, { version: 1, key: keyB, updatedAt: 200, activeIndex: 0, tabs: [{ threadId: 'th-b', draft: 'B 草稿', notePaths: [] }] }],
-    ]);
-    const { view, root, settings } = setupView({ projectId: 'proj-B' }, undefined, snapshots);
-    await view.onOpen();
-    await waitReady(view);
-    const draft = root.querySelector('.t3c-textarea')!;
-    expect(draft.value).toBe('B 草稿');
-
-    await (view as unknown as { flushSessionSnapshot: () => Promise<void> }).flushSessionSnapshot();
-    settings.projectId = 'proj-A';
-    cliMocks.listThreads.mockResolvedValue([threadA]);
-    cliMocks.readThread.mockResolvedValue({ thread: threadA, messages: [] });
-    view.backendChanged();
-    await waitReady(view);
-
-    expect(draft.value).toBe('A 草稿');
-    const state = view as unknown as { tabs: Array<{ threadId?: string }> };
-    expect(state.tabs).toHaveLength(1);
-    expect(state.tabs[0]!.threadId).toBeUndefined();
-    expect((snapshots.get(keyB) as { tabs: Array<{ draft: string }> }).tabs[0]!.draft).toBe('B 草稿');
     await view.onClose();
   });
 
@@ -2997,7 +2959,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     } as unknown as RpcBackend;
     let seq = 0;
     const ctx = setupView(
-      { projectPath: projectDir, backendPreference: 'auto', ...options.settings },
+      { backendPreference: 'auto', ...options.settings },
       p => new T3BackendManager({
         getSettings: () => p.settings,
         store,
@@ -3134,13 +3096,11 @@ describe('ObsidianT3CodeView V2 UI', () => {
     FakeResizeObserver.instances.at(-1)!.trigger(280);
 
     const chip = root.querySelector('.t3c-perm-chip')!;
-    expect(chip.getAttribute('aria-label')).toContain('运行权限');
-    expect(chip.getAttribute('aria-label')).toContain('项目默认权限');
+    expect(chip.getAttribute('aria-label')).toBe('运行权限：需要审批');
     expect(chip.title).toBe(chip.getAttribute('aria-label'));
     chip.click();
     const popover = root.querySelector('.t3c-perm-popover')!;
-    expect(popover.textContent).toContain('项目默认权限由 T3 Code 项目设置控制');
-    expect(popover.textContent).toContain('当前连接未提供项目默认值');
+    expect(popover.textContent).toContain('当前连接不支持预设运行权限');
 
     await (view as unknown as { switchThread: (t?: CliThread) => Promise<void> }).switchThread(thread);
     await flush();
@@ -3151,78 +3111,39 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
-  it('keeps the Vault approval lock by default and allows explicit high-risk non-approval selection (#38)', async () => {
-    const locked = createRpcHarness({ threads: [], settings: { projectPath: vaultDir, allowVaultNonApproval: false } });
-    await locked.view.onOpen();
-    await waitReady(locked.view);
-    locked.root.querySelector('.t3c-perm-chip')!.click();
-    let rows = locked.root.querySelectorAll('.t3c-perm-row');
-    let autoRow = rows.find(row => {
+  it('defaults new sessions to approval-required and allows free runtime mode selection in the bound Vault', async () => {
+    const h = createRpcHarness({ threads: [] });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    expect(h.root.querySelector('.t3c-perm-chip')?.textContent).toContain('需审批');
+    expect(h.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：需要审批');
+    expect(h.root.querySelector('.t3c-workspace-scope')?.textContent).not.toContain('与 Vault 重叠');
+
+    h.root.querySelector('.t3c-perm-chip')!.click();
+    expect(h.root.querySelector('.t3c-perm-lock-banner')).toBeNull();
+    const rows = h.root.querySelectorAll('.t3c-perm-row');
+    const autoRow = rows.find(row => {
       const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
       return title.includes('自动') && !title.includes('接受');
     })!;
     expect(autoRow.tagName).toBe('BUTTON');
-    expect(autoRow.disabled).toBe(true);
-    expect(autoRow.getAttribute('aria-describedby')).toBe('t3c-perm-lock-banner');
-    expect(locked.root.querySelector('.t3c-perm-lock-banner')?.textContent).toContain('知识库锁定');
-    expect(locked.root.querySelectorAll('.t3c-perm-lock-banner')).toHaveLength(1);
-    autoRow.click();
-    await flush();
-    expect(locked.root.querySelector('.t3c-perm-chip')?.textContent).toContain('需审批');
-    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('锁定「需要审批」');
-    await locked.view.onClose();
-
-    const unlocked = createRpcHarness({ threads: [], settings: { projectPath: vaultDir, allowVaultNonApproval: true } });
-    await unlocked.view.onOpen();
-    await waitReady(unlocked.view);
-    unlocked.root.querySelector('.t3c-perm-chip')!.click();
-    rows = unlocked.root.querySelectorAll('.t3c-perm-row');
-    autoRow = rows.find(row => {
-      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
-      return title.includes('自动') && !title.includes('接受');
-    })!;
     expect(autoRow.disabled).toBe(false);
     autoRow.click();
     await flush();
-    expect(unlocked.root.querySelector('.t3c-perm-chip')?.textContent).toContain('自动');
-    expect(unlocked.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：自动');
-    expect(unlocked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('已解锁知识库目录权限');
-    expect(unlocked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('新会话使用');
+    expect(h.root.querySelector('.t3c-perm-chip')?.textContent).toContain('自动');
+    expect(h.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：自动');
+    expect(h.root.querySelector('.t3c-perm-popover')?.textContent).toContain('新会话使用');
 
-    // Turning the opt-in back off clears the pending non-approval selection and relocks the UI.
-    unlocked.settings.allowVaultNonApproval = false;
-    unlocked.view.permissionsChanged();
-    await flush();
-    const state = unlocked.view as unknown as { activeTab: { pendingRuntimeMode?: string } };
-    expect(state.activeTab.pendingRuntimeMode).toBeUndefined();
-    const relockedAuto = unlocked.root.querySelectorAll('.t3c-perm-row').find(row => {
-      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
-      return title.includes('自动') && !title.includes('接受');
-    })!;
-    expect(relockedAuto.disabled).toBe(true);
-    expect(unlocked.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：需要审批');
-
-    // Re-enable and pick auto again for the send payload.
-    unlocked.settings.allowVaultNonApproval = true;
-    unlocked.view.permissionsChanged();
-    await flush();
-    const autoAgain = unlocked.root.querySelectorAll('.t3c-perm-row').find(row => {
-      const title = row.querySelector('.t3c-perm-row-title')?.textContent ?? '';
-      return title.includes('自动') && !title.includes('接受');
-    })!;
-    autoAgain.click();
-    await flush();
-
-    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    const draft = h.root.querySelector('.t3c-textarea')!;
     draft.value = 'hello vault';
     draft.dispatchEvent(new FakeEvent('input'));
-    unlocked.root.querySelector('.t3c-send-btn')!.click();
-    await waitUntil(() => (unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
-    expect((unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
-    await unlocked.view.onClose();
+    h.root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => (h.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
+    expect((h.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
+    await h.view.onClose();
   });
 
-  it('honors the high-risk toggle for an existing non-approval thread when T3 项目目录 is left empty', async () => {
+  it('allows sending directly on an existing non-approval thread in the bound Vault', async () => {
     const autoThread = makeThread({ threadId: 'th-auto-vault', runtimeMode: 'auto', projectId: 'proj-1' });
     const detail = {
       thread: autoThread,
@@ -3234,37 +3155,20 @@ describe('ObsidianT3CodeView V2 UI', () => {
       lastSequence: 0,
       synchronized: true,
     };
-    const createAutoHarness = (allowVaultNonApproval: boolean) => createRpcHarness({
-      threads: [autoThread],
-      detail,
-      settings: { projectPath: '', allowVaultNonApproval },
-    });
-
-    const locked = createAutoHarness(false);
-    await locked.view.onOpen();
-    await waitReady(locked.view);
-    await (locked.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
+    const h = createRpcHarness({ threads: [autoThread], detail });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
     await flush();
-    const lockedDraft = locked.root.querySelector('.t3c-textarea')!;
-    lockedDraft.value = '锁定状态不应可发';
-    lockedDraft.dispatchEvent(new FakeEvent('input'));
-    expect(locked.root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
-    await locked.view.onClose();
-
-    const unlocked = createAutoHarness(true);
-    await unlocked.view.onOpen();
-    await waitReady(unlocked.view);
-    await (unlocked.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(autoThread);
-    await flush();
-    const draft = unlocked.root.querySelector('.t3c-textarea')!;
+    const draft = h.root.querySelector('.t3c-textarea')!;
     draft.value = '继续自动模式';
     draft.dispatchEvent(new FakeEvent('input'));
-    const sendBtn = unlocked.root.querySelector('.t3c-send-btn')!;
+    const sendBtn = h.root.querySelector('.t3c-send-btn')!;
     expect(sendBtn.disabled).toBe(false);
     sendBtn.click();
-    await waitUntil(() => (unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
-    expect((unlocked.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
-    await unlocked.view.onClose();
+    await waitUntil(() => (h.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls.length > 0);
+    expect((h.rpc.sendMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0]).toMatchObject({ runtimeMode: 'auto' });
+    await h.view.onClose();
   });
 
   it('opens an inline @ mention popover with filtering, keyboard selection, dedupe and draft cleanup (#40)', async () => {
@@ -3652,7 +3556,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
         { cwd: vaultDir, skillCount: 5, slashCommandCount: 2 },
       ],
     } as ProviderDescriptor];
-    const h = createRpcHarness({ providers, settings: { projectPath: vaultDir } });
+    const h = createRpcHarness({ providers });
     await h.view.onOpen();
     await waitReady(h.view);
 
@@ -3777,7 +3681,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       quota: { status: 'unsupported', reason: 'unsupported', windows: [] },
       models: [],
     }];
-    const h = createRpcHarness({ providers, settings: { projectPath: vaultDir } });
+    const h = createRpcHarness({ providers });
     await h.view.onOpen();
     await waitReady(h.view);
     expect((h.root.querySelector('.t3c-usage-pct') as unknown as HTMLElement).hidden).toBe(true);
@@ -3794,10 +3698,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     h.root.querySelector('.t3c-perm-chip')!.click();
     await flush();
     const perm = h.root.querySelector('.t3c-perm-popover')!;
-    expect(perm.querySelectorAll('.t3c-perm-lock-banner')).toHaveLength(1);
-    expect(perm.querySelector('.t3c-perm-lock-banner')?.textContent).toContain('知识库锁定');
-    expect(perm.querySelectorAll('.t3c-perm-badge').some(b => b.textContent === '知识库锁定')).toBe(false);
-    expect(perm.querySelectorAll('button').some(b => b.textContent === '打开设置')).toBe(true);
+    expect(perm.querySelectorAll('.t3c-perm-lock-banner')).toHaveLength(0);
+    expect(perm.querySelectorAll('.t3c-perm-row').every(row => !row.disabled)).toBe(true);
     await h.view.onClose();
   });
 
@@ -3881,77 +3783,25 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
-  it('fails closed for new CLI-fallback sessions on an overlapping Vault unless the high-risk toggle is on', async () => {
+  it('allows new and existing CLI-fallback sessions in the bound Vault', async () => {
     cliMocks.listThreads.mockResolvedValue([]);
-    const locked = setupView({ projectPath: vaultDir });
-    await locked.view.onOpen();
-    await waitReady(locked.view);
-    const lockedDraft = locked.root.querySelector('.t3c-textarea')!;
-    lockedDraft.value = 'CLI 重叠项目新会话';
-    lockedDraft.dispatchEvent(new FakeEvent('input'));
-    const lockedSend = locked.root.querySelector('.t3c-send-btn')!;
-    expect(lockedSend.disabled).toBe(true);
-    expect(lockedSend.title).toContain('CLI 降级模式无法为重叠 Vault 的新会话保证');
-    const bannerText = locked.root.querySelector('.t3c-banner-text')?.textContent ?? '';
-    expect(bannerText).toContain('CLI');
-    expect(bannerText).toContain('需要审批');
-    const permChip = locked.root.querySelector('.t3c-perm-chip')!;
-    expect(permChip.textContent).toContain('受限');
-    expect(permChip.getAttribute('aria-label')).toContain('CLI 降级模式');
-    permChip.click();
-    await flush();
-    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('发送已禁用');
-    expect(locked.root.querySelector('.t3c-perm-popover')?.textContent).toContain('CLI 降级模式');
-    expect(locked.root.querySelector('.t3c-workspace-scope')?.textContent).toContain('CLI 受限');
-    expect(cliMocks.startThread).not.toHaveBeenCalled();
-    await locked.view.onClose();
-
-    // An empty T3 项目目录 resolves to the Vault root, so it is blocked the same way.
-    const lockedRoot = setupView({ projectPath: '' });
-    await lockedRoot.view.onOpen();
-    await waitReady(lockedRoot.view);
-    const rootDraft = lockedRoot.root.querySelector('.t3c-textarea')!;
-    rootDraft.value = '空目录 CLI 新会话';
-    rootDraft.dispatchEvent(new FakeEvent('input'));
-    expect(lockedRoot.root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
-    await lockedRoot.view.onClose();
-
-    // An existing approval-required CLI thread on the overlapping Vault can still send.
-    const approvalThread = makeThread({ threadId: 'th-cli-approval', runtimeMode: 'approval-required', projectId: 'proj-1' });
-    cliMocks.listThreads.mockResolvedValue([approvalThread]);
-    cliMocks.readThread.mockResolvedValue({ thread: approvalThread, messages: [] });
-    cliMocks.sendTurn.mockClear();
-    const existing = setupView({ projectPath: vaultDir });
-    await existing.view.onOpen();
-    await waitReady(existing.view);
-    await (existing.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(approvalThread);
-    await flush();
-    const existingDraft = existing.root.querySelector('.t3c-textarea')!;
-    existingDraft.value = '已有审批线程继续发送';
-    existingDraft.dispatchEvent(new FakeEvent('input'));
-    const existingSend = existing.root.querySelector('.t3c-send-btn')!;
-    expect(existingSend.disabled).toBe(false);
-    existingSend.click();
-    await waitUntil(() => cliMocks.sendTurn.mock.calls.length > 0);
-    await existing.view.onClose();
-
     cliMocks.startThread.mockClear();
-    const unlocked = setupView({ projectPath: vaultDir, allowVaultNonApproval: true });
-    await unlocked.view.onOpen();
-    await waitReady(unlocked.view);
-    const draft = unlocked.root.querySelector('.t3c-textarea')!;
-    draft.value = '允许高风险后发送';
+    const cliView = setupView();
+    await cliView.view.onOpen();
+    await waitReady(cliView.view);
+    const draft = cliView.root.querySelector('.t3c-textarea')!;
+    draft.value = 'CLI 新会话';
     draft.dispatchEvent(new FakeEvent('input'));
-    const sendBtn = unlocked.root.querySelector('.t3c-send-btn')!;
+    const sendBtn = cliView.root.querySelector('.t3c-send-btn')!;
     expect(sendBtn.disabled).toBe(false);
     sendBtn.click();
     await waitUntil(() => cliMocks.startThread.mock.calls.length > 0);
-    await unlocked.view.onClose();
+    await cliView.view.onClose();
   });
 
   it('marks a missing pinned knowledge binding as unavailable instead of silently dropping it', async () => {
     cliMocks.listThreads.mockResolvedValue([]);
-    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir, projectPath: projectDir, projectId: 'proj-1' });
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
     const snapshots = new Map<string, unknown>([[projectKey, {
       version: 1,
       key: projectKey,
@@ -3992,7 +3842,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
   it('shows 打开设置 on configuration-error banners, opens plugin settings, and resets after recovery (BL-004)', async () => {
     cliMocks.listThreads.mockResolvedValue([]);
-    const { view, root, app, settings } = setupView({ backendPreference: 'cli', projectId: '' });
+    const { view, root, app, settings } = setupView({ backendPreference: 'cli', serverUrl: 'https://host.tailnet.ts.net:8443' });
     const settingOpen = vi.fn();
     const openTabById = vi.fn();
     (app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
@@ -4005,7 +3855,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => banner.hidden === false);
 
     expect(banner.getAttribute('data-tone')).toBe('error');
-    const expectedMessage = '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。';
+    const expectedMessage = '远程 T3 Code 服务必须使用 RPC 模式，请将「后端连接模式」改为「RPC 优先 + CLI 降级」。';
     expect(root.querySelector('.t3c-banner-text')?.textContent).toBe(expectedMessage);
     const actions = banner.querySelector('.t3c-banner-actions')!;
     expect(actions.querySelector('button')?.textContent).toBe('重试');
@@ -4028,8 +3878,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     // Clicking 打开设置 must not overwrite the banner with a retry/action error.
     expect(root.querySelector('.t3c-banner-text')?.textContent).toBe(expectedMessage);
 
-    // Saving a valid project ID reconnects automatically; banner and settings button reset.
-    settings.projectId = 'proj-1';
+    // Clearing the invalid remote URL in CLI mode reconnects automatically; banner and settings button reset.
+    settings.serverUrl = '';
     view.backendChanged();
     await waitReady(view);
     expect(banner.hidden).toBe(true);
@@ -4059,40 +3909,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(root.querySelectorAll('.t3c-banner-settings')).toHaveLength(1);
     expect(root.querySelector('.t3c-banner-settings')).toBe(settingsBtn);
     expect(settingsBtn.hidden).toBe(true);
-    await view.onClose();
-  });
-
-  it('offers 打开设置 without a no-op retry on the CLI-only overlapping-Vault banner (BL-004)', async () => {
-    cliMocks.listThreads.mockResolvedValue([]);
-    const { view, root, app } = setupView({ projectPath: vaultDir });
-    const settingOpen = vi.fn();
-    const openTabById = vi.fn();
-    (app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
-      open: settingOpen,
-      openTabById,
-    };
-
-    await view.onOpen();
-    await waitReady(view);
-    const banner = root.querySelector('.t3c-banner')!;
-    await waitUntil(() => banner.hidden === false);
-
-    expect(banner.getAttribute('data-tone')).toBe('warning');
-    expect(root.querySelector('.t3c-banner-text')?.textContent).toContain('仅 CLI 模式');
-    const actions = banner.querySelector('.t3c-banner-actions')!;
-    const firstButton = actions.querySelector('button')!;
-    expect(firstButton.textContent).toBe('重试');
-    expect(firstButton.hidden).toBe(true);
-    const settingsBtn = root.querySelector('.t3c-banner-settings')!;
-    expect(settingsBtn.hidden).toBe(false);
-    expect(settingsBtn.disabled).toBe(false);
-    expect(settingsBtn.hasClass('mod-cta')).toBe(true);
-    expect(settingsBtn.getAttribute('aria-label')).toBe('打开设置：T3-Codian 插件设置');
-
-    settingsBtn.click();
-    await flush();
-    expect(settingOpen).toHaveBeenCalledTimes(1);
-    expect(openTabById).toHaveBeenCalledWith('t-three-codian');
     await view.onClose();
   });
 

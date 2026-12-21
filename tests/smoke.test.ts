@@ -43,7 +43,6 @@ describe('T3-Codian plugin', () => {
     expect(normalizeSettings(null)).toMatchObject({
       serverUrl: '',
       backendPreference: 'auto',
-      allowVaultNonApproval: false,
     });
     expect(normalizeSettings({ serverUrl: ' http://127.0.0.1:3773 ', backendPreference: 'cli' })).toMatchObject({
       serverUrl: 'http://127.0.0.1:3773',
@@ -251,13 +250,13 @@ it('flushes view snapshots under the previous project before applying backend se
   const workspace = plugin.app.workspace as unknown as { getLeavesOfType: (type: string) => unknown[] };
   workspace.getLeavesOfType = () => [{ view }];
 
-  await plugin.updateSettings({ projectId: 'new-proj' });
+  await plugin.updateSettings({ serverUrl: 'http://127.0.0.1:3774' });
 
   expect(capture).toHaveBeenCalledTimes(1);
   expect(backendChanged).toHaveBeenCalledTimes(1);
-  expect(plugin.settings.projectId).toBe('new-proj');
+  expect(plugin.settings.serverUrl).toBe('http://127.0.0.1:3774');
   expect(plugin.getSessionSnapshot('/vault::old-proj')?.tabs[0]?.draft).toBe('old draft');
   const saved = saveSpy.mock.calls.at(-1)?.[0] as Record<string, unknown>;
   expect(Object.keys(saved.sessionSnapshots as object)).toContain('/vault::old-proj');
-  expect(saved.projectId).toBe('new-proj');
+  expect(saved.serverUrl).toBe('http://127.0.0.1:3774');
 });

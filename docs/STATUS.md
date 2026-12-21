@@ -613,3 +613,20 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `node scripts/release-notes.mjs 0.4.0`：成功提取 `[0.4.0]` 发布说明
   - `npm run test:coverage`：**`40` 个测试文件 / `534` 条测试全过**（`88.00%` Stmts / `81.65%` Branch / `90.67%` Funcs / `88.00%` Lines；`markdown.ts` `98.73%` Stmts / `93.49%` Branch / `100%` Funcs）
 - **待用户授权与执行**：确认是否推送 `chore/release-0.4.0` 并创建 Pull Request；PR 合并入 `main` 后，由用户独占执行打 `0.4.0` tag 触发 `.github/workflows/release.yml` 发布。
+
+---
+
+## 2026-12-21 — 回归 Obsidian 原生知识库绑定与自由权限选择（分支 `refactor/vault-native-binding`）
+
+- **状态**：已完成实现与全量本地验证（分支 `refactor/vault-native-binding`，尚未提交/推送/合并）。
+- **设计变更（已与用户确认）**：
+  - **固定绑定当前 Vault**：移除设置模型与设置页中的 `T3 项目目录`（`projectPath`）和 `T3 项目 ID`（`projectId`）切换项，插件始终绑定当前打开的 Obsidian Vault 目录（老配置文件中的遗留字段反序列化时静默忽略）。
+  - **解除“知识库锁定”，恢复自由权限切换**：移除设置页中的「允许在知识库目录使用非『需要审批』权限（高风险）」开关（`allowVaultNonApproval`），移除侧栏 `⚠ 与 Vault 重叠` 提示条、首次发送重叠确认弹窗、权限弹层「知识库锁定」横幅与禁用态，以及后端的 Vault 重叠权限拦截。新会话仍默认选中「需要审批（`approval-required`）」，用户可在运行权限弹层自由切换「需要审批 / 自动接受编辑 / 自动 / 完全访问」。
+  - **保留安全边界**：`VaultSafetyGuard.assertInsideVault()`（防止符号链接/junction 或相对路径逃逸修改 Vault 之外的文件）继续保留并受测。
+- **修改范围**：[src/settings.ts](../src/settings.ts)、[src/settings-tab.ts](../src/settings-tab.ts)、[src/main.ts](../src/main.ts)、[src/t3/vault-guard.ts](../src/t3/vault-guard.ts)、[src/t3/backend-manager.ts](../src/t3/backend-manager.ts)、[src/ui/sidebar-model.ts](../src/ui/sidebar-model.ts)、[src/ui/session-snapshot.ts](../src/ui/session-snapshot.ts)、[src/ui/ObsidianT3CodeView.ts](../src/ui/ObsidianT3CodeView.ts)、[styles.css](../styles.css) 及对应单元测试。
+- **验证结果**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`：`0` errors / `0` warnings
+  - `npm run lint:obsidian`：`0` errors / `1` 既有 warning
+  - `npm test`：**`40` 个测试文件 / `528` 条测试全过**
+  - `npm run build`：`main.js` **`280,132` B**（`< 294,912` B，较改前缩减 ~12.4 KB，bundle 校验通过）
