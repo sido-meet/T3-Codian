@@ -397,20 +397,20 @@ describe('README English/Chinese symmetry', () => {
   });
 });
 
-describe('CHANGELOG unreleased section', () => {
+describe('CHANGELOG 0.4.0 section', () => {
   const changelog = readText('CHANGELOG.md');
-  const match = /^## \[Unreleased\]([\s\S]*?)(?=^## \[)/m.exec(changelog);
-  const unreleased = match ? match[1] : '';
+  const match = /^## \[0\.4\.0\][^\n]*([\s\S]*?)(?=^## \[)/m.exec(changelog);
+  const section = match ? match[1] : '';
 
   it('records the deployment guard, community listing, SECURITY.md, and five gates', () => {
-    expect(unreleased).not.toBe('');
-    expect(unreleased).toContain('-VaultPath');
-    expect(unreleased).toContain('deploy-obsidian.ps1');
-    expect(unreleased).toContain('rollback-obsidian.ps1');
-    expect(unreleased).toMatch(/Community Plugins/i);
-    expect(unreleased).toContain('SECURITY.md');
+    expect(section).not.toBe('');
+    expect(section).toContain('-VaultPath');
+    expect(section).toContain('deploy-obsidian.ps1');
+    expect(section).toContain('rollback-obsidian.ps1');
+    expect(section).toMatch(/Community Plugins/i);
+    expect(section).toContain('SECURITY.md');
     for (const gate of GATES) {
-      expect(unreleased, gate).toContain(gate);
+      expect(section, gate).toContain(gate);
     }
   });
 });

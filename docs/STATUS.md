@@ -587,3 +587,29 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **独立复核**：20 子 Agent（Wave A 8 审计 81–88 → Wave B 2 实现 → Wave C 9 复核）。**Wave C 中 8 个因 OpenCode Go 周用量上限（HTTP 429）中断、无结论**，仅 `r10-release-checker` 给出 **GO**；协调者以 **44 条攻击面探针 + 9 个变异体**做替代性独立验证（变异体 9/9 全部可观测 → 9 条防御均为承重墙），发现并修复 F1/F2。**验证缺口**：无独立 Reviewer/QA 结论（自审偏差风险）、未做隔离 Obsidian 真实渲染器实测（BL-079）。
 - **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 533 用例全过**，**87.99% Stmts / 81.63% Branch / 90.66% Funcs / 87.99% Lines**（`markdown.ts` 100/94.86/100/100）；build + verify-bundle `main.js` **291,607 B** < 294,912 B（余量 **3,305 B / 1.12%**）；`styles.css` 54,329 B 未变；version 0.3.2；0 运行时依赖。
 - **下一步**：先补一次真正的独立 Reviewer/QA（配额恢复后第一件事），再 **BL-013 包体软预警/esbuild metafile**（余量已到 1.12%，最紧迫），随后 BL-075（插入时光标上下文守卫，P1）/ BL-076（`t3c-edit` 提案净化）/ BL-077（剪贴板复制出口净化）/ BL-012 标题祖先链 / BL-014 错误分类 / BL-056 稳定版协议实测；PR #82 合并权归用户。
+
+---
+
+## 2026-12-21 — 第 10 轮独立安全审阅闭环与 `0.4.0` 发布准备（分支 `chore/release-0.4.0`）
+
+- **状态**：已将本地 `main` 从旧历史树（`1254dd7`）对齐到 `origin/main`（`56c5d79`，PR #82 合并基线），清理冲突分支 `chore/release-0.4.0-fix`，并从 `origin/main` 切出干净分支 `chore/release-0.4.0` 完成独立安全审阅修复与 `0.4.0` 发布准备；**尚未推送远端、未创建 PR、未打 tag/发 Release**，正式 Obsidian Vault 未触碰。
+- **独立安全审阅（只读子 Agent `f7e71709-c807-4af2-94a0-39fcbc5d34a4`）与 TDD 修复**：
+  - 针对第 10 轮提交（`c347855` / `a07c9f6`）发现并按先红后绿修复 5 处净化边界问题（[src/ui/markdown.ts](../src/ui/markdown.ts)、[tests/markdown.test.ts](../tests/markdown.test.ts)）：
+    1. **Critical**：反斜杠转义反引号（`` \` ``）未检查 `!isEscaped`，误开行内代码跨度绕过渲染与插入净化。
+    2. **Critical**：行内代码跨度与 `$$...$$` 跨空行/段落边界扫描（及未检查 `\$$` 转义），绕过渲染与插入净化。
+    3. **High**：容器/缩进围栏丢掉容器前缀后仍停留在 `code = true` 模式，导致 `<a>`/`<details>`/`%%` 逃逸到顶层正文；新增 `keepsContainer()` 退回完整正文净化。
+    4. **Medium**：多行引用链接定义（`[a\nb]: obsidian://...`）绕过单行正则检查。
+    5. **Low**：顶层代码围栏被带容器前缀的反引号（如 `> ``` `）提前关闭导致后续代码误改写。
+- **`0.4.0` 发布准备**：
+  - 同步升级 [manifest.json](../manifest.json)、[package.json](../package.json)、[package-lock.json](../package-lock.json) 至 `0.4.0`。
+  - [versions.json](../versions.json) 新增 `"0.4.0": "1.7.2"`。
+  - [CHANGELOG.md](../CHANGELOG.md) 将 `[Unreleased]` 归档为 `## [0.4.0] - 2026-12-21` 并保留空 `## [Unreleased]`。
+  - 同步 [.github/ISSUE_TEMPLATE/bug_report.yml](../.github/ISSUE_TEMPLATE/bug_report.yml) 插件版本 placeholder 与 [SECURITY.md](../SECURITY.md) 支持版本表至 `0.4.0`，并更新 [tests/onboarding-surface.test.ts](../tests/onboarding-surface.test.ts) 对 `0.4.0` 章节的校验。
+- **全量门禁与发布脚本实测（全部在最后一次代码编辑后实跑通过）**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`（`eslint . --max-warnings=0`）：退出码 `0`
+  - `npm run lint:obsidian`：`0` errors / `1` 既有 warning（`src/settings-tab.ts:6`）
+  - `npm run build` + `node scripts/verify-bundle.mjs 0.4.0`：`main.js` **`292,553` B**（`< 294,912` B，余量 `2,359` B，version `0.4.0`）
+  - `node scripts/release-notes.mjs 0.4.0`：成功提取 `[0.4.0]` 发布说明
+  - `npm run test:coverage`：**`40` 个测试文件 / `534` 条测试全过**（`88.00%` Stmts / `81.65%` Branch / `90.67%` Funcs / `88.00%` Lines；`markdown.ts` `98.73%` Stmts / `93.49%` Branch / `100%` Funcs）
+- **待用户授权与执行**：确认是否推送 `chore/release-0.4.0` 并创建 Pull Request；PR 合并入 `main` 后，由用户独占执行打 `0.4.0` tag 触发 `.github/workflows/release.yml` 发布。

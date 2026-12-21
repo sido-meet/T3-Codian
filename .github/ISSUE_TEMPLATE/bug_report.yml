@@ -62,7 +62,7 @@ body:
     attributes:
       label: T3-Codian version
       description: "Shown for T3-Codian in Obsidian under Settings → Community plugins, or as `version` in the plugin's manifest.json."
-      placeholder: "0.3.2"
+      placeholder: "0.4.0"
     validations:
       required: true
   - type: checkboxes

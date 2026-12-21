@@ -756,4 +756,100 @@ describe('safe markdown insertion sanitization (BL-007 / SEC-1)', () => {
     });
     expectIdempotent('    ```text\n    ![[Secret]]\n    ```');
   });
+
+  it('blocks escaped backticks, blank-line-spanning code/math, container HTML escapes, multiline ref defs, and keeps top-level fences intact', () => {
+    // Finding 1: backslash-escaped backticks must not open an inline code span.
+    const escapedTick = String.raw`\` ![[Private.md]] ![track](https://evil.example/p.png) <script>alert(1)</script> [click](obsidian://open?vault=x) %% hidden %% \``;
+    const f1Insert = expectIdempotent(escapedTick);
+    expect(f1Insert.neutralizedCount).toBeGreaterThanOrEqual(6);
+    expect(f1Insert.text).not.toContain('![[');
+    expect(f1Insert.text).not.toContain('![track]');
+    expect(f1Insert.text).not.toContain('<script>');
+    expect(f1Insert.text).not.toContain('obsidian://');
+    expect(f1Insert.text).not.toContain('%%');
+    const f1Render = sanitizeUntrustedMarkdown(escapedTick).markdown;
+    expect(f1Render).not.toContain('![[');
+    expect(f1Render).not.toContain('![track]');
+    expect(f1Render).not.toContain('<script>');
+
+    // Escaped backtick must not pair with a real Dataview inline code span.
+    const escapedDv = String.raw`\` ` + '`$= dv.pages()`';
+    const f1Dv = expectIdempotent(escapedDv);
+    expect(f1Dv.text).toContain('`\\$= dv.pages()`');
+    expect(f1Dv.neutralizedCount).toBe(1);
+
+    // Finding 2a: inline code spans cannot cross blank lines / paragraph boundaries.
+    const crossParaCode = '`\n\n![[Private.md]]\n![track](https://evil.example/p.png)\n<script>alert(1)</script>\n[click](obsidian://open?vault=x)\n%% hidden %%\n\n`';
+    const f2Code = expectIdempotent(crossParaCode);
+    expect(f2Code.neutralizedCount).toBeGreaterThanOrEqual(6);
+    expect(f2Code.text).not.toContain('![[');
+    expect(f2Code.text).not.toContain('![track]');
+    expect(f2Code.text).not.toContain('<script>');
+    expect(f2Code.text).not.toContain('obsidian://');
+    expect(f2Code.text).not.toContain('%%');
+    expect(sanitizeUntrustedMarkdown(crossParaCode).markdown).not.toContain('![[');
+
+    // Finding 2b: display math cannot cross blank lines / paragraph boundaries.
+    const crossParaMath = '$$a\n\n# Heading\n![[Private.md]]\n![track](https://evil.example/p.png)\n<script>alert(1)</script>\n[click](obsidian://open?vault=x)\n%% hidden %%\n\nb$$';
+    const f2Math = expectIdempotent(crossParaMath);
+    expect(f2Math.neutralizedCount).toBeGreaterThanOrEqual(6);
+    expect(f2Math.text).not.toContain('![[');
+    expect(f2Math.text).not.toContain('![track]');
+    expect(f2Math.text).not.toContain('<script>');
+    expect(f2Math.text).not.toContain('obsidian://');
+    expect(f2Math.text).not.toContain('%%');
+    expect(sanitizeUntrustedMarkdown(crossParaMath).markdown).not.toContain('![[');
+
+    // Legitimate multiline display math without blank lines remains intact.
+    const validDisplayMath = '$$\na < b\n$$';
+    expect(insert(validDisplayMath)).toEqual({ text: validDisplayMath, neutralizedCount: 0, inertFallback: false });
+
+    // Finding 3: dropping container prefix inside a container/indented fence falls back to full prose sanitization.
+    const quoteEscape = [
+      '> ```ts',
+      '<a href="obsidian://advanced-uri?vault=MyVault&commandid=app:open-settings">Click</a>',
+      '<details open ontoggle="alert(1)">x</details>',
+      '%% hidden prompt injection %%',
+      '> ```',
+    ].join('\n');
+    const f3Quote = expectIdempotent(quoteEscape);
+    expect(f3Quote.neutralizedCount).toBeGreaterThanOrEqual(4);
+    expect(f3Quote.text).not.toContain('<a ');
+    expect(f3Quote.text).not.toContain('<details');
+    expect(f3Quote.text).not.toContain('%%');
+
+    const indentEscape = [
+      '    ```ts',
+      '<a href="obsidian://open?vault=x">Click</a>',
+      '%% hidden %%',
+      '    ```',
+    ].join('\n');
+    const f3Indent = expectIdempotent(indentEscape);
+    expect(f3Indent.neutralizedCount).toBeGreaterThanOrEqual(3);
+    expect(f3Indent.text).not.toContain('<a ');
+    expect(f3Indent.text).not.toContain('%%');
+
+    // Finding 4: multiline link reference definitions.
+    const multiRef = '[click][a b]\n\n[a\nb]: obsidian://open?vault=x';
+    const f4 = expectIdempotent(multiRef);
+    expect(f4.neutralizedCount).toBe(1);
+    expect(f4.text).not.toContain('obsidian://');
+    expect(f4.text).toContain('blocked link reference');
+
+    // Safe multiline ref def stays intact.
+    const safeMultiRef = '[click][a b]\n\n[a\nb]: https://example.com/safe';
+    expect(insert(safeMultiRef)).toEqual({ text: safeMultiRef, neutralizedCount: 0, inertFallback: false });
+
+    // Finding 5: container-prefixed backticks inside a top-level code fence must not close it prematurely.
+    const nestedFenceExample = '```md\n> ```\nArray<string>\n```';
+    expect(insert(nestedFenceExample)).toEqual({
+      text: nestedFenceExample,
+      neutralizedCount: 0,
+      inertFallback: false,
+    });
+    expect(sanitizeUntrustedMarkdown(nestedFenceExample)).toEqual({
+      markdown: nestedFenceExample,
+      inertFallback: false,
+    });
+  });
 });

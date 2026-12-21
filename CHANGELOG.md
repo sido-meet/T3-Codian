@@ -4,6 +4,8 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
 ### Added
 - **Remote T3 Code (experimental)**: configure an explicit `https://` server origin or paste a `t3 pair` pairing URL / `t3code://pair?pairingUrl=…` link / one-time code in settings. The plugin verifies `/.well-known/t3/environment` (protocol v2), exchanges the code for a memory-only Bearer token narrowed to `orchestration:read` and `orchestration:operate`, and connects over `wss://`. Remote servers are RPC-only (no local `t3` CLI issuance or fallback), require an explicit **T3 项目 ID**, reject plain-http remote origins, and never send the local workspace `cwd` to the remote host.
 - **Community Plugins directory listing**: `README.md` and `README.zh-CN.md` now reflect that `t-three-codian` is listed in Obsidian's Community Plugins directory (install via Settings → Community plugins → Browse; directory page <https://community.obsidian.md/plugins/t-three-codian>) and note that the directory entry states the plugin has not been manually reviewed by Obsidian staff.
