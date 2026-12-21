@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
 import { CLI_BACKEND_CAPABILITIES, type BackendCapabilities } from '../src/t3/backend';
-import { T3BackendManager, VaultSecurityError, type BackendManagerSettings } from '../src/t3/backend-manager';
+import { T3BackendManager, type BackendManagerSettings } from '../src/t3/backend-manager';
 import { CliBackend } from '../src/t3/cli-backend';
 import { RpcBackend, UncertainWriteError } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
@@ -71,7 +71,7 @@ describe('T3BackendManager', () => {
       cliBackend,
     });
 
-    await mgr.connect('E:\\Vault', 'E:\\CodeRepo', 'proj-1');
+    await mgr.connect('E:\\Vault');
     expect(mgr.activeMode).toBe('rpc');
     expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\ResolvedRepo');
     expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
@@ -86,7 +86,7 @@ describe('T3BackendManager', () => {
     expect(store.getSnapshot().connectionError).toContain('Bearer [REDACTED]');
     expect(store.getSnapshot().connectionError).not.toContain('secret-abc');
     expect(store.getSnapshot().threads[0].threadId).toBe('t-cli');
-    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\CodeRepo');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Vault');
   });
 
   it('forwards T3 thread tag updates and rejects unsupported backends', async () => {
@@ -118,8 +118,8 @@ describe('T3BackendManager', () => {
       rpcBackend,
       cliBackend,
     });
-    await mgr.connect('E:\\Vault', 'E:\\Repo', '');
-    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Repo');
+    await mgr.connect('E:\\Vault');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Vault');
     await mgr.setThreadTag('th-1', 'dca', true);
     expect(setThreadTag).toHaveBeenCalledWith('th-1', expect.any(String), 'dca', true);
     expect(setThreadTag.mock.calls[0]?.[1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
@@ -130,11 +130,11 @@ describe('T3BackendManager', () => {
       rpcBackend,
       cliBackend,
     });
-    await cliOnly.connect('E:\\Vault', 'E:\\Repo', '');
+    await cliOnly.connect('E:\\Vault');
     await expect(cliOnly.setThreadTag('th-1', 'dca', true)).rejects.toThrow('不支持同步 T3 会话标签');
   });
 
-  it('enforces VaultSafetyGuard uniformly across both RPC and CLI backends', async () => {
+  it('allows free runtime mode selection and sending directly in the bound Obsidian Vault across RPC and CLI', async () => {
     const store = new T3Store();
     const rpcSend = vi.fn(async () => ({ threadId: 'th-1' }));
     const rpcSetMode = vi.fn(async () => undefined);
@@ -175,58 +175,18 @@ describe('T3BackendManager', () => {
       cliBackend,
     });
 
-    // Project empty -> defaults to Vault path -> overlapping!
-    await mgr.connect('E:\\MyVault', '', 'proj-vault');
-    expect(await mgr.isVaultOverlapping()).toBe(true);
-
-    await expect(mgr.sendMessage({ projectId: 'proj-vault', threadId: 'th-1', text: 'hi' })).rejects.toThrow('approval-required');
-    await expect(mgr.setRuntimeMode('th-1', 'full-access')).rejects.toThrow('禁止');
-    expect(rpcSend).not.toHaveBeenCalled();
-    expect(rpcSetMode).not.toHaveBeenCalled();
-
-    // Switching to CLI backend also preserves Vault block
-    preference = 'cli';
-    await mgr.connect('E:\\MyVault', '', 'proj-vault');
-    await expect(mgr.sendMessage({ projectId: 'proj-vault', threadId: 'th-1', text: 'hi' })).rejects.toThrow('approval-required');
-    expect(cliSend).not.toHaveBeenCalled();
-
-    // A NEW CLI-fallback thread cannot carry a runtime mode (`t3 thread start` follows the project default),
-    // so overlapping Vaults fail closed instead of trusting the caller's approval-required assumption.
-    await expect(mgr.sendMessage({ projectId: 'proj-vault', text: 'new cli thread' })).rejects.toBeInstanceOf(VaultSecurityError);
-    await expect(mgr.sendMessage({ projectId: 'proj-vault', text: 'new cli thread' })).rejects.toThrow('CLI 降级模式无法');
-    expect(cliSend).not.toHaveBeenCalled();
-
-    // An existing approval-required CLI thread on the overlapping Vault can still send.
-    await mgr.sendMessage({ projectId: 'proj-vault', threadId: 'th-ok', knownRuntimeMode: 'approval-required', text: 'ok' });
-    expect(cliSend).toHaveBeenCalledTimes(1);
-
-    // Explicit high-risk opt-in allows non-approval modes in the Vault.
-    preference = 'auto';
-    rpcSend.mockClear();
-    rpcSetMode.mockClear();
-    const optIn = new T3BackendManager({
-      getSettings: () => makeSettings({ backendPreference: preference, allowVaultNonApproval: true }),
-      store: new T3Store(),
-      rpcBackend,
-      cliBackend,
-    });
-    await optIn.connect('E:\\MyVault', '', 'proj-vault');
-    await optIn.sendMessage({ projectId: 'proj-vault', threadId: 'th-1', text: 'hi' });
-    expect(rpcSend).toHaveBeenCalled();
-    await optIn.setRuntimeMode('th-1', 'full-access');
+    await mgr.connect('E:\\MyVault');
+    await mgr.sendMessage({ projectId: '', threadId: 'th-1', text: 'hi' });
+    expect(rpcSend).toHaveBeenCalledTimes(1);
+    await mgr.setRuntimeMode('th-1', 'full-access');
     expect(rpcSetMode).toHaveBeenCalledWith('th-1', expect.any(String), 'full-access');
 
-    // The explicit high-risk opt-in also lets CLI fallback start new threads on the Vault.
-    cliSend.mockClear();
-    const cliOptIn = new T3BackendManager({
-      getSettings: () => makeSettings({ backendPreference: 'cli', allowVaultNonApproval: true }),
-      store: new T3Store(),
-      rpcBackend,
-      cliBackend,
-    });
-    await cliOptIn.connect('E:\\MyVault', '', 'proj-vault');
-    await cliOptIn.sendMessage({ projectId: 'proj-vault', text: 'new cli thread' });
-    expect(cliSend).toHaveBeenCalled();
+    // CLI mode can also send in the bound Vault for both existing and new threads.
+    preference = 'cli';
+    await mgr.connect('E:\\MyVault');
+    await mgr.sendMessage({ projectId: '', threadId: 'th-1', text: 'hi' });
+    await mgr.sendMessage({ projectId: '', text: 'new cli thread' });
+    expect(cliSend).toHaveBeenCalledTimes(2);
   });
 
   it('never replays an uncertain RPC write via CLI and deduplicates committed writes on retry', async () => {
@@ -269,8 +229,8 @@ describe('T3BackendManager', () => {
       randomId: () => `id-${++idSeq}`,
     });
 
-    await mgr.connect('E:\\Vault', 'E:\\CodeRepo', 'proj-1');
-    await expect(mgr.sendMessage({ projectId: 'proj-1', text: 'Do not duplicate', runtimeMode: 'approval-required' }))
+    await mgr.connect('E:\\Vault');
+    await expect(mgr.sendMessage({ projectId: '', text: 'Do not duplicate', runtimeMode: 'approval-required' }))
       .rejects.toBeInstanceOf(UncertainWriteError);
 
     const pending = store.getSnapshot().pendingDispatches.get('id-1');
@@ -283,13 +243,13 @@ describe('T3BackendManager', () => {
 
     // While degraded to CLI, retry MUST refuse to resend on CLI
     preference = 'cli';
-    await mgr.connect('E:\\Vault', 'E:\\CodeRepo', 'proj-1');
+    await mgr.connect('E:\\Vault');
     await expect(mgr.retryPendingDispatch('id-1')).rejects.toThrow('CLI');
     expect(cliSend).not.toHaveBeenCalled();
 
     // Back on RPC: if server already committed messageId -> deduplicate cleanly without resending
     preference = 'auto';
-    await mgr.connect('E:\\Vault', 'E:\\CodeRepo', 'proj-1');
+    await mgr.connect('E:\\Vault');
     serverAlreadyHasMessage = true;
     const deduped = await mgr.retryPendingDispatch('id-1');
     expect(deduped).toEqual({ threadId: 'th-created', deduplicated: true });
@@ -313,7 +273,7 @@ describe('T3BackendManager', () => {
     }));
   });
 
-  it('prevents runtimeMode shadowing, handles missing 404 thread retry, blocks TOCTOU CLI replay, and rejects mismatched Vault projectId', async () => {
+  it('handles missing 404 thread retry, blocks TOCTOU CLI replay, and delegates CLI errors', async () => {
     const store = new T3Store();
     const rpcSend = vi.fn(async (input: { threadId?: string }) => ({ threadId: input.threadId ?? 'th-recreated' }));
     let inspectStatus: 'committed' | 'thread-only' | 'missing' | 'unknown' = 'missing';
@@ -359,42 +319,22 @@ describe('T3BackendManager', () => {
     });
     mgrHolder.mgr = mgrRef;
 
-    // Mismatched projectPath outside Vault + projectId pointing inside Vault MUST fail closed without falling back to CLI or clearing resolvedServerRoot
-    await expect(mgrRef.connect('E:\\RealVault', 'E:\\Outside', 'proj-vault-id')).rejects.toBeInstanceOf(VaultSecurityError);
-    expect(rpcBackend.disconnect).toHaveBeenCalled();
-    expect(cliBackend.connect).not.toHaveBeenCalled();
-    expect(store.getSnapshot().connectionPhase).toBe('disconnected');
-    expect(store.getSnapshot().connectionError).toContain('不一致');
-    expect(await mgrRef.isVaultOverlapping()).toBe(true);
-    await expect(mgrRef.sendMessage({ projectId: 'proj-vault-id', threadId: 'th-full', text: 'post-mismatch blocked' }))
-      .rejects.toThrow('approval-required');
-    idSeq = 0;
-
-    // Valid Vault connection: existing full-access thread CANNOT be shadowed by passing runtimeMode: 'approval-required'
-    (rpcBackend.getResolvedProjectWorkspaceRoot as ReturnType<typeof vi.fn>).mockReturnValue('E:\\RealVault');
-    await mgrRef.connect('E:\\RealVault', 'E:\\RealVault', 'proj-vault-id');
-    await expect(mgrRef.sendMessage({
-      projectId: 'proj-vault-id',
-      threadId: 'th-full',
-      runtimeMode: 'approval-required',
-      text: 'bypass attempt',
-    })).rejects.toThrow('approval-required');
-    expect(rpcSend).not.toHaveBeenCalled();
+    await mgrRef.connect('E:\\RealVault');
 
     // Brand-new Vault thread hitting UncertainWriteError retains approval-required and clears threadId on 404 'missing' retry
     rpcSend.mockRejectedValueOnce(new UncertainWriteError('dropped during thread.create'));
     await expect(mgrRef.sendMessage({
-      projectId: 'proj-vault-id',
+      projectId: '',
       runtimeMode: 'approval-required',
       text: 'retry new vault thread',
     })).rejects.toBeInstanceOf(UncertainWriteError);
 
     inspectStatus = 'missing';
-    const recreated = await mgrRef.retryPendingDispatch('m-3');
+    const recreated = await mgrRef.retryPendingDispatch('m-1');
     expect(recreated).toEqual({ threadId: 'th-recreated', deduplicated: false });
     expect(rpcSend).toHaveBeenLastCalledWith(expect.objectContaining({
-      commandId: 'm-3',
-      messageId: 'm-4',
+      commandId: 'm-1',
+      messageId: 'm-2',
       threadId: undefined,
       runtimeMode: 'approval-required',
     }));
@@ -402,19 +342,19 @@ describe('T3BackendManager', () => {
     // TOCTOU race: if backend falls back to CLI while inspectPendingWrite is in flight, replay is aborted
     rpcSend.mockRejectedValueOnce(new UncertainWriteError('dropped mid-flight'));
     await expect(mgrRef.sendMessage({
-      projectId: 'proj-vault-id',
+      projectId: '',
       runtimeMode: 'approval-required',
       text: 'toctou guard',
     })).rejects.toBeInstanceOf(UncertainWriteError);
     inspectStatus = 'thread-only';
     flipToCliDuringInspect = true;
-    await expect(mgrRef.retryPendingDispatch('m-5')).rejects.toThrow('RPC 连接已断开');
+    await expect(mgrRef.retryPendingDispatch('m-3')).rejects.toThrow('RPC 连接已断开');
     expect(cliBackend.sendMessage).not.toHaveBeenCalled();
 
     // Verify both-backends-fail -> 'disconnected' and setRuntimeMode delegation in CLI mode
     settings = makeSettings({ backendPreference: 'cli' });
     (cliBackend.connect as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('cli missing'));
-    await expect(mgrRef.connect('E:\\RealVault', 'E:\\RealVault', 'p')).rejects.toThrow('cli missing');
+    await expect(mgrRef.connect('E:\\RealVault')).rejects.toThrow('cli missing');
     expect(store.getSnapshot().connectionPhase).toBe('disconnected');
     await expect(mgrRef.setRuntimeMode('th-1', 'approval-required')).rejects.toThrow('CLI 不支持');
   });
@@ -537,7 +477,7 @@ describe('T3BackendManager', () => {
       rpcBackend,
       cliBackend,
     });
-    await expect(mgr.connect('E:\\Vault', 'E:\\Repo', 'proj-1')).rejects.toThrow('ENOTFOUND');
+    await expect(mgr.connect('E:\\Vault')).rejects.toThrow('ENOTFOUND');
     expect(cliConnect).not.toHaveBeenCalled();
     expect(store.getSnapshot().connectionPhase).toBe('disconnected');
 
@@ -548,7 +488,7 @@ describe('T3BackendManager', () => {
       rpcBackend,
       cliBackend,
     });
-    await expect(cliOnly.connect('E:\\Vault', 'E:\\Repo', 'proj-1')).rejects.toThrow('必须使用 RPC 模式');
+    await expect(cliOnly.connect('E:\\Vault')).rejects.toThrow('必须使用 RPC 模式');
     expect(cliConnect).not.toHaveBeenCalled();
 
     // A non-loopback plain-http (invalid) serverUrl must surface the error, not fall back to CLI.
@@ -559,11 +499,11 @@ describe('T3BackendManager', () => {
       rpcBackend,
       cliBackend,
     });
-    await expect(bad.connect('E:\\Vault', 'E:\\Repo', 'proj-1')).rejects.toThrow('ENOTFOUND');
+    await expect(bad.connect('E:\\Vault')).rejects.toThrow('ENOTFOUND');
     expect(cliConnect).not.toHaveBeenCalled();
   });
 
-  it('keeps a remote workspace root out of local path logic and resolves local workspace instead', async () => {
+  it('keeps a remote workspace root out of local path logic and resolves local Vault instead', async () => {
     const rpcBackend = {
       mode: 'rpc',
       connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
@@ -577,9 +517,8 @@ describe('T3BackendManager', () => {
       rpcBackend,
       cliBackend: { mode: 'cli', disconnect: vi.fn(async () => undefined) } as unknown as CliBackend,
     });
-    await mgr.connect('E:\\Vault', 'E:\\Repo', 'proj-remote');
-    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Repo');
-    expect(await mgr.isVaultOverlapping()).toBe(false);
+    await mgr.connect('E:\\Vault');
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\Vault');
   });
 
   it('accepts a pairing URL origin override without touching the local CLI', async () => {

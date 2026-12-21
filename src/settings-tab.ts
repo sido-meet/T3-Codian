@@ -10,14 +10,11 @@ export class SettingsTab extends PluginSettingTab {
     this.containerEl.empty();
     let {
       cliPath,
-      projectPath,
-      projectId,
       provider,
       model,
       modelPresets,
       serverUrl,
       backendPreference,
-      allowVaultNonApproval,
     } = this.plugin.settings;
     let pairingCode = '';
 
@@ -39,18 +36,6 @@ export class SettingsTab extends PluginSettingTab {
       .setName('T3 CLI 路径')
       .addText(text => text.setValue(cliPath).onChange(value => { cliPath = value; }));
     new Setting(this.containerEl)
-      .setName('T3 项目目录')
-      .setDesc('留空时使用当前知识库目录。请在 T3 Code 中注册该目录，并将项目默认运行权限设为「需要审批」。远程模式请另行填写「T3 项目 ID」（此目录仅用于本地上下文与编辑审阅）。')
-      .addText(text => text.setValue(projectPath).onChange(value => { projectPath = value; }));
-    new Setting(this.containerEl)
-      .setName('T3 项目 ID')
-      .setDesc('RPC 模式下留空将按目录自动匹配（远程 T3 Code 必须填写）；CLI 降级模式需填写项目 ID。')
-      .addText(text => text.setValue(projectId).onChange(value => { projectId = value; }));
-    new Setting(this.containerEl)
-      .setName('允许在知识库目录使用非「需要审批」权限（高风险）')
-      .setDesc('默认关闭：当 T3 项目目录与当前知识库重叠时，仅允许「需要审批」。开启后可自行选择自动接受编辑 / 自动 / 完全访问，Agent 可能未经逐项确认直接修改笔记。建议仅为独立代码目录或你信任的仓库开启。')
-      .addToggle(toggle => toggle.setValue(allowVaultNonApproval).onChange(value => { allowVaultNonApproval = value; }));
-    new Setting(this.containerEl)
       .setName('默认 Provider 实例 ID')
       .addText(text => text.setValue(provider).onChange(value => { provider = value; }));
     new Setting(this.containerEl)
@@ -69,14 +54,11 @@ export class SettingsTab extends PluginSettingTab {
         serverUrl = normalizedServerUrl;
         await this.plugin.updateSettings({
           cliPath: cliPath.trim(),
-          projectPath: projectPath.trim(),
-          projectId: projectId.trim(),
           provider,
           model,
           modelPresets,
           serverUrl,
           backendPreference,
-          allowVaultNonApproval,
         });
         new Notice('T3-Codian 设置已保存。');
       } catch (error) {

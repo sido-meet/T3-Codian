@@ -1024,8 +1024,8 @@ export class RpcBackend implements T3Backend {
     const projectId = input.projectId.trim() || this.resolvedProjectId;
     if (!projectId) {
       throw new Error(this.remote
-        ? '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。'
-        : '未匹配到已注册的 T3 项目，请在设置中填写项目 ID 或先在 T3 Code 中添加该项目目录。');
+        ? '远程 T3 Code 服务端未匹配到当前知识库项目；请在本地 T3 Code 中打开并添加当前知识库目录。'
+        : '当前知识库目录尚未在 T3 Code 中添加为项目，请先在 T3 Code 中打开并添加当前知识库目录。');
     }
 
     let threadId = input.threadId?.trim();

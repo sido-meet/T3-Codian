@@ -154,9 +154,9 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
   });
 
   it('stays completely silent when connected normally and only surfaces anomalies', () => {
-    expect(resolveStatusBanner({ ready: true, checking: false, blocksVaultSend: false })).toBeNull();
-    expect(resolveStatusBanner({ ready: false, checking: true, blocksVaultSend: false })).toBeNull();
-    expect(resolveStatusBanner({ ready: false, checking: false, blocksVaultSend: false })).toEqual({
+    expect(resolveStatusBanner({ ready: true, checking: false })).toBeNull();
+    expect(resolveStatusBanner({ ready: false, checking: true })).toBeNull();
+    expect(resolveStatusBanner({ ready: false, checking: false })).toEqual({
       tone: 'error',
       message: '本地 T3 Code 未连接。',
       showRetry: true,
@@ -165,7 +165,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       ready: false,
       checking: false,
       error: '连接超时',
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: '连接超时',
@@ -175,7 +174,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
       ready: true,
       checking: false,
       error: '请先打开要插入内容的 Markdown 笔记。',
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: '请先打开要插入内容的 Markdown 笔记。',
@@ -184,48 +182,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: true,
-      safeLink: 'https://app.t3.codes/threads/local/t1',
-    })).toEqual({
-      tone: 'warning',
-      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
-      showRetry: false,
-      link: 'https://app.t3.codes/threads/local/t1',
-    });
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      blocksVaultSend: true,
-    })).toEqual({
-      tone: 'warning',
-      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
-      showRetry: false,
-    });
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      blocksVaultSend: true,
-      blocksVaultMessage: 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限。',
-    })).toEqual({
-      tone: 'warning',
-      message: 'CLI 降级模式无法为重叠 Vault 的新会话保证「需要审批」权限。',
-      showRetry: false,
-    });
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      connectionPhase: 'fallback-cli',
-      blocksVaultSend: true,
-      blocksVaultMessage: 'CLI 降级模式提示',
-    })).toEqual({
-      tone: 'warning',
-      message: 'CLI 降级模式提示',
-      showRetry: true,
-    });
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      blocksVaultSend: false,
       thread: { threadId: 't1', title: 'T', status: 'waiting' },
       safeLink: 'https://app.t3.codes/threads/local/t1',
     })).toEqual({
@@ -237,7 +193,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       thread: { threadId: 't1', title: 'T', status: 'idle', pendingRequestCount: 1 },
     })).toEqual({
       tone: 'warning',
@@ -247,7 +202,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       thread: { threadId: 't1', title: 'T', status: 'failed' },
       safeLink: 'https://app.t3.codes/threads/local/t2',
     })).toEqual({
@@ -259,7 +213,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       thread: { threadId: 't1', title: 'T', status: 'failed' },
     })).toEqual({
       tone: 'error',
@@ -436,7 +389,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       hasUncertainDispatch: true,
     })).toEqual({
       tone: 'warning',
@@ -446,14 +398,12 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       supportsApprovals: true,
       thread: { threadId: 't1', title: 'T', status: 'waiting', pendingRequestCount: 1 },
     })).toBeNull();
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       connectionPhase: 'fallback-cli',
       fallbackReason: 'RPC 离线',
     })).toEqual({
@@ -464,7 +414,6 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: false,
       checking: false,
-      blocksVaultSend: false,
       connectionPhase: 'reconnecting',
       error: '连接中断，正在重连...',
     })).toEqual({
@@ -530,17 +479,6 @@ describe('sidebar-model display helpers (#69 #72 #77)', () => {
 
 describe('sidebar-model configuration error classifier and settings action (BL-004)', () => {
   const CONFIGURATION_MESSAGES = [
-    // Project ID binding
-    '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。',
-    '当前目录解析到了其他项目。请核对已登记的项目根目录和项目 ID。',
-    '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。',
-    '未匹配到已注册的 T3 项目，请在设置中填写项目 ID 或先在 T3 Code 中添加该项目目录。',
-    '配置的项目 ID 在服务端指向当前知识库目录，但与所填项目目录不一致；请对齐后再连接。',
-    // Project directory / workspace
-    '请输入 T3 项目绝对路径。',
-    '无法访问 T3 项目目录。',
-    '请使用当前知识库目录，或选择与知识库分离的项目。',
-    'T3 工作区必须是绝对路径。',
     // T3 server address / backend mode
     'T3 服务地址不是有效的 URL。',
     'T3 服务地址必须是 http(s) URL。',
@@ -628,12 +566,11 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
   });
 
   it('adds showSettings to the !ready error banner only for config errors', () => {
-    const configMessage = '请在插件设置绑定当前目录在 T3 Code 中登记的项目 ID。';
+    const configMessage = '远程 T3 Code 服务必须使用 RPC 模式，请将「后端连接模式」改为「RPC 优先 + CLI 降级」。';
     expect(resolveStatusBanner({
       ready: false,
       checking: false,
       error: configMessage,
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: configMessage,
@@ -644,7 +581,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
       ready: false,
       checking: true,
       error: configMessage,
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: configMessage,
@@ -655,7 +591,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
       ready: false,
       checking: false,
       error: '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: '未发现本机运行中的 T3 Code 服务（缺少 server-runtime.json）。',
@@ -666,7 +601,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
       ready: false,
       checking: false,
       error: configMessage,
-      blocksVaultSend: false,
       connectionPhase: 'reconnecting',
     })).toEqual({
       tone: 'warning',
@@ -676,12 +610,11 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
   });
 
   it('adds showSettings to ready-state input errors only for config errors', () => {
-    const configMessage = '远程 T3 Code 模式需要在插件设置中填写「T3 项目 ID」。';
+    const configMessage = '远程 T3 Code 服务必须使用 HTTPS（不支持明文 HTTP）。';
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
       error: configMessage,
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: configMessage,
@@ -692,7 +625,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
       ready: true,
       checking: false,
       error: '请先打开要插入内容的 Markdown 笔记。',
-      blocksVaultSend: false,
     })).toEqual({
       tone: 'error',
       message: '请先打开要插入内容的 Markdown 笔记。',
@@ -705,7 +637,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       threadError: configMessage,
     })).toEqual({
       tone: 'error',
@@ -716,7 +647,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       threadError: '会话订阅被服务端拒绝。',
     })).toEqual({
       tone: 'error',
@@ -729,7 +659,6 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       connectionPhase: 'fallback-cli',
       fallbackReason: 'T3 服务地址不是有效的 URL。',
     })).toEqual({
@@ -741,70 +670,12 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      blocksVaultSend: false,
       connectionPhase: 'fallback-cli',
       fallbackReason: 'RPC 离线',
     })).toEqual({
       tone: 'warning',
       message: 'CLI 降级模式：RPC 离线',
       showRetry: true,
-    });
-  });
-
-  it('drives blocksVaultSend settings and retry flags from explicit inputs', () => {
-    const cliOnlyMessage = '当前为仅 CLI 模式：无法为与知识库重叠的项目保证「需要审批」权限。请在插件设置中改为「RPC 优先 + CLI 降级」并连接本机 T3 Code；若接受风险，可开启高风险开关。';
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      blocksVaultSend: true,
-      blocksVaultMessage: cliOnlyMessage,
-      blocksVaultNeedsSettings: true,
-      blocksVaultRetry: false,
-    })).toEqual({
-      tone: 'warning',
-      message: cliOnlyMessage,
-      showRetry: false,
-      showSettings: true,
-    });
-
-    const cliFallbackMessage = 'CLI 降级模式无法为与知识库重叠的项目保证「需要审批」权限。请点击重试恢复 RPC 连接；若接受风险，可在插件设置中开启高风险开关。';
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      connectionPhase: 'fallback-cli',
-      blocksVaultSend: true,
-      blocksVaultMessage: cliFallbackMessage,
-      blocksVaultNeedsSettings: true,
-    })).toEqual({
-      tone: 'warning',
-      message: cliFallbackMessage,
-      showRetry: true,
-      showSettings: true,
-    });
-
-    // Explicit blocksVaultRetry overrides the phase-derived default.
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      blocksVaultSend: true,
-      blocksVaultMessage: cliOnlyMessage,
-      blocksVaultNeedsSettings: true,
-      blocksVaultRetry: true,
-    })).toEqual({
-      tone: 'warning',
-      message: cliOnlyMessage,
-      showRetry: true,
-      showSettings: true,
-    });
-
-    expect(resolveStatusBanner({
-      ready: true,
-      checking: false,
-      blocksVaultSend: true,
-    })).toEqual({
-      tone: 'warning',
-      message: '使用知识库目录时请在 T3 Code 中确认会话权限为需要审批。',
-      showRetry: false,
     });
   });
 });

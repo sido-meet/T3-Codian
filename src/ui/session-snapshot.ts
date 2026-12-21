@@ -51,10 +51,10 @@ export interface SessionSnapshot {
   tabs: PersistedTabSnapshot[];
 }
 
-/** Stable storage key isolating snapshots per Vault and T3 project. */
-export function buildProjectStorageKey(input: { vaultPath: string; projectPath: string; projectId: string }): string {
+/** Stable storage key isolating snapshots per Vault. */
+export function buildProjectStorageKey(input: { vaultPath: string; projectPath?: string; projectId?: string }): string {
   const vault = input.vaultPath.trim();
-  const project = input.projectId.trim() || input.projectPath.trim() || '__vault__';
+  const project = input.projectId?.trim() || input.projectPath?.trim() || '__vault__';
   return `${vault}::${project}`;
 }
 

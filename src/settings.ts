@@ -6,16 +6,12 @@ export type BackendPreference = 'auto' | 'cli';
 
 export interface Settings {
   cliPath: string;
-  projectPath: string;
-  projectId: string;
   provider: string;
   model: string;
   modelPresets: string;
   includeNote: boolean;
   serverUrl: string;
   backendPreference: BackendPreference;
-  /** Explicit high-risk opt-in: allow non-approval runtime modes while the project overlaps the Vault. */
-  allowVaultNonApproval: boolean;
 }
 
 const defaultCliPath = process.platform === 'win32' ? join(homedir(), '.t3', 'bin', 't3.cmd') : 't3';
@@ -24,15 +20,12 @@ export function normalizeSettings(value: unknown): Settings {
   const saved = value as Partial<Settings> | null | undefined;
   return {
     cliPath: (typeof saved?.cliPath === 'string' && saved.cliPath.trim()) || defaultCliPath,
-    projectPath: typeof saved?.projectPath === 'string' ? saved.projectPath.trim() : '',
-    projectId: typeof saved?.projectId === 'string' ? saved.projectId.trim() : '',
     provider: (typeof saved?.provider === 'string' && saved.provider.trim()) || 'codex',
     model: (typeof saved?.model === 'string' && saved.model.trim()) || 'gpt-6-astra',
     modelPresets: typeof saved?.modelPresets === 'string' ? saved.modelPresets : '',
     includeNote: saved?.includeNote === true,
     serverUrl: typeof saved?.serverUrl === 'string' ? saved.serverUrl.trim() : '',
     backendPreference: saved?.backendPreference === 'cli' ? 'cli' : 'auto',
-    allowVaultNonApproval: saved?.allowVaultNonApproval === true,
   };
 }
 
