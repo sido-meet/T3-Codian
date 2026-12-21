@@ -630,3 +630,20 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm run lint:obsidian`：`0` errors / `1` 既有 warning
   - `npm test`：**`40` 个测试文件 / `528` 条测试全过**
   - `npm run build`：`main.js` **`280,132` B**（`< 294,912` B，较改前缩减 ~12.4 KB，bundle 校验通过）
+
+---
+
+## 2026-12-21 — 自定义插件图标与品牌彩色 Agent 图标（分支 `feat/custom-plugin-and-agent-icons`）
+
+- **状态**：已完成实现、独立只读 Code Review 修复与全量本地验证（分支 `feat/custom-plugin-and-agent-icons`，尚未提交/推送/合并）。
+- **核心改动**：
+  - **T3-Codian 自定义插件图标（方案 B：几何 `T3` + 星芒）**：新增 [src/ui/icons.ts](../src/ui/icons.ts)，通过 Obsidian `addIcon('t3-codian', ...)` 注册单色 `currentColor` 矢量图标，同步接入左侧 Ribbon 栏（[src/main.ts](../src/main.ts)）、侧栏标签页 `getIcon()` 与欢迎页（[src/ui/ObsidianT3CodeView.ts](../src/ui/ObsidianT3CodeView.ts)）。
+  - **品牌彩色 Agent 图标（对齐 T3 Code）**：为左侧 Agent 实例栏与底部当前模型按钮接入 Codex / OpenAI（随主题单色六瓣结）、Claude（Anthropic 暖橙星芒 `#D97757`）、Antigravity（四色渐变弧标）、Gemini（蓝紫渐变四角星）及自定义 Provider 首字母徽章（纯安全 SVG DOM 构建，无 `innerHTML`，每次渲染生成独立渐变 ID 防冲突）；中间模型列表行按用户偏好保持简洁无图标。
+  - **工程与测试**：[src/ui/sidebar-model.ts](../src/ui/sidebar-model.ts) 将 `ProviderDescriptor.driver` 透传到 `AgentCatalogGroup`；[eslint.config.mjs](../eslint.config.mjs) 与 [eslint.obsidian.config.mjs](../eslint.obsidian.config.mjs) 忽略本地 `test-vault` 目录；新增 [tests/icons.test.ts](../tests/icons.test.ts) 并扩展 [tests/smoke.test.ts](../tests/smoke.test.ts)。
+- **独立审查修复**：按只读审查 Agent 建议修复 `driver` 优先于 `provider` 的品牌匹配顺序、未选模型时保持中性图标（避免误显 `A` 徽章）、纯符号显示名回退与单测覆盖补齐。
+- **验证结果**：
+  - `npm run typecheck`：退出码 `0`
+  - `npm run lint`：`0` errors / `0` warnings
+  - `npm run lint:obsidian`：`0` errors / `1` 既有 warning
+  - `npm test`：**`41` 个测试文件 / `531` 条测试全过**
+  - `npm run build`：`main.js` **`285,035` B**（`< 294,912` B，bundle 校验通过）

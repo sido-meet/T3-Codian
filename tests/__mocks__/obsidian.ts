@@ -337,6 +337,12 @@ export class Notice {
   }
 }
 
+export const registeredIcons = new Map<string, string>();
+
+export function addIcon(iconId: string, svgContent: string): void {
+  registeredIcons.set(iconId, svgContent);
+}
+
 export function setIcon(el: HTMLElement, name: string): void {
   el.setAttribute('data-icon', name);
 }

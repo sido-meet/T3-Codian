@@ -6,6 +6,7 @@ import { SettingsTab } from './settings-tab';
 import { isLoopbackOrigin, parsePairingInput } from './t3/remote';
 import ObsidianT3CodeView, { VIEW_TYPE_OBSIDIAN_T3_CODE } from './ui/ObsidianT3CodeView';
 import { EditAuditModal } from './ui/edit-audit-modal';
+import { PLUGIN_ICON_ID, registerPluginIcon } from './ui/icons';
 import { sanitizeSessionSnapshot, sanitizeSnapshotMap, type SessionSnapshot } from './ui/session-snapshot';
 import {
   recordApprovedOutput,
@@ -154,9 +155,10 @@ export default class ObsidianT3CodePlugin extends Plugin {
     this.sessionSnapshots = sanitizeSnapshotMap(data?.sessionSnapshots);
     this.knowledgeSessions = sanitizeKnowledgeSessions(data?.knowledgeSessions);
     this.editAuditLog = sanitizeEditAuditLog(data?.editAuditLog);
+    registerPluginIcon();
     this.addSettingTab(new SettingsTab(this.app, this));
     this.registerView(VIEW_TYPE_OBSIDIAN_T3_CODE, leaf => new ObsidianT3CodeView(leaf, this));
-    this.addRibbonIcon('message-square', 'T3-Codian', () => this.openChatView());
+    this.addRibbonIcon(PLUGIN_ICON_ID, 'T3-Codian', () => this.openChatView());
     this.addCommand({
       id: 'open-chat',
       name: '打开聊天面板',

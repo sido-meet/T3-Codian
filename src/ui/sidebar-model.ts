@@ -41,6 +41,7 @@ export interface ModelCatalogItem {
 
 export interface AgentCatalogGroup {
   provider: string;
+  driver?: string;
   displayName?: string;
   status?: ProviderDescriptor['status'];
   models: ModelCatalogItem[];
@@ -162,6 +163,7 @@ export function buildModelCatalogFromProviders(providers: readonly ProviderDescr
     .filter(p => p.enabled && (p.status === 'ready' || p.status === 'warning' || p.models.length > 0))
     .map(provider => ({
       provider: provider.instanceId,
+      driver: provider.driver,
       displayName: provider.displayName,
       status: provider.status,
       models: provider.models.map(model => {

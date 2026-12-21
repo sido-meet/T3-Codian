@@ -60,6 +60,10 @@
   border-radius: 10px;
   color: var(--text-muted);
 }
+.t3c-welcome-icon svg {
+  width: 20px;
+  height: 20px;
+}
 .t3c-starters {
   display: flex;
   flex-wrap: wrap;
@@ -551,6 +555,20 @@
 .t3c-chip-chev { display: inline-flex; flex: 0 0 auto; align-items: center; }
 .t3c-chip-ico svg,
 .t3c-chip-chev svg { width: 12px; height: 12px; }
+.t3c-chip-ico svg.t3c-agent-svg { width: 14px; height: 14px; }
+.t3c-chip-ico .t3c-agent-letter {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 9.5px;
+  font-weight: var(--font-semibold);
+  line-height: 1;
+}
 .t3c-chip.is-open .t3c-chip-chev { transform: rotate(180deg); }
 .t3c-perm-chip { margin-inline-start: auto; flex: 0 0 auto; }
 .t3c-perm-chip.is-alert .t3c-chip-ico { color: var(--text-warning); }
@@ -666,7 +684,25 @@
 .obsidian-t3-code .t3c-mp-agent-btn:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .obsidian-t3-code .t3c-mp-agent-btn[aria-pressed="true"] {
   background: var(--background-modifier-hover);
-  color: var(--text-accent);
+  color: var(--text-normal);
+  box-shadow: inset 0 0 0 1px var(--background-modifier-border-hover);
+}
+.obsidian-t3-code .t3c-mp-agent-btn svg.t3c-agent-svg {
+  width: 16px;
+  height: 16px;
+}
+.obsidian-t3-code .t3c-mp-agent-btn .t3c-agent-letter {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 11px;
+  font-weight: var(--font-semibold);
+  line-height: 1;
 }
 .t3c-mp-models {
   flex: 1 1 auto;

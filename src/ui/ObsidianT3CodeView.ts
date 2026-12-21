@@ -54,6 +54,7 @@ import { UncertainWriteError } from '../t3/rpc-backend';
 import type { T3StoreState } from '../t3/store';
 import type { Message } from '../t3/transcript';
 import { collectHistoryReplies, filterHistoryReplies, type HistoryReplyItem } from './history-replies';
+import { PLUGIN_ICON_ID, registerPluginIcon, renderAgentIcon } from './icons';
 import { renderSafeMarkdown, sanitizeMarkdownForInsertion } from './markdown';
 import { buildProjectStorageKey, sanitizeSessionSnapshot, type PersistedTabSnapshot } from './session-snapshot';
 import {
@@ -241,6 +242,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private wideSearchVisible = false;
   private lastTabBadgesSig?: string;
   private lastSessionListSig?: string;
+  private lastModelIconSig?: string;
   private olderLoading = false;
   private olderError?: string;
   private expandedTurnItems = new Set<string>();
@@ -360,6 +362,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   getViewType(): string { return VIEW_TYPE_OBSIDIAN_T3_CODE; }
   getDisplayText(): string { return 'T3-Codian'; }
+  getIcon(): string { return PLUGIN_ICON_ID; }
 
   private ensureManager(): T3BackendManager {
     if (!this.backendManager) {
@@ -440,6 +443,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.visible = true;
     this.lastTabBadgesSig = undefined;
     this.lastSessionListSig = undefined;
+    this.lastModelIconSig = undefined;
     const manager = this.ensureManager();
     this.storeState = manager.store.getSnapshot();
     this.storeUnsub?.();
@@ -667,7 +671,8 @@ export default class ObsidianT3CodeView extends ItemView {
   private buildMessageArea(parent: HTMLElement): void {
     const wrap = parent.createDiv({ cls: 't3c-messages-wrap' });
     this.welcomeEl = wrap.createDiv({ cls: 't3c-welcome' });
-    setIcon(this.welcomeEl.createDiv({ cls: 't3c-welcome-icon' }), 'message-square');
+    registerPluginIcon();
+    setIcon(this.welcomeEl.createDiv({ cls: 't3c-welcome-icon' }), PLUGIN_ICON_ID);
     this.welcomeEl.createEl('strong', { text: '开始新对话' });
     this.welcomeEl.createEl('p', { text: '提出问题，或通过 @ 提及知识库中的笔记。' });
     this.startersEl = this.welcomeEl.createDiv({ cls: 't3c-starters', attr: { 'aria-label': '快捷提问' } });
@@ -1433,6 +1438,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.threadsLoaded = false;
     this.lastTabBadgesSig = undefined;
     this.lastSessionListSig = undefined;
+    this.lastModelIconSig = undefined;
     this.lastSavedSnapshotSig = undefined;
     this.olderLoading = false;
     this.olderError = undefined;
@@ -2397,7 +2403,11 @@ export default class ObsidianT3CodeView extends ItemView {
           title: label,
         },
       });
-      setIcon(btn, group.provider.toLowerCase().includes('claude') ? 'sparkles' : 'cpu');
+      renderAgentIcon(btn, {
+        provider: group.provider,
+        driver: group.driver,
+        displayName: group.displayName,
+      });
       btn.onclick = () => {
         this.browseProvider = group.provider;
         this.renderModelPopover(`agent:${group.provider}`);
@@ -4611,8 +4621,25 @@ export default class ObsidianT3CodeView extends ItemView {
     this.modelSecondaryEl.setText(trigger.secondary ? `· ${trigger.secondary}` : '');
     this.modelSecondaryEl.hidden = !trigger.secondary;
     this.modelChipBtn.title = trigger.full;
-    const activeProvider = (tab.thread?.providerInstanceId ?? tab.selection?.provider ?? '').toLowerCase();
-    setIcon(this.modelIconEl, activeProvider.includes('claude') ? 'sparkles' : 'cpu');
+    const activeProviderId = tab.thread?.providerInstanceId ?? tab.selection?.provider ?? '';
+    const activeProviderDesc = activeProviderId
+      ? this.storeState.providers.find(p => p.instanceId === activeProviderId)
+      : undefined;
+    const modelIconSig = `${activeProviderId}|${activeProviderDesc?.driver ?? ''}|${activeProviderDesc?.displayName ?? ''}`;
+    if (modelIconSig !== this.lastModelIconSig) {
+      this.lastModelIconSig = modelIconSig;
+      if (!activeProviderId) {
+        this.modelIconEl.empty();
+        this.modelIconEl.removeAttribute('data-agent-brand');
+        setIcon(this.modelIconEl, 'cpu');
+      } else {
+        renderAgentIcon(this.modelIconEl, {
+          provider: activeProviderId,
+          driver: activeProviderDesc?.driver,
+          displayName: activeProviderDesc?.displayName,
+        });
+      }
+    }
 
     const previewMode = tab.thread?.runtimeMode ?? this.newSessionRuntimeMode(tab);
     const modeMeta = RUNTIME_MODES.find(m => m.id === previewMode);

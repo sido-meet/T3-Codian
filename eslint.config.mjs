@@ -11,6 +11,7 @@ export default tseslint.config(
       '.research_repos/**',
       '.claude/**',
       '.autonomous-dev/**',
+      'test-vault/**',
     ],
   },
   js.configs.recommended,
