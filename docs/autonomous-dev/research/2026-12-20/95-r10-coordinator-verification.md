@@ -26,17 +26,19 @@
 | L2 变异测试 | 复制 `src/ui/markdown.ts`，逐个禁用某一处防御，断言该防御确实是承重墙 | 9 个变异体 |
 | L3 保真与回归 | 良性样例逐字节不变、幂等性、40,000 字符边界、既有 20 个 `tests/markdown.test.ts` 用例 | 12 组良性样例 + 2 项边界 |
 
-探针与变异体源码放在 `.autonomous-dev/probes/`（该目录被 `.gitignore` 忽略，不进仓库）：
+探针与变异体脚手架已入库，可复现：
 
-- `.autonomous-dev/probes/adversarial.probe.test.ts` — L1/L2/L3 断言
-- `.autonomous-dev/probes/gen-mutants.mjs` — 从 `src/ui/markdown.ts` 生成 9 个变异体副本
-- `.autonomous-dev/probes/vitest.probe.config.mts` — 独立 vitest 配置（不污染仓库 `tests/` 与覆盖率统计）
+- `tests/probes/adversarial.probe.ts` — L1/L2/L3 断言（**刻意不叫 `*.test.ts`**，常规 `vitest run` 不会收录，
+  因为它依赖先生成的变异体）
+- `scripts/autonomous-dev/probes/gen-mutants.mjs` — 从 `src/ui/markdown.ts` 生成 9 个变异体副本到
+  `.autonomous-dev/probes/`（gitignored，一次性产物）
+- `tests/probes/vitest.probe.config.mts` — 独立 vitest 配置（不污染常规 `vitest.config.mts` 与覆盖率统计）
 
-运行命令（可复现）：
+运行命令（从仓库根目录，可复现）：
 
 ```powershell
-node .autonomous-dev/probes/gen-mutants.mjs
-npx vitest run --config .autonomous-dev/probes/vitest.probe.config.mts
+node scripts/autonomous-dev/probes/gen-mutants.mjs
+npx vitest run --config tests/probes/vitest.probe.config.mts
 ```
 
 ## 2. L1 攻击面探针矩阵（44 条）
