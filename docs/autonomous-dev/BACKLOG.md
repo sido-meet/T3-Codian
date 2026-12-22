@@ -99,7 +99,7 @@
 | --- | --- | --- |
 | Issue #60 路径 1（`thread.create` 内联 `mcpServers[]` / toolProvider 回调） | 上游无该 API（ADR-0006）；候选 2 已在本机实测可用（见 BL-026） | 等待上游或走 BL-026 |
 | 推送特性分支 / 创建 PR | 需要用户授权（AGENTS.md、CLAUDE.md） | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 已于 2026-12-21 合并（`56c5d79`）；2026-12-22 起新分支一律从最新 `origin/main` 切出 |
-| 合并开放 PR #67（secret scanning gate） | 用户独占 PR 合并权 | **冲突已于 2026-12-22 解决**：分支重基到 `origin/main`（`ef147f0`），本地门禁全绿（554/554 测试、secret-scan 0 violation）；已推送，等待用户合并授权 |
+| 合并 PR #67（secret scanning gate） | 用户独占 PR 合并权 | **已完成**（用户 2026-12-22 合并，`62d8218`；CI validate ×2 + secret-scan 全绿；`main` 已带 secret-scan 门禁） |
 | 合并 PR #82 到 `main` | 用户独占 PR 合并权 | **已完成**（用户 2026-12-21 合并，`56c5d79`，CI 双平台通过）；`bug_report.yml` 的 `blob/main/SECURITY.md` 链接现已生效；目录页仍渲染旧 README 快照，待镜像/站点缓存刷新后复查 |
 | 发布新版本 / 打 tag / 社区插件目录提交 | 用户独占发布权；listing 元数据（payment type 可能应为 Optional payment）归用户账号 | 已列入官方目录（2026-12-20）；`0.4.0`/`0.4.1` 的 PR 已合并（#84/#88），**打 tag 与发 Release 由用户执行**；目录页快照待镜像刷新后复查 |
 | 启用计划任务 `T3-Codian-AutonomousDev` 与预算档位 | 需要用户一次性确认（脚本/试运行/风险说明已完成，见 `SCHEDULER.md`） | **用户 2026-12-20 决定：不启用外部调度器、不设预算**，继续会话内 `/loop` 自循环；将来需要跨会话自动运行时再启用 |

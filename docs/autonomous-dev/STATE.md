@@ -7,7 +7,7 @@
 - 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 2 / 100 天**
 - 阶段：**迭代 10 完成**（BL-007 插入回复净化边界 + 协调者复核修复 F1/F2）。**用户 2026-12-21 要求「做完直接收尾」，本轮后暂停自迭代循环**；恢复方式见「下一步操作」第 1 条。**2026-12-22 追加一轮维护任务**：仓库分支/工作树清理 + PR #67 secret-scan 门禁重基到最新 `main`（非产品功能迭代）。
 - 下一轮候选（若恢复）：BL-013 包体预警/esbuild metafile 15.20（**紧迫：余量 3,305 B / 1.12%**）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-075 光标上下文守卫 14.00（本轮新增 P1）、BL-006 Plan 模式（上游含计划卡协议，需拆分）
-- 分支：`fix/secret-exposure-hardening`（已重基于 `origin/main` @ `ef147f0`）。`feat/autonomous-dev` 及其余 13 个特性分支已全部合并并删除（本地与远程，共 34 个分支）；PR #83 的文档真相修正已由本分支的文档更新取代。
+- 分支：**当前只有 `main`**（`62d8218`）。PR #67 合并后其本地/远程分支与专用 worktree 均已删除；`feat/autonomous-dev` 及其余 13 个特性分支此前已全部合并并删除（本地与远程共 34 个分支）；PR #83 的文档真相修正已由 PR #67 的文档更新取代。
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连后端；插件专注 T3 Code 到 Obsidian 的适配层**（`docs/adr/0010`、D-006）
 - 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）；**2026-12-21 用户要求收尾 → 本轮后停止 `/loop`**
 - **上架状态（2026-12-20 实测，2026-12-22 复核）**：`community-plugins.json:82483-82489` 含 `t-three-codian`（镜像提交 `6262d93b10`，04:21:38Z）；目录页 200（0.3.2、MIT、Desktop only、1.7.2+、Health Excellent / Review Satisfactory；条目注明未人工审核）；README 已修正；应用内 Browse→Install 未实测。**`main` 已推进到 0.4.1（PR #88）**，目录页快照仍是 0.3.2，待镜像/站点缓存刷新后复查。
@@ -22,7 +22,7 @@
   - `7513101` feat(usage): show prompt-cache hit rate and turn/session totals in usage popover（迭代 9，BL-066）
   - 迭代 10：产品提交 `fix(security): neutralize untrusted markdown before inserting replies into notes`；记录提交 `docs(autonomous-dev): record round 10 insertion sanitization`；探针脚手架提交 `test(security): keep the insertion sanitizer probe and mutation harness in the repo`（哈希见 `git log -3`）
   - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `8af4150`
-- 远程/PR：PR #82 已合并（`56c5d79`，2026-12-21）；PR #83（`docs/autonomous-dev/post-merge-truth-correction`）内容已被本分支的文档更新取代，2026-12-22 关闭并删除分支；PR #67（secret-scan gate）已重基于 `main`，本地门禁全绿（554/554 测试、secret-scan 0 violation），等待用户合并授权。
+- 远程/PR：PR #82 已合并（`56c5d79`，2026-12-21）；PR #67（secret-scan gate）**已由用户合并**（`62d8218`，2026-12-22，3 个 CI 检查全绿：validate ×2 + secret-scan）；PR #83（`docs/autonomous-dev/post-merge-truth-correction`）内容已被取代，2026-12-22 关闭并删除分支。**当前没有打开的 PR**。
 
 ## Checkpoint（均已验证）
 
@@ -96,21 +96,21 @@
 ## 阻塞事项
 
 - Issue #60（原生工具桥）：上游 `thread.create` 仍不能内联外部 MCP / toolProvider；路径 2（项目级 `mcpServers` + `tools.list`，插件随包只读 stdio MCP server，由用户显式登记）见 BL-026，尚未 spike。
-- PR #67（secret scanning gate）与 `main` 冲突；`main` 无 secret-scan/分支保护；`release.yml` 发布前不跑门禁（BL-010 待做）。
+- `main` 已有 secret-scan 门禁（PR #67 合并，`62d8218`；`npm run scan:secrets` 本地实测 0 violation）；仍无分支保护；`release.yml` 发布前不跑门禁（BL-010 待做）。
 - 桌面实机验证缺口（15/39 报告 playbook；尚未首次启动隔离 Obsidian）；仓库无 `test-vault/` 模板；`docs/images/` 无真实截图。
-- 应用内 Obsidian **Browse → Install** 未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README，`bug_report.yml` 的 `blob/main/SECURITY.md` 合并后才生效。
+- 应用内 Obsidian **Browse → Install** 未实测；目录页仍渲染合并前的旧 README 快照（待镜像/站点缓存刷新后复查），`bug_report.yml` 的 `blob/main/SECURITY.md` 链接已随 PR #82 合并生效。
 
 ## 待用户授权 / 待确认（不要自行执行）
 
 | 事项 | 需要的授权 | 状态 |
 | --- | --- | --- |
-| 推送 `feat/autonomous-dev` 分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 含迭代 1–9 提交（未合并） |
-| 合并 PR #82 到 `main` | 用户独占的 PR 合并权 | 等待用户审阅合并；合并后复查目录页 README 与 SECURITY 链接 |
-| 合并开放 PR #67 | 用户独占的 PR 合并权 | 待用户处理；与 main 有冲突 |
+| 推送特性分支 / 创建 PR | 推送远程与 PR 操作 | **已完成（用户授权）**：PR [#82](https://github.com/sido-meet/T3-Codian/pull/82) 已于 2026-12-21 合并（`56c5d79`） |
+| 合并 PR #82 到 `main` | 用户独占的 PR 合并权 | **已完成**（用户 2026-12-21 合并，`56c5d79`） |
+| 合并 PR #67（secret scanning gate） | 用户独占的 PR 合并权 | **已完成**（用户 2026-12-22 合并，`62d8218`；CI 3 项全绿，含首次跑通的 `secret-scan` job） |
 | 启用计划任务 `T3-Codian-AutonomousDev` + 预算 | 安装并启用长期后台调度 + 预算确认 | **用户 2026-12-20 决定：不启用、不设预算**；继续 `/loop` |
 | 社区目录 listing 元数据 / 人工审核状态 | 用户 Obsidian 账号 | 已列入官方目录（2026-12-20）；payment type 等归用户账号（BL-032） |
 | 启用 GitHub 私密漏洞报告 | 仓库设置（维护者权限） | 当前 `enabled:false`；SECURITY.md 如实说明仅联系 `@sido-meet`（BL-060） |
-| 打 tag / 发布新版本 | 用户独占发布权（AGENTS.md §12） | 未计划；当前 0.3.2 + `[Unreleased]`；建议 PR #82 合并后再准备 0.4.0/BL-010/BL-032 |
+| 打 tag / 发布新版本 | 用户独占发布权（AGENTS.md §12） | `0.4.0`/`0.4.1` 的 PR 已合并（#84/#88），**尚未打 tag**；发 Release 前建议先跑 BL-010/BL-032 |
 | 真实同 tailnet 远程连接验证（BL-050/BL-055） | 用户把两台设备放入同一 tailnet/双向共享并启用 MagicDNS | 待用户调整 Tailscale 共享 |
 | 产品方向：T3 Code 依赖 | **已确认方向 A（2026-12-20）** | 已决（`docs/adr/0010`、D-006） |
 

@@ -682,11 +682,11 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 
 ## 2026-12-22 — 仓库分支/工作树清理与 secret-scan 门禁重基（分支 `fix/secret-exposure-hardening`）
 
-- **状态**：分支清理已完成；secret-scan 门禁已重基到 `origin/main`（`ef147f0`）并通过全量门禁，**PR #67 的合并权仍归用户**。
+- **状态**：分支清理已完成；secret-scan 门禁已重基到 `origin/main` 并通过全量门禁，**PR #67 已由用户合并（`62d8218`，2026-12-22，3 个 CI 检查全绿）**；合并后其本地/远程分支与专用 worktree 均已删除。
 - **分支与工作树清理**：
   - 本地删除 14 个已合并分支（`chore/community-plugin-submission`、`chore/release-0.3.0`、`chore/release-0.4.0`、`chore/release-0.4.1`、`docs/readme-refresh`、`docs/status-0.2.1-release`、`feat/61-compact-composer`、`feat/autonomous-dev`、`feat/custom-plugin-and-agent-icons`、`feat/ui-interaction-ux`、`feat/vault-permission-choice`、`fix/ci-worktree-gitlink-and-lark-export`、`fix/issues-50-63-knowledge-workspace-stability`、`fix/ui-audit-issues`）。
   - 移除 3 个陈旧 worktree（`.claude/worktrees/docs-readme-refresh`、两个 `.t3/worktrees/T3-Codian/*`），均无未提交改动；`fix/secret-exposure-hardening` 的 worktree 重建于 `C:/Users/Administrator/.t3/worktrees/T3-Codian/sec-secret-hygiene`。
-  - 远程（用户授权 push）删除 20 个已合并分支，只保留 `main`、`fix/secret-exposure-hardening`、以及随后关闭的 `docs/autonomous-dev/post-merge-truth-correction`。
+  - 远程（用户授权 push）删除 20 个已合并分支；PR #67 合并后再删除 `fix/secret-exposure-hardening`，PR #83 关闭后删除 `docs/autonomous-dev/post-merge-truth-correction` —— **远程与本地现在都只剩 `main`**。
   - 判定依据：逐分支树差异（`git diff --name-status main <branch>`）确认「分支独有文件」只剩 `.claude/worktrees/...` 残留 gitlink 与 `t.manifest.json`/`t.ndjson` 临时产物；因 2026-12-19 的历史改写，提交哈希与 patch-id 已不可用于判断合并状态。
 - **secret-scan 门禁重基（原 PR #67，基点为改写前的 `68060bf`，GitHub 判定 CONFLICTING）**：
   - 新增 [scripts/secret-scan.mjs](../scripts/secret-scan.mjs)、[scripts/secretScanPolicy.mjs](../scripts/secretScanPolicy.mjs)、[.secret-scan-baseline.json](../.secret-scan-baseline.json)、[tests/secret-scan.test.ts](../tests/secret-scan.test.ts)；`package.json` 新增 `scan:secrets` / `scan:secrets:baseline`；CI 新增 `secret-scan` job（`fetch-depth: 0`）。
