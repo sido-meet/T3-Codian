@@ -23,7 +23,7 @@ export function normalizeSettings(value: unknown): Settings {
     provider: (typeof saved?.provider === 'string' && saved.provider.trim()) || 'codex',
     model: (typeof saved?.model === 'string' && saved.model.trim()) || 'gpt-6-astra',
     modelPresets: typeof saved?.modelPresets === 'string' ? saved.modelPresets : '',
-    includeNote: saved?.includeNote === true,
+    includeNote: saved?.includeNote !== false,
     serverUrl: typeof saved?.serverUrl === 'string' ? saved.serverUrl.trim() : '',
     backendPreference: saved?.backendPreference === 'cli' ? 'cli' : 'auto',
   };

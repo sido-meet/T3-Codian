@@ -1,7 +1,8 @@
+import { updateUsageGauge } from './usage-gauge';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { Component, FileSystemAdapter, ItemView, MarkdownView, Notice, setIcon } from 'obsidian';
+import { Component, FileSystemAdapter, ItemView, MarkdownView, Menu, Notice, setIcon } from 'obsidian';
 import type { Editor, TFile, WorkspaceLeaf } from 'obsidian';
 import type ObsidianT3CodePlugin from '../main';
 import {
@@ -17,7 +18,6 @@ import {
 } from '../context/context-pack';
 import {
   getRelatedNotes,
-  readAnchoredExcerpt,
   relatedContextSources,
   searchVaultMentions,
   searchVaultMentionsSync,
@@ -81,8 +81,6 @@ import {
 
 export const VIEW_TYPE_OBSIDIAN_T3_CODE = 'obsidian-t3-code-chat-view';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-const GAUGE_ARC_LENGTH = 23.88;
 const MIN_WIDE_SIDEBAR_WIDTH = 180;
 const MIN_CHAT_COL_WIDTH = 320;
 const RESIZER_WIDTH = 5;
@@ -96,7 +94,7 @@ const TEXTAREA_MIN_HEIGHT = 44;
 const TEXTAREA_MAX_HEIGHT = 180;
 const CONTEXT_MODES: ReadonlyArray<{ id: ContextMode; label: string; description: string }> = [
   { id: 'explicit', label: '显式', description: '只发送明确挂载的笔记与选区，不自动扩展。' },
-  { id: 'active', label: '当前', description: '包含当前笔记或选区，以及明确挂载的附件。' },
+  { id: 'active', label: '当前', description: '引用当前文件路径，有选区时附带选中文字。' },
   { id: 'related', label: '关系 1 跳', description: '从当前笔记按链接、标签和 Properties 扩展 1 跳。' },
   { id: 'agentic', label: '按需', description: '不自动注入关系候选；原生工具桥尚未接入，Agent 只使用本轮 Context Pack。' },
 ];
@@ -105,11 +103,6 @@ const MAX_RELATED_CONTEXT = 8;
 function promptTitle(prompt: string): string {
   const firstLine = prompt.split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
   return Array.from(firstLine.replace(/\s+/g, ' ')).slice(0, 80).join('') || '新会话';
-}
-
-function fileRevision(file: TFile): string | undefined {
-  const mtime = file.stat?.mtime;
-  return typeof mtime === 'number' ? String(mtime) : undefined;
 }
 
 function isMarkdownFile(file: unknown): file is TFile {
@@ -158,6 +151,7 @@ interface SidebarTab {
   notes: TFile[];
   anchoredRefs: AnchoredContextRef[];
   includeCurrentNote: boolean;
+  ignoredSelection?: string;
   contextMode: ContextMode;
   contextOrigin: 'global-default' | 'restored' | 'manual';
   relationDepth: 1 | 2;
@@ -328,7 +322,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private contextTrayEl!: HTMLElement;
   private contextInspectorEl!: HTMLElement;
-  private workspaceScopeEl!: HTMLElement;
+  private contextWarning!: HTMLButtonElement;
   private draftEl!: HTMLTextAreaElement;
   private sendBtn!: HTMLButtonElement;
   private stopBtn!: HTMLButtonElement;
@@ -338,8 +332,10 @@ export default class ObsidianT3CodeView extends ItemView {
   private modelSecondaryEl!: HTMLElement;
   private modelPopover!: HTMLElement;
   private usageChipBtn!: HTMLButtonElement;
-  private usageArcEl!: SVGPathElement;
-  private usageLabelEl!: HTMLElement;
+  private usageArcEl!: HTMLCanvasElement;
+  private noteIcon!: HTMLElement;
+  private noteRow!: HTMLElement;
+  private selectionRange!: HTMLButtonElement;
   private usagePopover!: HTMLElement;
   private permChipBtn!: HTMLButtonElement;
   private permIconEl!: HTMLElement;
@@ -404,7 +400,7 @@ export default class ObsidianT3CodeView extends ItemView {
       draft: seed?.draft ?? '',
       notes: seed?.notes ? [...seed.notes] : [],
       anchoredRefs: [],
-      includeCurrentNote: seed?.includeCurrentNote ?? this.plugin.settings.includeNote,
+      includeCurrentNote: seed?.includeCurrentNote ?? (seed?.knowledgeBinding?.mode === 'pinned' || this.plugin.settings.includeNote),
       contextMode: seed?.contextMode ?? (this.plugin.settings.includeNote ? 'active' : 'explicit'),
       contextOrigin: seed?.contextOrigin
         ?? (seed?.contextMode !== undefined || seed?.includeCurrentNote !== undefined ? 'restored' : 'global-default'),
@@ -786,13 +782,15 @@ export default class ObsidianT3CodeView extends ItemView {
     const wrapper = dock.createDiv({ cls: 't3c-input-wrapper' });
     this.contextTrayEl = wrapper.createDiv({ cls: 't3c-context-tray' });
     this.contextTrayEl.hidden = true;
-    this.contextInspectorEl = wrapper.createDiv({ cls: 't3c-context-inspector', attr: { 'aria-label': '本轮上下文' } });
-    this.workspaceScopeEl = wrapper.createDiv({ cls: 't3c-workspace-scope', attr: { role: 'status' } });
+    this.contextInspectorEl = this.usagePopover.createDiv({ cls: 't3c-context-inspector' });
+    this.contextWarning = wrapper.createEl('button', { cls: 't3c-context-alert', attr: { type: 'button' } });
+    this.contextWarning.hidden = true;
+    this.contextWarning.onclick = () => this.togglePopover('usage');
 
     const taRow = wrapper.createDiv({ cls: 't3c-textarea-row' });
     this.draftEl = taRow.createEl('textarea', {
       cls: 't3c-textarea',
-      placeholder: '输入消息… Enter 发送 · Shift+Enter 换行 · @ 引用笔记',
+      placeholder: '输入消息，@ 引用笔记',
       attr: {
         'aria-label': '消息',
         'aria-autocomplete': 'list',
@@ -818,7 +816,6 @@ export default class ObsidianT3CodeView extends ItemView {
 
     this.usageChipBtn = toolbar.createEl('button', { cls: 't3c-chip t3c-usage-chip', attr: { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-label': '上下文与账号额度' } });
     this.buildUsageGauge(this.usageChipBtn);
-    this.usageLabelEl = this.usageChipBtn.createSpan({ cls: 't3c-usage-pct', text: '—' });
     this.usageChipBtn.onclick = () => this.togglePopover('usage');
 
     this.permChipBtn = toolbar.createEl('button', { cls: 't3c-chip t3c-perm-chip', attr: { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' } });
@@ -827,9 +824,26 @@ export default class ObsidianT3CodeView extends ItemView {
     setIcon(this.permChipBtn.createSpan({ cls: 't3c-chip-chev' }), 'chevron-down');
     this.permChipBtn.onclick = () => this.togglePopover('perm');
 
-    this.noteFooterBtn = area.createEl('button', { cls: 't3c-note-footer', attr: { type: 'button' } });
-    setIcon(this.noteFooterBtn.createSpan({ cls: 't3c-note-footer-ico' }), 'file-text');
+    this.noteRow = area.createDiv({ cls: 't3c-note-row' });
+    this.noteFooterBtn = this.noteRow.createEl('button', { cls: 't3c-note-footer', attr: { type: 'button' } });
+    this.noteIcon = this.noteFooterBtn.createSpan({ cls: 't3c-note-footer-ico' });
     this.noteFooterLabelEl = this.noteFooterBtn.createSpan({ cls: 't3c-note-footer-label' });
+    this.selectionRange = this.noteRow.createEl('button', { cls: 't3c-selection-range', attr: { type: 'button' } });
+    this.selectionRange.onclick = () => {
+      const tab = this.activeTab;
+      tab.ignoredSelection = this.noteReference(tab).selection?.key;
+      tab.contextDirty = true;
+      this.refreshNoteFooter();
+      this.scheduleContextRefresh();
+    };
+    this.noteFooterBtn.oncontextmenu = event => {
+      event.preventDefault();
+      const pinned = this.activeTab.knowledgeBinding.mode === 'pinned';
+      const menu = new Menu();
+      menu.addItem(item => item.setTitle(pinned ? '取消固定' : '固定到此对话')
+        .setIcon(pinned ? 'pin-off' : 'pin').onClick(() => this.bindCurrentNote()));
+      menu.showAtMouseEvent(event);
+    };
     this.noteFooterBtn.onclick = () => {
       const tab = this.activeTab;
       tab.includeCurrentNote = !tab.includeCurrentNote;
@@ -1288,13 +1302,15 @@ export default class ObsidianT3CodeView extends ItemView {
       this.scheduleContextRefresh();
     }));
     this.registerDomEvent(doc, 'selectionchange', () => {
-      this.refreshNoteFooter();
       if (this.activeTab?.includeCurrentNote) {
         this.activeTab.contextDirty = true;
         this.scheduleContextRefresh();
       }
     });
-    this.registerEvent(this.app.workspace.on('editor-change', () => this.scheduleContextRefresh()));
+    this.registerEvent(this.app.workspace.on('editor-change', () => {
+      this.activeTab.ignoredSelection = undefined;
+      this.scheduleContextRefresh();
+    }));
   }
 
   private setupResizeObserver(root: HTMLElement): void {
@@ -1305,7 +1321,7 @@ export default class ObsidianT3CodeView extends ItemView {
       const mode = resolveLayoutMode(width);
       root.toggleClass('is-wide', mode === 'wide');
       root.toggleClass('is-narrow', mode === 'narrow');
-      this.updateDraftPlaceholder(mode);
+
       if (mode === 'wide') {
         if (this.openPopover === 'history') this.closePopovers(false);
         this.clampWideSidebarWidth(this.wideSidebarWidth, width);
@@ -1364,36 +1380,9 @@ export default class ObsidianT3CodeView extends ItemView {
   }
 
   private buildUsageGauge(parent: HTMLElement): void {
-    const svg = parent.ownerDocument.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('width', '15');
-    svg.setAttribute('height', '15');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('aria-hidden', 'true');
-    const track = parent.ownerDocument.createElementNS(SVG_NS, 'path');
-    track.setAttribute('d', 'M 3.05 11 A 5.7 5.7 0 1 1 12.95 11');
-    track.setAttribute('fill', 'none');
-    track.setAttribute('stroke', 'currentColor');
-    track.setAttribute('stroke-opacity', '0.28');
-    track.setAttribute('stroke-width', '2');
-    track.setAttribute('stroke-linecap', 'round');
-    svg.appendChild(track);
-
-    const arc = parent.ownerDocument.createElementNS(SVG_NS, 'path');
-    arc.setAttribute('d', 'M 3.05 11 A 5.7 5.7 0 1 1 12.95 11');
-    arc.setAttribute('fill', 'none');
-    arc.setAttribute('stroke', 'currentColor');
-    arc.setAttribute('stroke-width', '2');
-    arc.setAttribute('stroke-linecap', 'round');
-    arc.setAttribute('stroke-dasharray', String(GAUGE_ARC_LENGTH));
-    arc.setAttribute('stroke-dashoffset', String(GAUGE_ARC_LENGTH));
-    (arc as unknown as { classList?: { add(...c: string[]): void }; addClass?: (...c: string[]) => void }).addClass?.('t3c-usage-arc');
-    if (typeof (arc as unknown as HTMLElement).setAttribute === 'function') {
-      arc.setAttribute('class', 't3c-usage-arc');
-    }
-    (arc as unknown as { hidden: boolean }).hidden = true;
-    svg.appendChild(arc);
-    this.usageArcEl = arc;
-    parent.appendChild(svg);
+    this.usageArcEl = parent.createEl('canvas', {
+      cls: 't3c-usage-arc', attr: { width: '104', height: '64', 'aria-hidden': 'true' },
+    });
   }
 
   private button(parent: HTMLElement, text: string, action: () => void | Promise<void>): HTMLButtonElement {
@@ -2627,39 +2616,23 @@ export default class ObsidianT3CodeView extends ItemView {
       }
     }
 
-    const quotaBlock = panel.createDiv({ cls: 't3c-usage-block' });
-    const quotaHead = quotaBlock.createDiv({ cls: 't3c-usage-section' });
-    quotaHead.createSpan({ text: '账号额度（Provider 实例）' });
-    if (!caps.supportsQuotaUsage) {
-      quotaHead.createSpan({ cls: 't3c-muted-inline', text: 'CLI 暂未提供数据' });
-      quotaBlock.createDiv({
-        cls: 't3c-muted-note',
-        text: '当前连接模式不返回账号额度；切换到 RPC 模式，或在 T3 Code 中查看账户用量。',
-      });
-      addActions(quotaBlock);
-    } else {
-      const activeProviderId = this.getEffectiveTabSelection(tab)?.provider;
-      const provider = this.storeState.providers.find(p => p.instanceId === activeProviderId)
-        ?? this.storeState.providers.find(p => p.enabled && p.status === 'ready');
-      const entries = formatQuotaSummary(provider?.quota);
-      for (const entry of entries) {
-        const row = quotaBlock.createDiv({ cls: 't3c-usage-section' });
-        row.createSpan({ cls: 't3c-muted-inline', text: entry.label });
-        row.createSpan({ cls: 't3c-muted-inline', text: entry.value });
-      }
-      const unsupported = entries.some(entry => entry.value.includes('暂不支持额度查询'));
-      if (unsupported || provider?.quota?.status === 'unsupported' || provider?.quota?.status === 'unknown') {
-        const providerLabel = provider ? formatAgentLabel(provider.instanceId, provider.displayName) : '当前 Provider';
-        quotaBlock.createDiv({
-          cls: 't3c-muted-note',
-          text: `${providerLabel} 未提供额度查询接口；可在 T3 Code 中查看账户用量，或切换到支持额度查询的 Provider。`,
-        });
-        addActions(quotaBlock);
-      } else if (!provider) {
-        quotaBlock.createDiv({ cls: 't3c-muted-note', text: '尚未发现可用 Provider；请先在 T3 Code 中完成配置并连接。' });
-        addActions(quotaBlock);
+    const activeProviderId = this.getEffectiveTabSelection(tab)?.provider;
+    const provider = this.storeState.providers.find(p => p.instanceId === activeProviderId)
+      ?? this.storeState.providers.find(p => p.enabled && p.status === 'ready');
+    const quota = provider?.quota;
+    if (caps.supportsQuotaUsage && quota && quota.status !== 'unsupported' && quota.status !== 'unknown') {
+      const block = panel.createDiv({ cls: 't3c-usage-block' });
+      block.createEl('strong', { text: '账号额度' });
+      for (const entry of formatQuotaSummary(quota)) {
+        const row = block.createDiv({ cls: 't3c-usage-section' });
+        row.createSpan({ text: entry.label });
+        row.createSpan({ text: entry.value });
       }
     }
+    const advanced = panel.createEl('details');
+    advanced.createEl('summary', { text: '管理本轮引用' });
+    advanced.open = !this.contextWarning.hidden;
+    advanced.appendChild(this.contextInspectorEl);
   }
 
   private renderPermPopover(): void {
@@ -3036,13 +3009,6 @@ export default class ObsidianT3CodeView extends ItemView {
     return view instanceof MarkdownView && view.file ? view : undefined;
   }
 
-  private updateDraftPlaceholder(mode: ReturnType<typeof resolveLayoutMode>): void {
-    if (!this.draftEl) return;
-    this.draftEl.placeholder = mode === 'narrow'
-      ? '输入消息（Enter 发送）'
-      : '输入消息… Enter 发送 · Shift+Enter 换行 · @ 笔记 · @#标题 · @^块';
-  }
-
   private openMention(start: number): void {
     const tab = this.activeTab;
     if (tab.submitting) return;
@@ -3113,11 +3079,8 @@ export default class ObsidianT3CodeView extends ItemView {
   }
 
   private activeNoteFullyIncluded(tab: SidebarTab): string | undefined {
-    const noteView = this.note();
-    const path = noteView?.file?.path;
-    if (!path) return undefined;
-    if (!tab.includeCurrentNote || tab.excludedContextPaths.has(path)) return undefined;
-    if (noteView?.editor.getSelection().trim()) return undefined;
+    const { path, selection } = this.noteReference(tab);
+    if (!path || !tab.includeCurrentNote || selection || tab.excludedContextPaths.has(path)) return undefined;
     return path;
   }
 
@@ -3244,7 +3207,7 @@ export default class ObsidianT3CodeView extends ItemView {
           ? '排除'
           : item?.truncated
             ? '截断'
-            : item?.status === 'included'
+            : item?.status === 'included' && item.chars > 0
               ? `${item.chars.toLocaleString()} 字`
               : '';
       const label = `${ref.path}#${ref.kind === 'block' ? '^' : ''}${ref.anchor}${status ? ` · ${status}` : ''} ×`;
@@ -3276,7 +3239,7 @@ export default class ObsidianT3CodeView extends ItemView {
           ? '排除'
           : item?.truncated
             ? '截断'
-            : item?.status === 'included'
+            : item?.status === 'included' && item.chars > 0
               ? `${item.chars.toLocaleString()} 字`
               : '';
       const label = `${file.path}${status ? ` · ${status}` : ''} ×`;
@@ -3392,6 +3355,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private scheduleContextRefresh(): void {
     if (!this.visible) return;
+    this.refreshNoteFooter();
     window.clearTimeout(this.contextRefreshTimer);
     this.contextRefreshTimer = window.setTimeout(() => {
       this.contextRefreshTimer = undefined;
@@ -3485,15 +3449,28 @@ export default class ObsidianT3CodeView extends ItemView {
     this.scheduleSessionSnapshot();
   }
 
-  private async readContextFile(file: TFile, activeView?: MarkdownView): Promise<string> {
-    if (activeView?.file?.path === file.path) return activeView.editor.getValue();
-    return this.app.vault.cachedRead(file);
+  private noteReference(tab: SidebarTab) {
+    const view = this.note();
+    const path = tab.knowledgeBinding.mode === 'pinned' ? tab.knowledgeBinding.notePath : view?.file?.path;
+    const editor = path && view?.file?.path === path ? view.editor : undefined;
+    const text = editor?.getSelection() ?? '';
+    if (!editor || !text.trim()) {
+      tab.ignoredSelection = undefined;
+      return { path };
+    }
+    const from = editor.getCursor('from');
+    const to = editor.getCursor('to');
+    const first = from.line + 1;
+    const last = Math.max(first, to.line + (to.ch === 0 ? 0 : 1));
+    const anchor = first === last ? `L${first}` : `L${first}–${last}`;
+    const key = JSON.stringify([path, from, to]);
+    if (key !== tab.ignoredSelection) tab.ignoredSelection = undefined;
+    return { path, selection: key === tab.ignoredSelection ? undefined : { text, anchor, key } };
   }
 
   private async collectContextSources(tab: SidebarTab): Promise<ContextSource[]> {
     const sources: ContextSource[] = [];
-    const activeView = this.note();
-    const activePath = activeView?.file?.path;
+    const { path: activePath, selection } = this.noteReference(tab);
     const seen = new Set<string>();
     const push = (source: ContextSource) => {
       const key = `${source.ref.kind}:${source.ref.path}:${source.ref.anchor ?? ''}`;
@@ -3502,116 +3479,39 @@ export default class ObsidianT3CodeView extends ItemView {
       sources.push(source);
     };
 
-    const bindingPath = tab.knowledgeBinding.mode === 'pinned' ? tab.knowledgeBinding.notePath : undefined;
-    if (bindingPath && bindingPath !== activePath) {
-      const bindingFile = this.app.vault.getAbstractFileByPath(bindingPath);
-      if (isMarkdownFile(bindingFile)) {
-        try {
-          push({
-            ref: {
-              kind: 'note',
-              path: bindingPath,
-              ...(fileRevision(bindingFile) ? { revision: fileRevision(bindingFile) } : {}),
-            },
-            content: await this.readContextFile(bindingFile),
-            retrievalReason: ['pinned-note', 'knowledge-session-binding'],
-            trust: 'vault',
-          });
-        } catch {
-          push({
-            ref: { kind: 'note', path: bindingPath },
-            content: '',
-            retrievalReason: ['pinned-note', 'read-error'],
-            trust: 'vault',
-            unavailable: true,
-          });
-        }
-      } else {
-        push({
-          ref: { kind: 'note', path: bindingPath },
-          content: '',
-          retrievalReason: ['pinned-note', 'read-error'],
-          trust: 'vault',
-          unavailable: true,
-        });
-      }
-    }
-
-    if (tab.includeCurrentNote && activeView?.file) {
-      const selection = activeView.editor.getSelection();
-      const selectionText = selection.trim();
+    if (tab.includeCurrentNote && activePath) {
+      const missingPin = tab.knowledgeBinding.mode === 'pinned'
+        && !isMarkdownFile(this.app.vault.getAbstractFileByPath(activePath));
       push({
-        ref: {
-          kind: selectionText ? 'selection' : 'note',
-          path: activeView.file.path,
-          ...(selectionText ? { anchor: 'selection' } : {}),
-          ...(fileRevision(activeView.file) ? { revision: fileRevision(activeView.file) } : {}),
-        },
-        content: selectionText ? selection : activeView.editor.getValue(),
-        retrievalReason: selectionText ? ['active-selection'] : ['active-note'],
+        unavailable: missingPin,
+        ref: selection ? { kind: 'selection', path: activePath, anchor: selection.anchor }
+          : { kind: 'note', path: activePath },
+        content: selection?.text ?? '',
+        retrievalReason: missingPin ? ['pinned-note', 'read-error'] : selection ? ['active-selection'] : ['active-note', 'path-only'],
         trust: 'vault',
       });
     }
 
     for (const ref of tab.anchoredRefs) {
       const file = this.app.vault.getAbstractFileByPath(ref.path);
-      if (!isMarkdownFile(file)) {
-        push({
-          ref: { kind: ref.kind, path: ref.path, anchor: ref.anchor },
-          content: '',
-          retrievalReason: [`explicit-${ref.kind}`, `${ref.kind}-missing`],
-          trust: 'vault',
-          unavailable: true,
-        });
-        continue;
-      }
-      try {
-        push({
-          ref: {
-            kind: ref.kind,
-            path: ref.path,
-            anchor: ref.anchor,
-            ...(fileRevision(file) ? { revision: fileRevision(file) } : {}),
-          },
-          content: await readAnchoredExcerpt(this.app, ref.path, ref.kind, ref.anchor),
-          retrievalReason: [`explicit-${ref.kind}`, `${ref.kind}:${ref.anchor}`],
-          trust: 'vault',
-        });
-      } catch {
-        push({
-          ref: { kind: ref.kind, path: ref.path, anchor: ref.anchor },
-          content: '',
-          retrievalReason: [`explicit-${ref.kind}`, `${ref.kind}-missing`],
-          trust: 'vault',
-          unavailable: true,
-        });
-      }
+      push({
+        ref: { kind: ref.kind, path: ref.path, anchor: ref.anchor },
+        content: '',
+        retrievalReason: [`explicit-${ref.kind}`, 'path-only'],
+        trust: 'vault',
+        unavailable: !isMarkdownFile(file),
+      });
     }
 
     for (const file of tab.notes) {
-      const sameActiveFile = activeView?.file?.path === file.path;
-      const alreadyFullNote = sources.some(source => source.ref.kind === 'note' && source.ref.path === file.path);
-      if (alreadyFullNote) continue;
-      try {
-        push({
-          ref: {
-            kind: sameActiveFile && activeView?.editor.getSelection().trim() ? 'note' : 'attachment',
-            path: file.path,
-            ...(fileRevision(file) ? { revision: fileRevision(file) } : {}),
-          },
-          content: await this.readContextFile(file, activeView),
-          retrievalReason: [sameActiveFile ? 'explicit-attachment-of-active-note' : 'explicit-attachment'],
-          trust: 'vault',
-        });
-      } catch {
-        push({
-          ref: { kind: 'attachment', path: file.path },
-          content: '',
-          retrievalReason: ['explicit-attachment', 'read-error'],
-          trust: 'vault',
-          unavailable: true,
-        });
-      }
+      if (sources.some(source => source.ref.kind === 'note' && source.ref.path === file.path)) continue;
+      push({
+        ref: { kind: file.path === activePath ? 'note' : 'attachment', path: file.path },
+        content: '',
+        retrievalReason: ['explicit-attachment', 'path-only'],
+        trust: 'vault',
+        unavailable: !this.app.vault.getAbstractFileByPath(file.path),
+      });
     }
 
     if (tab.contextMode === 'related' && activePath) {
@@ -3634,9 +3534,9 @@ export default class ObsidianT3CodeView extends ItemView {
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
     const workspaceRoot = vaultPath;
-    const notePath = this.note()?.file?.path;
+    const notePath = tab.includeCurrentNote ? this.noteReference(tab).path : undefined;
     const sources = await this.collectContextSources(tab);
-    if (seq !== tab.contextBuildSeq || tab !== this.activeTab) return tab.contextPack;
+    if (seq !== tab.contextBuildSeq || tab !== this.activeTab) return undefined;
     const pack = buildContextPack({
       prompt: this.draftEl.value.trim(),
       sources,
@@ -3648,6 +3548,7 @@ export default class ObsidianT3CodeView extends ItemView {
       budget: CONTEXT_BUDGET_CHARS,
     });
     tab.contextPack = pack;
+    this.refreshNoteFooter();
     tab.contextDirty = false;
     this.renderAttachments();
     this.renderContextInspector();
@@ -3658,22 +3559,22 @@ export default class ObsidianT3CodeView extends ItemView {
   private removeContextItem(item: ContextItem): void {
     const tab = this.activeTab;
     tab.contextOrigin = 'manual';
-    const activePath = this.note()?.file?.path;
     if (item.ref.kind === 'section' || item.ref.kind === 'block') {
       tab.anchoredRefs = tab.anchoredRefs.filter(ref => !(ref.path === item.ref.path
-        && ref.kind === item.ref.kind
-        && ref.anchor === item.ref.anchor));
-    } else if (item.ref.kind === 'attachment' || item.ref.path !== activePath) {
+        && ref.kind === item.ref.kind && ref.anchor === item.ref.anchor));
+    } else if (item.retrievalReason.includes('explicit-attachment')) {
       tab.notes = tab.notes.filter(file => file.path !== item.ref.path);
-      if (tab.knowledgeBinding.notePath === item.ref.path) {
+    } else if (item.ref.kind === 'selection') {
+      tab.ignoredSelection = this.noteReference(tab).selection?.key;
+    } else if (item.retrievalReason.includes('active-note') || item.retrievalReason.includes('pinned-note')) {
+      tab.includeCurrentNote = false;
+      tab.contextMode = 'explicit';
+      if (tab.knowledgeBinding.mode === 'pinned') {
         void this.unbindKnowledgeSession(tab);
         tab.knowledgeBinding = { mode: 'none' };
-      } else if (item.ref.kind === 'note') {
-        tab.excludedContextPaths.add(item.ref.path);
       }
     } else {
-      tab.includeCurrentNote = false;
-      if (tab.contextMode === 'active' || tab.contextMode === 'related') tab.contextMode = 'explicit';
+      tab.excludedContextPaths.add(item.ref.path);
     }
     tab.contextDirty = true;
     this.renderAttachments();
@@ -3683,15 +3584,14 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private bindCurrentNote(): void {
     const file = this.note()?.file;
-    if (!file) {
-      this.setActionError('请先在编辑器中打开一篇笔记。');
-      return;
-    }
     const tab = this.activeTab;
-    if (tab.knowledgeBinding.mode === 'pinned' && tab.knowledgeBinding.notePath === file.path) {
+    if (tab.knowledgeBinding.mode === 'pinned') {
       void this.unbindKnowledgeSession(tab);
       tab.knowledgeBinding = { mode: 'none' };
     } else {
+      if (!file) return;
+      tab.includeCurrentNote = true;
+      tab.contextMode = 'active';
       if (tab.knowledgeBinding.mode !== 'none') void this.removeStaleKnowledgeTags(tab);
       const metadata = this.app.metadataCache?.getFileCache(file)?.frontmatter;
       const projectId = projectEntryProjectId(metadata);
@@ -3702,27 +3602,7 @@ export default class ObsidianT3CodeView extends ItemView {
       };
     }
     tab.contextDirty = true;
-    this.scheduleContextRefresh();
-    this.scheduleSessionSnapshot();
-  }
-
-  private followCurrentNote(): void {
-    const file = this.note()?.file;
-    if (!file) {
-      this.setActionError('请先在编辑器中打开一篇笔记。');
-      return;
-    }
-    const tab = this.activeTab;
-    const metadata = this.app.metadataCache?.getFileCache(file)?.frontmatter;
-    const projectId = projectEntryProjectId(metadata);
-    if (tab.knowledgeBinding.mode === 'follow') void this.unbindKnowledgeSession(tab);
-    else if (tab.knowledgeBinding.mode === 'pinned') void this.removeStaleKnowledgeTags(tab);
-    tab.knowledgeBinding = {
-      mode: tab.knowledgeBinding.mode === 'follow' ? 'none' : 'follow',
-      notePath: file.path,
-      ...(projectId ? { projectId, projectEntryPath: file.path } : {}),
-    };
-    tab.contextDirty = true;
+    this.refreshNoteFooter();
     this.scheduleContextRefresh();
     this.scheduleSessionSnapshot();
   }
@@ -3884,6 +3764,10 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!this.contextInspectorEl) return;
     const tab = this.activeTab;
     const pack = tab.contextPack;
+    this.contextWarning.hidden = !pack || !(pack.truncatedCount || pack.unavailableCount || pack.omittedCount);
+    if (!this.contextWarning.hidden) {
+      this.contextWarning.setText(pack?.unavailableCount ? '引用已失效，点击检查' : pack?.omittedCount ? '引用超出上限，点击检查' : '部分内容已截断，点击查看');
+    }
     this.contextInspectorEl.empty();
     if (!pack && !tab.contextDirty) {
       this.contextInspectorEl.hidden = true;
@@ -3952,22 +3836,24 @@ export default class ObsidianT3CodeView extends ItemView {
             : '本轮已手动调整上下文，不写回全局默认',
       },
     });
-    const budgetEl = metaRow.createSpan({ cls: 't3c-context-budget', attr: { title: `本轮上下文预算 ${budget.toLocaleString()} 字，约 ${tokens.toLocaleString()} tokens` } });
-    budgetEl.createSpan({ text: `${sentChars.toLocaleString()} / ${budget.toLocaleString()} 字` });
-    budgetEl.createSpan({ cls: 't3c-context-tokens', text: ` · ~${tokens.toLocaleString()} tokens` });
-    const bar = this.contextInspectorEl.createDiv({
-      cls: 't3c-context-budget-bar',
-      attr: {
-        role: 'progressbar',
-        'aria-valuemin': '0',
-        'aria-valuemax': String(budget),
-        'aria-valuenow': String(sentChars),
-      },
-    });
-    bar.createDiv({
-      cls: 't3c-context-budget-fill',
-      attr: { style: `width:${Math.min(100, budget ? sentChars / budget * 100 : 0)}%` },
-    });
+    if (sentChars > 0) {
+      const budgetEl = metaRow.createSpan({ cls: 't3c-context-budget', attr: { title: `本轮上下文预算 ${budget.toLocaleString()} 字，约 ${tokens.toLocaleString()} tokens` } });
+      budgetEl.createSpan({ text: `${sentChars.toLocaleString()} / ${budget.toLocaleString()} 字` });
+      budgetEl.createSpan({ cls: 't3c-context-tokens', text: ` · ~${tokens.toLocaleString()} tokens` });
+      const bar = this.contextInspectorEl.createDiv({
+        cls: 't3c-context-budget-bar',
+        attr: {
+          role: 'progressbar',
+          'aria-valuemin': '0',
+          'aria-valuemax': String(budget),
+          'aria-valuenow': String(sentChars),
+        },
+      });
+      bar.createDiv({
+        cls: 't3c-context-budget-fill',
+        attr: { style: `width:${Math.min(100, budget ? sentChars / budget * 100 : 0)}%` },
+      });
+    }
     if (tab.contextMode === 'related') {
       const relationBtn = this.contextInspectorEl.createEl('button', {
         cls: 't3c-context-depth',
@@ -3981,13 +3867,7 @@ export default class ObsidianT3CodeView extends ItemView {
     } else if (pack.items.length === 0) {
       this.contextInspectorEl.createEl('p', { cls: 't3c-context-dirty', text: '本轮只发送 prompt，不附带笔记数据。' });
     } else {
-      const activePath = this.note()?.file?.path;
-      const visibleItems = pack.items.filter(item => !(
-        activePath
-        && item.ref.kind === 'note'
-        && item.ref.path === activePath
-        && (item.retrievalReason.includes('active-note') || item.retrievalReason.includes('active-selection'))
-      ));
+      const visibleItems = pack.items;
       if (visibleItems.length > 0) {
         const list = this.contextInspectorEl.createDiv({ cls: 't3c-context-items' });
         for (const item of visibleItems) {
@@ -3996,16 +3876,11 @@ export default class ObsidianT3CodeView extends ItemView {
           main.createSpan({ cls: 't3c-context-item-path', text: item.ref.path });
           main.createSpan({
             cls: 't3c-context-item-meta',
-            text: `${item.ref.kind} · ${item.trust} · ${item.chars.toLocaleString()} 字 · ~${item.estimatedTokens} tokens`,
+            text: item.retrievalReason.includes('path-only')
+              ? (item.ref.anchor ? `定位到 ${item.ref.anchor}` : '仅引用路径')
+              : `${item.ref.anchor ?? '正文'} · ${item.chars.toLocaleString()} 字`,
           });
-          const reasons = [
-            item.retrievalReason.join(' · '),
-            ...item.relations.map(relation => [
-              relation.kind,
-              relation.source,
-              relation.path?.join(' → '),
-            ].filter(Boolean).join(': ')),
-          ].filter(Boolean).join(' · ');
+          const reasons = item.relations.map(relation => relation.path?.join(' → ') || relation.source).join(' · ');
           if (reasons) main.createSpan({ cls: 't3c-context-item-reason', text: reasons });
           const status = item.status === 'included'
             ? '已包含'
@@ -4043,25 +3918,6 @@ export default class ObsidianT3CodeView extends ItemView {
     }
 
     const notePath = tab.knowledgeBinding.notePath ?? this.note()?.file?.path;
-    const bindRow = this.contextInspectorEl.createDiv({ cls: 't3c-knowledge-bind' });
-    if (notePath) {
-      bindRow.createSpan({
-        cls: 't3c-knowledge-bind-state',
-        text: tab.knowledgeBinding.mode === 'none'
-          ? '未绑定笔记会话'
-          : `已绑定：${tab.knowledgeBinding.mode === 'pinned' ? '固定' : '跟随'} ${notePath}`,
-      });
-      const bind = bindRow.createEl('button', {
-        text: tab.knowledgeBinding.mode === 'pinned' ? '取消固定' : '固定',
-        attr: { type: 'button' },
-      });
-      bind.onclick = () => this.bindCurrentNote();
-      const follow = bindRow.createEl('button', {
-        text: tab.knowledgeBinding.mode === 'follow' ? '取消跟随' : '跟随',
-        attr: { type: 'button' },
-      });
-      follow.onclick = () => this.followCurrentNote();
-    }
     if (notePath) {
       const sessions = typeof this.plugin.getKnowledgeSessions === 'function'
         ? this.plugin.getKnowledgeSessions()
@@ -4447,27 +4303,28 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private refreshNoteFooter(): void {
     if (!this.visible) return;
-    const noteView = this.note();
-    const hasSelection = Boolean(noteView?.editor.getSelection().trim());
-    const noteName = noteView?.file ? (hasSelection ? '选区 · ' : '') + noteView.file.name : '未打开笔记';
-    const included = this.activeTab.includeCurrentNote;
-    this.noteFooterLabelEl.setText(noteName);
+    const tab = this.activeTab;
+    const { path, selection } = this.noteReference(tab);
+    this.noteRow.hidden = !path;
+    const pinned = tab.knowledgeBinding.mode === 'pinned';
+    const included = tab.includeCurrentNote;
+    const name = path?.split('/').pop() ?? '';
+    if (this.noteIcon.getAttribute('data-icon') !== (pinned ? 'pin' : 'file-text')) {
+      const icon = pinned ? 'pin' : 'file-text';
+      this.noteIcon.setAttribute('data-icon', icon);
+      setIcon(this.noteIcon, icon);
+    }
+    if (this.noteFooterLabelEl.textContent !== name) this.noteFooterLabelEl.setText(name);
     this.noteFooterBtn.toggleClass('is-excluded', !included);
     this.noteFooterBtn.setAttribute('aria-pressed', String(included));
-    this.noteFooterBtn.setAttribute('aria-label', `本轮附带当前笔记（${included ? '开' : '关'}）：${noteName}`);
-    this.noteFooterBtn.title = included
-      ? '本轮会附带当前笔记/选区 · 点击排除。关闭只停止注入，不会阻止 Agent 读取工作区。'
-      : '本轮不会附带当前笔记/选区 · 点击恢复。关闭注入不会阻止 Agent 通过工作区工具读取 Vault。';
-  }
-
-  private refreshWorkspaceScope(): void {
-    if (!this.visible || !this.workspaceScopeEl) return;
-    const adapter = this.app.vault.adapter;
-    const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
-    const mode = this.activeTab.thread?.runtimeMode ?? this.newSessionRuntimeMode(this.activeTab) ?? 'approval-required';
-    this.workspaceScopeEl.setText(`知识库：${shortenWorkspacePath(vaultPath || '未打开')} · 权限：${mode}`);
-    this.workspaceScopeEl.setAttribute('aria-label', `知识库：${vaultPath || '未打开'} · 权限：${mode}`);
-    this.workspaceScopeEl.title = `知识库：${vaultPath || '未打开'} · 权限：${mode}`;
+    this.noteFooterBtn.setAttribute('aria-label', `${pinned ? '固定笔记' : '当前笔记'} ${name}，点击${included ? '暂停' : '恢复'}自动引用`);
+    this.noteFooterBtn.title = `${path ?? ''} · ${included ? '点击暂停自动引用' : '点击恢复自动引用'} · 右键${pinned ? '取消固定' : '固定'}`;
+    this.selectionRange.hidden = !included || !selection;
+    if (selection && included) {
+      this.selectionRange.setText(`${selection.anchor} ×`);
+      this.selectionRange.setAttribute('aria-label', `移除选区 ${selection.anchor}，保留路径`);
+      this.selectionRange.title = `点击移除选区，保留路径\n${selection.text.slice(0, 180)}`;
+    }
   }
 
   private refreshBanner(): void {
@@ -4520,7 +4377,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.sendBtn.title = contextUnavailable
       ? '本轮上下文有无法读取的条目，请先移除后再发送。'
       : contextOverflow
-        ? '本轮上下文超出预算，请先在 Context Inspector 中移除条目。'
+        ? '本轮上下文超出预算，请点击用量半圆管理引用。'
         : '发送';
     this.draftEl.readOnly = tab.submitting;
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
@@ -4530,25 +4387,12 @@ export default class ObsidianT3CodeView extends ItemView {
     const info = formatContextUsage(this.activeTab.contextUsage);
     const supported = this.storeState.capabilities.supportsContextUsage;
     const hasPercent = supported && info.percent !== undefined;
-    this.usageLabelEl.setText(info.shortLabel);
-    this.usageLabelEl.hidden = !hasPercent;
-    this.usageChipBtn.setAttribute('title', hasPercent
-      ? '上下文与账号额度'
-      : (supported ? '暂无上下文用量数据 · 点击查看原因与设置' : '当前连接模式不返回用量 · 点击查看原因与设置'));
-    const arcEl = this.usageArcEl as unknown as {
-      hidden: boolean;
-      setAttribute(k: string, v: string): void;
-      toggleClass?: (cls: string, force: boolean) => void;
-    };
-    if (!hasPercent) {
-      arcEl.hidden = true;
-      return;
-    }
-    const clamped = Math.max(0, Math.min(100, info.percent ?? 0));
-    arcEl.hidden = false;
-    arcEl.setAttribute('stroke-dashoffset', (GAUGE_ARC_LENGTH * (1 - clamped / 100)).toFixed(2));
-    arcEl.toggleClass?.('is-warn', clamped >= 75 && clamped < 90);
-    arcEl.toggleClass?.('is-danger', clamped >= 90);
+    const title = hasPercent
+      ? `会话上下文 ${info.shortLabel} · ${info.detailLines[0]}`
+      : (supported ? '暂无上下文用量数据' : '当前连接模式不返回用量');
+    this.usageChipBtn.setAttribute('title', title);
+    this.usageChipBtn.setAttribute('aria-label', `上下文与账号额度 · ${title}`);
+    updateUsageGauge(this.usageArcEl, hasPercent ? info.percent : undefined);
   }
 
   private newSessionBlockedReason(tab = this.activeTab): string | undefined {
@@ -4617,10 +4461,11 @@ export default class ObsidianT3CodeView extends ItemView {
     this.renderStarters();
 
     const trigger = formatModelTrigger(tab.selection, tab.thread);
-    this.modelPrimaryEl.setText(trigger.primary);
+    this.modelPrimaryEl.setText(tab.thread ? tab.thread.model || '模型' : tab.selection?.model || '模型');
     this.modelSecondaryEl.setText(trigger.secondary ? `· ${trigger.secondary}` : '');
     this.modelSecondaryEl.hidden = !trigger.secondary;
     this.modelChipBtn.title = trigger.full;
+    this.modelChipBtn.setAttribute('aria-label', trigger.full);
     const activeProviderId = tab.thread?.providerInstanceId ?? tab.selection?.provider ?? '';
     const activeProviderDesc = activeProviderId
       ? this.storeState.providers.find(p => p.instanceId === activeProviderId)
@@ -4653,7 +4498,6 @@ export default class ObsidianT3CodeView extends ItemView {
     this.permChipBtn.title = permAccessibleName;
 
     this.refreshNoteFooter();
-    this.refreshWorkspaceScope();
     this.refreshUsageGauge();
     this.renderSessionLists();
   }

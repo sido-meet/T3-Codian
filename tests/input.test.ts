@@ -17,7 +17,7 @@ describe('MVP input boundaries', () => {
         provider: 'codex',
         model: 'gpt-6-astra',
         modelPresets: '',
-        includeNote: false,
+        includeNote: true,
         serverUrl: '',
         backendPreference: 'auto',
       });
