@@ -646,7 +646,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const banner = root.querySelector('.t3c-banner');
     expect(banner?.hidden).toBe(true);
     expect(root.querySelector('.t3c-note-footer-label')?.textContent).toBe('note.md');
-    expect(root.querySelector('.t3c-usage-chip')?.textContent).toContain('—');
+    expect(root.querySelector('.t3c-usage-chip')?.textContent).toBe('');
     expect(cliMocks.capturedSignals.length).toBeGreaterThan(0);
 
     expect(FakeResizeObserver.instances).toHaveLength(1);
@@ -780,6 +780,52 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('references paths, removes selection independently and pauses pinned references', async () => {
+    const { view, root, app, doc } = setupView({ includeNote: true });
+    const editorView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const state = view as unknown as {
+      rebuildContextPack(): Promise<{items: {content: string; ref: {path: string; anchor?: string}}[]; scope: {notePath?: string}}>;
+      bindCurrentNote(): void;
+    };
+    const read = vi.fn(() => 'private full text');
+    editorView.editor.getValue = read;
+    await view.onOpen();
+    await waitReady(view);
+    expect(root.querySelector('.t3c-workspace-scope')).toBeNull();
+    expect(root.querySelector('.t3c-perm-chip')).not.toBeNull();
+    expect(root.querySelector('.t3c-usage-popover')?.querySelector('.t3c-context-inspector')).not.toBeNull();
+    expect((await state.rebuildContextPack()).items).toMatchObject([{ content: '', ref: { path: '00-Inbox/note.md' } }]);
+    expect(read).not.toHaveBeenCalled();
+    editorView.editor.getSelection = () => 'only selection';
+    editorView.editor.getCursor = (side) => ({ line: side === 'from' ? 11 : 12, ch: 2 });
+    doc.dispatchEvent(new FakeEvent('selectionchange'));
+    expect((await state.rebuildContextPack()).items).toMatchObject([{content: 'only selection', ref: {anchor: 'L12–13'}}]);
+    const range = root.querySelector('.t3c-selection-range')!;
+    expect(range.textContent).toContain('L12–13');
+    range.click();
+    expect((await state.rebuildContextPack()).items[0]?.content).toBe('');
+    editorView.editor.getSelection = () => '';
+    doc.dispatchEvent(new FakeEvent('selectionchange'));
+    editorView.editor.getSelection = () => 'only selection';
+    doc.dispatchEvent(new FakeEvent('selectionchange'));
+    expect((await state.rebuildContextPack()).items[0]?.content).toBe('only selection');
+    const pinnedFile = editorView.file!;
+    app.vault.getAbstractFileByPath = path => path === pinnedFile.path ? pinnedFile : null;
+    state.bindCurrentNote();
+    editorView.file = { ...editorView.file!, path: 'other.md', name: 'other.md' } as typeof editorView.file;
+    expect((await state.rebuildContextPack()).items).toMatchObject([{content: '', ref: {path: '00-Inbox/note.md'}}]);
+    root.querySelector('.t3c-note-footer')!.click();
+    const cleared = await state.rebuildContextPack();
+    expect(cleared.items).toEqual([]);
+    expect(cleared.scope.notePath).toBeUndefined();
+    root.querySelector('.t3c-note-footer')!.click();
+    await state.rebuildContextPack();
+    root.querySelector('.t3c-context-item-remove')!.click();
+    expect((await state.rebuildContextPack()).items).toEqual([]);
+    expect(root.querySelector('.t3c-note-footer')?.getAttribute('aria-pressed')).toBe('false');
+    await view.onClose();
+  });
+
   it('keeps context modes aligned with the active-note toggle and marks selection changes dirty (#56)', async () => {
     const { view, root, doc, sessionSnapshots } = setupView({ includeNote: true });
     await view.onOpen();
@@ -815,6 +861,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelectorAll('.t3c-context-mode-item').find(item => item.getAttribute('data-mode') === 'agentic')!.click();
     await flush();
     expect(state.activeTab.contextMode).toBe('agentic');
+    expect(root.querySelector('.t3c-note-footer')?.getAttribute('aria-pressed')).toBe('false');
     expect(state.activeTab.includeCurrentNote).toBe(false);
     (root.querySelector('.t3c-context-mode-btn') as unknown as HTMLButtonElement).click();
     root.querySelectorAll('.t3c-context-mode-item').find(item => item.getAttribute('data-mode') === 'explicit')!.click();
@@ -946,7 +993,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     // Pick Claude model -> updates trigger chip, preserves focus inside popover (not body), clears inert
     root.querySelector('.t3c-mp-model-row')!.click();
     await flush();
-    expect(modelChip.textContent).toContain('claudeAgent · claude-sonnet-4-6');
+    expect(modelChip.title).toContain('claudeAgent · claude-sonnet-4-6');
+    expect(modelChip.textContent).not.toContain('claudeAgent ·');
     expect(root.querySelector('.t3c-mp-efforts')!.hasClass('is-inert')).toBe(false);
     expect(doc.activeElement).not.toBeNull();
 
@@ -1186,10 +1234,11 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await flush();
 
     // 240° SVG gauge displays 40% & popover honestly displays unsupported quota
-    expect(root.querySelector('.t3c-usage-pct')?.textContent).toBe('40%');
-    expect(root.querySelector('.t3c-usage-arc')?.hidden).toBe(false);
+    expect(root.querySelector('.t3c-usage-pct')).toBeNull();
+    expect(root.querySelector('.t3c-usage-chip')?.getAttribute('title')).toContain('40%');
+    expect(root.querySelector('.t3c-usage-arc')?.getAttribute('data-percent')).toBe('40');
     root.querySelector('.t3c-usage-chip')!.click();
-    expect(root.querySelector('.t3c-usage-popover')?.textContent).toContain('暂不支持额度查询');
+    expect(root.querySelector('.t3c-usage-popover')?.textContent).not.toContain('暂不支持额度查询');
 
     // Runtime mode switches remain enabled in the bound Vault
     root.querySelector('.t3c-perm-chip')!.click();
@@ -1702,14 +1751,16 @@ describe('ObsidianT3CodeView V2 UI', () => {
     // Open new tab (initialized to default model A) and restore historical thread B from history
     root.querySelector('[aria-label="新开标签页"]')!.click();
     await flush();
-    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('codex · gpt-default-a');
+    expect(root.querySelector('.t3c-model-chip')?.querySelector('.t3c-chip-primary')?.textContent).toBe('gpt-default-a');
+    expect(root.querySelector('.t3c-model-chip')?.title).toContain('codex · gpt-default-a');
 
     root.querySelector('[aria-label="会话历史"]')!.click();
     await flush();
     const histRow = root.querySelector('.t3c-history-list')!.querySelector('.t3c-session-row')!;
     histRow.click();
     await flush();
-    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('claudeAgent · claude-sonnet-b');
+    expect(root.querySelector('.t3c-model-chip')?.querySelector('.t3c-chip-primary')?.textContent).toBe('claude-sonnet-b');
+    expect(root.querySelector('.t3c-model-chip')?.title).toContain('claudeAgent · claude-sonnet-b');
 
     // Follow-up without touching model menu must NOT carry default model A
     const draft = root.querySelector('.t3c-textarea')!;
@@ -1735,7 +1786,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
       },
     });
     await flush();
-    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-c');
+    expect(root.querySelector('.t3c-model-chip')?.querySelector('.t3c-chip-primary')?.textContent).toBe('gemini-c');
+    expect(root.querySelector('.t3c-model-chip')?.title).toContain('antigravity · gemini-c');
 
     draft.value = 'Follow up on C';
     draft.dispatchEvent(new FakeEvent('input'));
@@ -1754,7 +1806,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
       instanceId: 'antigravity',
       model: 'gemini-d',
     });
-    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+    expect(root.querySelector('.t3c-model-chip')?.querySelector('.t3c-chip-primary')?.textContent).toBe('gemini-d');
+    expect(root.querySelector('.t3c-model-chip')?.title).toContain('antigravity · gemini-d');
 
     draft.value = 'Follow up on D';
     draft.dispatchEvent(new FakeEvent('input'));
@@ -1762,10 +1815,12 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => sentInputs.length === 3);
     expect(sentInputs[2]?.modelSelection).toEqual({ instanceId: 'antigravity', model: 'gemini-d' });
     // M1: store commit before server thread.detail confirmation must NOT revert explicit switch D back to C
-    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+    expect(root.querySelector('.t3c-model-chip')?.querySelector('.t3c-chip-primary')?.textContent).toBe('gemini-d');
+    expect(root.querySelector('.t3c-model-chip')?.title).toContain('antigravity · gemini-d');
     store.setProviders([...providers]);
     await flush();
-    expect(root.querySelector('.t3c-model-chip')?.textContent).toContain('antigravity · gemini-d');
+    expect(root.querySelector('.t3c-model-chip')?.querySelector('.t3c-chip-primary')?.textContent).toBe('gemini-d');
+    expect(root.querySelector('.t3c-model-chip')?.title).toContain('antigravity · gemini-d');
 
     await view.onClose();
   });
@@ -1933,7 +1988,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(1);
     expect(draft.value).toBe('');
 
-    // Case 1: with selection -> prompt has BOTH selection <note-context> AND full <attached-note>
+    // Case 1: with selection -> selection plus an explicit path without full text
     cliMocks.readThread.mockResolvedValue({
       thread: makeThread({ threadId: 'th-ctx', status: 'completed', runtimeMode: 'approval-required' }),
       messages: [{ role: 'user', text: '结合上下文回答' }, { role: 'assistant', text: 'done' }],
@@ -1942,6 +1997,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.dispatchEvent(new FakeEvent('input'));
     root.querySelector('.t3c-send-btn')!.click();
     await waitUntil(() => capturedTexts.length === 1);
+    expect(capturedTexts[0]).not.toContain('完整正文补充');
     const firstPayload = parseContextEnvelope(capturedTexts[0]!);
     expect(firstPayload.prompt).toBe('结合上下文回答');
     expect(firstPayload.items).toEqual([
@@ -1954,7 +2010,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     currentSelection = '';
     attachActiveNote();
-    // Active note is already included as full note content: no duplicate explicit chip is created.
+    // Active note is already included by path: no duplicate explicit chip is created.
     expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
     draft.value = '整篇提问';
     draft.dispatchEvent(new FakeEvent('input'));
@@ -2333,14 +2389,14 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     const footer = root.querySelector('.t3c-note-footer')!;
     expect(footer.getAttribute('aria-pressed')).toBe('false');
-    expect(footer.getAttribute('aria-label')).toBe('本轮附带当前笔记（关）：note.md');
+    expect(footer.getAttribute('aria-label')).toBe('当前笔记 note.md，点击恢复自动引用');
     footer.focus();
     expect(doc.activeElement).toBe(footer);
 
     footer.click();
     await flush();
     expect(footer.getAttribute('aria-pressed')).toBe('true');
-    expect(footer.getAttribute('aria-label')).toBe('本轮附带当前笔记（开）：note.md');
+    expect(footer.getAttribute('aria-label')).toBe('当前笔记 note.md，点击暂停自动引用');
 
     footer.click();
     await flush();
@@ -2763,7 +2819,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(draft.style['--t3c-textarea-height']).toBe('96px');
     expect(draft.hasClass('is-scrolling')).toBe(false);
 
-    expect(draft.placeholder).toContain('Enter 发送');
+    expect(draft.placeholder).toBe('输入消息，@ 引用笔记');
     // Mod+K is owned by Obsidian (editor:insert-link) and must not be hijacked by the view.
     draft.focus();
     doc.dispatchEvent(new FakeEvent('keydown', { key: 'k', ctrlKey: true, target: draft }));
@@ -3117,7 +3173,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitReady(h.view);
     expect(h.root.querySelector('.t3c-perm-chip')?.textContent).toContain('需审批');
     expect(h.root.querySelector('.t3c-perm-chip')?.getAttribute('aria-label')).toBe('运行权限：需要审批');
-    expect(h.root.querySelector('.t3c-workspace-scope')?.textContent).not.toContain('与 Vault 重叠');
+    expect(h.root.querySelector('.t3c-workspace-scope')).toBeNull();
 
     h.root.querySelector('.t3c-perm-chip')!.click();
     expect(h.root.querySelector('.t3c-perm-lock-banner')).toBeNull();
@@ -3525,13 +3581,13 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const draft = root.querySelector('.t3c-textarea')!;
     const ro = FakeResizeObserver.instances.at(-1)!;
     ro.trigger(280);
-    expect(draft.placeholder).toBe('输入消息（Enter 发送）');
+    expect(draft.placeholder).toBe('输入消息，@ 引用笔记');
     expect(draft.title).toContain('Enter 发送');
     expect(draft.title).toContain('@ 引用笔记');
     ro.trigger(720);
-    expect(draft.placeholder).toContain('Enter 发送');
-    expect(draft.placeholder).toContain('Shift+Enter 换行');
-    expect(draft.placeholder).toContain('@ 笔记');
+    expect(draft.placeholder).toBe('输入消息，@ 引用笔记');
+    expect(draft.placeholder).not.toContain('Shift+Enter');
+    expect(draft.placeholder).toContain('@ 引用笔记');
     const replySearch = root.querySelector('.t3c-rp-search')!;
     expect(replySearch.getAttribute('placeholder')).toBe('搜索历史回复…');
     expect(replySearch.getAttribute('aria-label')).toBe('搜索历史回复（正文、会话标题或模型）');
@@ -3684,14 +3740,14 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const h = createRpcHarness({ providers });
     await h.view.onOpen();
     await waitReady(h.view);
-    expect((h.root.querySelector('.t3c-usage-pct') as unknown as HTMLElement).hidden).toBe(true);
+    expect(h.root.querySelector('.t3c-usage-pct')).toBeNull();
     expect(h.root.querySelector('.t3c-usage-chip')?.getAttribute('title')).toContain('暂无上下文用量数据');
     h.root.querySelector('.t3c-usage-chip')!.click();
     await flush();
     const usage = h.root.querySelector('.t3c-usage-popover')!;
     expect(usage.querySelector('.t3c-popover-close')).not.toBeNull();
     expect(usage.textContent).toContain('尚未开始会话');
-    expect(usage.textContent).toContain('未提供额度查询接口');
+    expect(usage.textContent).not.toContain('未提供额度查询接口');
     expect(usage.querySelectorAll('button').some(b => b.textContent === '开始新对话')).toBe(true);
     expect(usage.querySelectorAll('button').some(b => b.textContent === '打开设置')).toBe(true);
 
@@ -3761,6 +3817,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(chips).toHaveLength(1);
     expect(chips[0]!.textContent).toContain('Missing.md');
 
+    // The attachment was deleted after the picker resolved its path.
+    app.vault.getAbstractFileByPath = () => null;
     draft.value = '这条提问不应被发送';
     draft.dispatchEvent(new FakeEvent('input'));
     root.querySelector('.t3c-send-btn')!.click();
