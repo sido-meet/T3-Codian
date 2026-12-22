@@ -62,7 +62,7 @@ it('groups configured presets without inventing model support', () => {
 
 it('preserves active legacy data.json fields while dropping deprecated workspace binding fields', () => {
   const legacyData = {
-    cliPath: 'C:\\Users\\Administrator\\.t3\\bin\\t3.cmd',
+    cliPath: 'C:\\Users\\<user>\\.t3\\bin\\t3.cmd',
     projectPath: '',
     provider: 'codex',
     model: 'minimax-cn/MiniMax-M3.1-Flash',
@@ -70,7 +70,7 @@ it('preserves active legacy data.json fields while dropping deprecated workspace
     projectId: 'fc56c689-08d7-4d91-b13d-a58d330f3625',
   };
   expect(normalizeSettings(legacyData)).toEqual({
-    cliPath: 'C:\\Users\\Administrator\\.t3\\bin\\t3.cmd',
+    cliPath: 'C:\\Users\\<user>\\.t3\\bin\\t3.cmd',
     provider: 'codex',
     model: 'minimax-cn/MiniMax-M3.1-Flash',
     modelPresets: '',
