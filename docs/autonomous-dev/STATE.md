@@ -1,16 +1,16 @@
 # STATE — 当前研发状态
 
-> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-21（第 2 天，迭代 10 完成；用户要求收尾，循环暂停）
+> 新会话从这里恢复，不要依赖旧对话。最后更新：2026-12-22（第 3 天，维护轮：分支/工作树清理 + secret-scan 门禁重基；产品自迭代仍暂停）
 
 ## 概览
 
 - 计划：100 天自主研发（2026-12-20 → 2027-03-29），当前 **第 2 / 100 天**
-- 阶段：**迭代 10 完成**（BL-007 插入回复净化边界 + 协调者复核修复 F1/F2）。**用户 2026-12-21 要求「做完直接收尾」，本轮后暂停自迭代循环**；恢复方式见「下一步操作」第 1 条。
+- 阶段：**迭代 10 完成**（BL-007 插入回复净化边界 + 协调者复核修复 F1/F2）。**用户 2026-12-21 要求「做完直接收尾」，本轮后暂停自迭代循环**；恢复方式见「下一步操作」第 1 条。**2026-12-22 追加一轮维护任务**：仓库分支/工作树清理 + PR #67 secret-scan 门禁重基到最新 `main`（非产品功能迭代）。
 - 下一轮候选（若恢复）：BL-013 包体预警/esbuild metafile 15.20（**紧迫：余量 3,305 B / 1.12%**）、BL-012 标题祖先链 19.00、BL-014 错误分类/诊断 18.00、BL-056 稳定版协议实测 14.40、BL-070 横幅 live region 12.80、BL-060 config.yml 12.00、BL-072 保存后清理与重检 10.80、BL-051 服务状态引导 10.80、BL-068 审批/工具耗时 8.44、BL-075 光标上下文守卫 14.00（本轮新增 P1）、BL-006 Plan 模式（上游含计划卡协议，需拆分）
-- 分支：`feat/autonomous-dev`（从 `origin/main` @ `510c56c` 切出）
+- 分支：`fix/secret-exposure-hardening`（已重基于 `origin/main` @ `ef147f0`）。`feat/autonomous-dev` 及其余 13 个特性分支已全部合并并删除（本地与远程，共 34 个分支）；PR #83 的文档真相修正已由本分支的文档更新取代。
 - 产品方向（2026-12-20 用户确认）：**方向 A —— 尽可能使用 T3 Code 作为 Agent 后端，不自研直连后端；插件专注 T3 Code 到 Obsidian 的适配层**（`docs/adr/0010`、D-006）
 - 调度：**用户 2026-12-20 决定不启用外部调度器/计划任务、不设预算**，继续 `/loop` 自迭代（D-007）；**2026-12-21 用户要求收尾 → 本轮后停止 `/loop`**
-- **上架状态（2026-12-20 实测）**：`community-plugins.json:82483-82489` 含 `t-three-codian`（镜像提交 `6262d93b10`，04:21:38Z）；目录页 200（0.3.2、MIT、Desktop only、1.7.2+、Health Excellent / Review Satisfactory；条目注明未人工审核）；README 已修正；应用内 Browse→Install 未实测；合并 PR #82 前目录页仍渲染 `main` 旧 README。
+- **上架状态（2026-12-20 实测，2026-12-22 复核）**：`community-plugins.json:82483-82489` 含 `t-three-codian`（镜像提交 `6262d93b10`，04:21:38Z）；目录页 200（0.3.2、MIT、Desktop only、1.7.2+、Health Excellent / Review Satisfactory；条目注明未人工审核）；README 已修正；应用内 Browse→Install 未实测。**`main` 已推进到 0.4.1（PR #88）**，目录页快照仍是 0.3.2，待镜像/站点缓存刷新后复查。
 - 提交（推送至 **PR #82** <https://github.com/sido-meet/T3-Codian/pull/82>，`feat/autonomous-dev` → `main`，用户授权；未合并）：
   - `73a7dfc` fix(context)（迭代 1）；`76d9c67` chore(autonomous-dev) bootstrap（迭代 1）
   - `3c8d93a` fix(vault) 空路径高风险开关（迭代 2）；`0cb3f17` docs(readme) 真相修正（迭代 2）
@@ -22,7 +22,7 @@
   - `7513101` feat(usage): show prompt-cache hit rate and turn/session totals in usage popover（迭代 9，BL-066）
   - 迭代 10：产品提交 `fix(security): neutralize untrusted markdown before inserting replies into notes`；记录提交 `docs(autonomous-dev): record round 10 insertion sanitization`；探针脚手架提交 `test(security): keep the insertion sanitizer probe and mutation harness in the repo`（哈希见 `git log -3`）
   - 记录提交：`b5df62f`、`9e4a979`、`ca20fc3`、`01c8e80`、`15498fb`、`b171910`、`48e6126`、`6212f80`、迭代 8 记录提交见 `acff248`、迭代 9 记录提交见 `8af4150`
-- 远程/PR：PR #82 在 `8af4150` 时 CI 双平台通过（迭代 10 开头核查）；迭代 10 提交推送后触发新 CI，收尾时复查。
+- 远程/PR：PR #82 已合并（`56c5d79`，2026-12-21）；PR #83（`docs/autonomous-dev/post-merge-truth-correction`）内容已被本分支的文档更新取代，2026-12-22 关闭并删除分支；PR #67（secret-scan gate）已重基于 `main`，本地门禁全绿（554/554 测试、secret-scan 0 violation），等待用户合并授权。
 
 ## Checkpoint（均已验证）
 
@@ -90,7 +90,7 @@
    - **BL-056（14.40）稳定版协议实测**；**BL-070（12.80）横幅 live region 无障碍**；**BL-060（12.00）`.github/ISSUE_TEMPLATE/config.yml`**；**BL-072（10.80）** 保存设置后清 `actionError`/无变更重检；**BL-051（10.80）** 服务状态只读引导；**BL-059（9.60）** 默认模型/Agent 预检；**BL-058（9.12）** 设置页配对不依赖侧栏；**BL-068（8.44）** 审批/工具耗时；**BL-073（6.80）** 用量口径收尾。
    - **BL-006 Plan 模式**：本机只读探针确认 T3 `0.1.18-nightly.20261219.6491` 接受 `thread.create interactionMode:'plan'` 与 `thread.interaction-mode.set`（序列 371623–371625），但上游含 `proposed_plan`/`plan.updated`/`hasActionableProposedPlan` 计划卡协议，需拆分为可独立交付的子任务再排期。
    - **BL-015/BL-035**：隔离 Obsidian 桌面实测（用量弹层窄栏换行/主题/读屏、横幅 240/300px、Browse→Install、**插入净化在真实渲染器中的表现**）；真实截图。
-3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送 `feat/autonomous-dev`（PR #82）。
+3. 每轮流程严格按 `.claude/skills/autonomous-dev/SKILL.md`：20 子 Agent（按任务规模调整）+ 独立 Reviewer/QA + 门禁 + 更新 STATE/journal/BACKLOG/EVALUATION + 本地 commit + 推送特性分支并开 PR（合并权归用户；2026-12-22 起所有新分支一律从最新 `origin/main` 切出）。
 4. 第 7 天（2026-12-26）生成周报 `weekly/2026-W52.md` 并重新审视方向；第 100 天（2027-03-29）写 `FINAL.md` 并停止调度。**因 2026-12-21 收尾，周报与最终总结尚未生成，恢复后补。**
 
 ## 阻塞事项

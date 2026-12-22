@@ -97,7 +97,7 @@
 | --- | --- | --- |
 | token / `wsTicket=` / Bearer 凭据 / 长随机串 | 0 真实命中；仅测试夹具（`ticket123`、`abc.def.ghi`、合成 `Authorization` 字符串，位于 `t3-eval.mjs:3332-3575`、`tests/t3-eval.test.ts:337-358,492-534`） | grep [亲自验证] |
 | 已撤销 session id | 脚本/测试/EVALUATION/报告 44/JSON：0 命中（含 8 位前缀）。**范围外观察**：报告 48:31 首次核查时明文含完整 session id（报告 48:30 已截断），与报告 41:108"报告不出现 sessionId"不一致 → §8：已替换为占位符 | grep [亲自验证] |
-| 真实 Vault 路径 | 脚本/测试/EVALUATION/报告 44：0。**计划文档** `2026-12-20-r7-minimax-eval.md:45` 首次核查时含真实 Vault 绝对路径（作为"不读写"约束说明）→ §8：已去除；报告 38:38 首次核查时为匿名合成例 `C:\Users\…\<vault>`（可接受，但 §8 发现该文件被脱敏批处理损坏） | grep [亲自验证] |
+| 真实 Vault 路径 | 脚本/测试/EVALUATION/报告 44：0。**计划文档** `2026-12-20-r7-minimax-eval.md:45` 首次核查时含真实 Vault 绝对路径（作为"不读写"约束说明）→ §8：已去除；报告 38:38 首次核查时为匿名合成例 `<user-home>\<vault>`（可接受，但 §8 发现该文件被脱敏批处理损坏） | grep [亲自验证] |
 | 个人本机路径 | 无 `C:\Users\<name>`；`E:\Projects\T3-Codian\.autonomous-dev\verify\r7-obsidian`（报告 39:49）为仓库路径，`E:/x/t3-eval.mjs` 为 url 测试夹具，可接受 | grep [亲自验证] |
 | 报告 44"不含 token/wsTicket/真实 Vault 路径"（5） | confirmed | grep [亲自验证] |
 
@@ -159,7 +159,7 @@
 | 脱敏：plan / EVAL / 44 / 46 / 48 | confirmed | 计划:22 `<probe-project-id>`、:45 不再含路径；脚本/测试/EVAL/44/46/48 中真实 Vault 名称全串与个人盘符路径前缀均 0；完整 UUID 仅见 gitignored JSON 与既有 tracked 文档；已撤销 session、审计会话、探针项目与 QA 瞬态项目/临时目录标识（7 类片段）全 0；48 已用 `<redacted-session-id>`/`<audit-session-*>` 占位 |
 | 脱敏残留：报告 48:24 | minor：仍含 run-1/qa 的 threadId 8 位前缀（`e0607bf3…`、`05ec3ab5…`、`04fe8a9f…`、`636c971a…`）；非会话/项目标识，可选脱敏 |
 | 脱敏残留：报告 50:36 | minor：审计表引用 47 旧行号并带个人盘符目录前缀的占位文本（已脱敏，不复述）；建议改写为"已改为占位"不带路径前缀（他人报告，未改） |
-| **脱敏事故：报告 38** | **未修复/损坏**：行 32-35、38 的规范白名单命令字面量 `T3-CODIAN-TOOL-OK` 被误改——其中大写 `O` 全部变成 `b`（6 处）；行 38/57 的 `Obsidian` 首字母同样变成 `b`；`<real-vault>` 出现 0 次；行 38 仍含 `C:\Users\…\` + Vault 名（首字母已误改），未正确替换为 `<real-vault>`。需修复 6 行（32,33,34,35,38,57）并替换为 `<real-vault>` |
+| **脱敏事故：报告 38** | **未修复/损坏**：行 32-35、38 的规范白名单命令字面量 `T3-CODIAN-TOOL-OK` 被误改——其中大写 `O` 全部变成 `b`（6 处）；行 38/57 的 `Obsidian` 首字母同样变成 `b`；`<real-vault>` 出现 0 次；行 38 仍含 `<user-home>\` + Vault 名（首字母已误改），未正确替换为 `<real-vault>`。需修复 6 行（32,33,34,35,38,57）并替换为 `<real-vault>` |
 | **脱敏事故：本报告 47** | 18:28 被误改（小写 `a`→`b`、`<`→`r`，如英文 "Vault""minimax" 等词被破坏）；本次由作者全文重写恢复，并移除会话前缀与路径字面量 |
 
 - 工具观察（非仓库缺陷）：从 Git Bash 小写盘符 cwd（`e:\Projects\T3-Codian`）跑 `npm run test:coverage` 时，v8 文本报告把每个 `src` 文件列两次（一次 0%），汇总变 39.94% 并报 per-file 阈值错；从 `E:/Projects/T3-Codian`（大写/ PowerShell）运行得到 87.39/80.48/90.07/87.39。建议 CI/本地复跑使用大写盘符或 PowerShell。

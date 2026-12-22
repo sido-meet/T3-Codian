@@ -11,7 +11,7 @@
 
 - **当前 NO-GO（1 个阻断，脱敏后可提交）**：`docs/autonomous-dev/research/2026-12-20/48-r7-cleanup-audit.md:32` 含真实 T3 会话 ID 的完整 36 字符 UUID（即任务指定待查的 sessionId；当前不在活跃列表，但属真实本机标识符）；同文件 `:24,31,34,35,46` 另有截断的 thread/session/project ID 前缀与已删除临时目录名。该文件于审计期间 18:16 到达，截至 18:22 仍未脱敏；报告 `47-r7-fact-check.md:99` 独立指出了同一问题（佐证）。须由 owner/协调者改为 `<sessionId>`/`<threadId>`/`<projectId>`/`<tempDir>` 后再提交（本检查者不改他人文件）。
 - **其余范围检查全部通过**：原定 13 个新文件 + `EVALUATION.md` 新增段无真实密钥、会话 ID、完整 UUID、用户名或真实 wsTicket；审计期间到达的 47/49 亦无新增真实凭据（47 已自行把 Vault 字面量改为占位符；仅 47:99 残留 8 位截断会话前缀，见 §2）。无预期外修改；无依赖变更；编码/行尾正常；证据文件全部被 `.gitignore:73` 忽略（含审计期间出现的 `minimax-run-qa.json`）；离线自检与 `verify-bundle` 通过。
-- 提交前建议脱敏（非阻断，HEAD 基线已有同类）：计划 `docs/superpowers/plans/2026-12-20-r7-minimax-eval.md:45` 的真实 Vault 路径字面量；研究 `38-r7-safety-plan.md:38` 的 `C:\Users\…\<vault>` 示例；研究 `39-r7-obsidian-readiness.md:5,49,66` 的本机盘符路径。基线：`GOAL.md:52`、`STATUS.md:167,174,187,189,270,289,381`、r6 计划 `…r6-onboarding-deploy-guard.md:9,57`、研究 15/20/24/29 已含同类字面量，报告 29:146 已列为开放问题；仍建议新文件改 `<real-vault>` / `<obsidian-install>` / `<repo-root>`。
+- 提交前建议脱敏（非阻断，HEAD 基线已有同类）：计划 `docs/superpowers/plans/2026-12-20-r7-minimax-eval.md:45` 的真实 Vault 路径字面量；研究 `38-r7-safety-plan.md:38` 的 `<user-home>\<vault>` 示例；研究 `39-r7-obsidian-readiness.md:5,49,66` 的本机盘符路径。基线：`GOAL.md:52`、`STATUS.md:167,174,187,189,270,289,381`、r6 计划 `…r6-onboarding-deploy-guard.md:9,57`、研究 15/20/24/29 已含同类字面量，报告 29:146 已列为开放问题；仍建议新文件改 `<real-vault>` / `<obsidian-install>` / `<repo-root>`。
 - 其它 minor：计划:22 截断探针项目 ID （8 位十六进制前缀，此处不复述）；计划:40 写“提交并推送 `feat/autonomous-dev`（PR #82）”（`git push` 需用户单独授权，本轮仅本地 commit）；`t3-eval.mjs` 单文件 3,651 行；memory 文档（STATE/BACKLOG/RESEARCH/journal/STATUS）与 QA 报告 46 尚未进工作树（属协调者后续步骤）。
 
 ## 1. 工作树与范围 `[亲自验证]`
@@ -38,7 +38,7 @@
 | `docs/autonomous-dev/research/2026-12-20/47-r7-fact-check.md:99`（另 `:100,101`） | 会话 ID 8 位截断前缀；`:100` 已自行把 Vault 路径改为 `E:\Documents\<vault>` 占位；`:101` 为仓库路径与 `<name>` 占位文字 | minor：建议 :99 前缀改 `<sessionId>`；Vault 字面量已脱敏，通过 |
 | `docs/autonomous-dev/research/2026-12-20/49-r7-metrics-audit.md:59` | `E:\Projects\T3-Codian` 仓库路径（PowerShell 复跑命令） | 可接受：仓库自身路径，无用户名/Vault；与基线同类 |
 | `docs/superpowers/plans/2026-12-20-r7-minimax-eval.md:45` | 真实 Vault 完整路径字面量 | 提交前建议脱敏：新文件新增；HEAD 基线已有同类；脚本/测试/EVALUATION 0 命中 |
-| `docs/autonomous-dev/research/2026-12-20/38-r7-safety-plan.md:38` | `C:\Users\…\<vault>`（用户名已省略，作拒绝用例夹具） | minor：内部报告；建议改 `<user-home>\<vault>` |
+| `docs/autonomous-dev/research/2026-12-20/38-r7-safety-plan.md:38` | `<user-home>\<vault>`（用户名已省略，作拒绝用例夹具） | minor：内部报告；建议改 `<user-home>\<vault>` |
 | `docs/autonomous-dev/research/2026-12-20/39-r7-obsidian-readiness.md:5,49,66` | `D:\Windows\…\Obsidian…`、`E:\Projects\…\verify\r7-obsidian` | minor：内部报告本机盘符路径，无用户名/Vault；与已提交研究 03/15/16 同类 |
 | `docs/superpowers/plans/2026-12-20-r7-minimax-eval.md:22` | 截断探针项目 ID （8 位十六进制前缀，此处不复述） | minor：建议改 `<projectId>`；非完整 UUID，证据 JSON 无此 ID |
 | `docs/autonomous-dev/EVALUATION.md:172`；研究 35:79,81、38:33、42:77、44:49 | `C:\Program Files\PowerShell\7\pwsh.exe` 观测命令 | 可接受：通用系统路径，无用户名，是白名单规范命令所需 |

@@ -677,3 +677,22 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **CHANGELOG**：新增 `## [0.4.1] - 2026-12-22` 小节（Added / Changed / Fixed），如实记录 Vault 重叠拦截的移除、路径优先引用的语义变化，以及仪表盘在窗口失焦时只显示灰色空弧的修复；并新增 `tests/onboarding-surface.test.ts` 用例锁定该小节。
 - **发布链自检**：`npm run build` → `node scripts/verify-bundle.mjs 0.4.1` 通过（`main.js` **`282,728` B**，版本 `0.4.1`）；`node scripts/release-notes.mjs 0.4.1` 成功提取 **`3,205` B** 非空发布正文。
 - **待用户执行**：合并本 PR 后，在 `main` 上打 `0.4.1` tag 并推送，触发 `.github/workflows/release.yml`；community.obsidian.md 目录会在新 Release 出现后自动重新扫描。
+
+---
+
+## 2026-12-22 — 仓库分支/工作树清理与 secret-scan 门禁重基（分支 `fix/secret-exposure-hardening`）
+
+- **状态**：分支清理已完成；secret-scan 门禁已重基到 `origin/main`（`ef147f0`）并通过全量门禁，**PR #67 的合并权仍归用户**。
+- **分支与工作树清理**：
+  - 本地删除 14 个已合并分支（`chore/community-plugin-submission`、`chore/release-0.3.0`、`chore/release-0.4.0`、`chore/release-0.4.1`、`docs/readme-refresh`、`docs/status-0.2.1-release`、`feat/61-compact-composer`、`feat/autonomous-dev`、`feat/custom-plugin-and-agent-icons`、`feat/ui-interaction-ux`、`feat/vault-permission-choice`、`fix/ci-worktree-gitlink-and-lark-export`、`fix/issues-50-63-knowledge-workspace-stability`、`fix/ui-audit-issues`）。
+  - 移除 3 个陈旧 worktree（`.claude/worktrees/docs-readme-refresh`、两个 `.t3/worktrees/T3-Codian/*`），均无未提交改动；`fix/secret-exposure-hardening` 的 worktree 重建于 `C:/Users/Administrator/.t3/worktrees/T3-Codian/sec-secret-hygiene`。
+  - 远程（用户授权 push）删除 20 个已合并分支，只保留 `main`、`fix/secret-exposure-hardening`、以及随后关闭的 `docs/autonomous-dev/post-merge-truth-correction`。
+  - 判定依据：逐分支树差异（`git diff --name-status main <branch>`）确认「分支独有文件」只剩 `.claude/worktrees/...` 残留 gitlink 与 `t.manifest.json`/`t.ndjson` 临时产物；因 2026-12-19 的历史改写，提交哈希与 patch-id 已不可用于判断合并状态。
+- **secret-scan 门禁重基（原 PR #67，基点为改写前的 `68060bf`，GitHub 判定 CONFLICTING）**：
+  - 新增 [scripts/secret-scan.mjs](../scripts/secret-scan.mjs)、[scripts/secretScanPolicy.mjs](../scripts/secretScanPolicy.mjs)、[.secret-scan-baseline.json](../.secret-scan-baseline.json)、[tests/secret-scan.test.ts](../tests/secret-scan.test.ts)；`package.json` 新增 `scan:secrets` / `scan:secrets:baseline`；CI 新增 `secret-scan` job（`fetch-depth: 0`）。
+  - **扫描范围修正**：历史扫描由 `git rev-list --objects --all` 改为只扫已发布引用（`refs/heads`、`refs/remotes`、`refs/tags`）。原因：本地 `refs/t3/orchestration-v2/checkpoints/*` 运行时快照会把改写前的旧提交重新挂回对象库，使本地扫描把「不在远端历史中的旧 blob」误判为违规，与 CI 判定不一致。
+  - **规则修正**：`local-absolute-path` 增加 `validate`，用户段已脱敏（`C:\Users\…\`、`C:\Users\***\`）的字面量不再视为泄露；研究文档 47/50 中的合成示例同步改为 `<user-home>\`。
+  - 本地扫描：14 条阻断 → **0 条阻断**（58 finding / 52 warning，warning 不阻断）。
+- **门禁（worktree 内实跑）**：`npm run typecheck` 0；`npm run lint` 0 errors / 0 warnings；`npm run lint:obsidian` 0 errors / 1 既有 warning（`src/settings-tab.ts:6`）；`npm run test` **43 个测试文件 / 554 条测试全过**；`npm run build` `main.js` **282,728** 字节（`< 294,912`，bundle 校验通过，版本 `0.4.1`）；`node scripts/secret-scan.mjs --worktree --history` **0 violation**。
+- **残留（未擅自处理）**：本地对象库仍保留改写前的 `t.manifest.json`（含已轮换失效的旧 `base_token`）与本机绝对路径 blob，**仅**由 T3 Code 运行时快照引用持有，已发布历史扫描为 0 命中；彻底清除需删除这些运行时引用后再 `git gc --prune=now`，属会影响工具状态的操作。本地 tag `0.2.0`/`0.2.1` 已 `git fetch --tags --force` 与远端对齐。
+- **文档同步**：`docs/autonomous-dev/STATE.md`、`docs/autonomous-dev/BACKLOG.md`、`docs/autonomous-dev/journal/2026-12-22.md` 记录本轮事实（PR #82 已合并、PR #83 关闭并删除、PR #67 重基待合并）。

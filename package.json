@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
     "lint:obsidian": "eslint --config eslint.obsidian.config.mjs src",
+    "scan:secrets": "node scripts/secret-scan.mjs --worktree --history",
+    "scan:secrets:baseline": "node scripts/secret-scan.mjs --worktree --write-baseline",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
