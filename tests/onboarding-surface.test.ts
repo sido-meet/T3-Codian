@@ -414,3 +414,24 @@ describe('CHANGELOG 0.4.0 section', () => {
     }
   });
 });
+
+describe('CHANGELOG 0.4.1 section', () => {
+  const changelog = readText('CHANGELOG.md');
+  const match = /^## \[0\.4\.1\][^\n]*([\s\S]*?)(?=^## \[)/m.exec(changelog);
+  const section = match ? match[1] : '';
+
+  it('records the compact composer, path-first references, Vault binding, icons, and the gauge fix', () => {
+    expect(section).not.toBe('');
+    expect(section).toContain('Compact composer');
+    expect(section).toContain('Path-first note references');
+    expect(section).toContain('Single context gauge');
+    expect(section).toContain('Vault-native binding');
+    expect(section).toContain('Custom plugin and agent icons');
+    expect(section).toContain('requestAnimationFrame');
+  });
+
+  it('keeps the 0.4.1 section publishable instead of an unreleased placeholder', () => {
+    expect(section).toMatch(/^### /m);
+    expect(section).not.toMatch(/unreleased|not published/i);
+  });
+});

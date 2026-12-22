@@ -4,6 +4,21 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-22
+
+### Added
+- **Custom plugin and agent icons**: T3-Codian now registers its own geometric "T3" plugin icon (left ribbon, sidebar tab, welcome screen) and renders brand-colored agent badges in the agent rail and in the model button — Codex/OpenAI, Claude, Antigravity, Gemini, and a first-letter badge for custom providers. The badges are built as safe SVG DOM nodes (no `innerHTML`), follow the active theme, and fall back to a neutral glyph when the provider cannot be identified.
+
+### Changed
+- **Vault-native binding**: the plugin now always binds to the Vault that is currently open in Obsidian. The **T3 项目目录** and **T3 项目 ID** settings, the "allow non-approval permissions inside the knowledge base" high-risk switch, the "⚠ 与 Vault 重叠" banner, the overlapping-Vault confirmation modal, the knowledge-base lock banner, and the backend overlap blocking were removed. New sessions still default to **需要审批 (approval-required)**, and the runtime mode can be switched freely in the permission popover. Write-path escape protection inside the Vault (`VaultSafetyGuard.assertInsideVault()`) is unchanged.
+- **Compact composer**: the sidebar input no longer shows a persistent context panel, the "current / global default" labels, the character-budget bar, the "unbound note session" line, the standing pin/follow buttons, or the duplicated Vault-overlap warning. The advanced reference controls moved into the usage popover under **管理本轮引用**.
+- **Path-first note references**: the current note is sent as its relative path only, and the whole note body is no longer attached to every message. A text selection is sent as the selected text plus its line range, an `@` mention sends the referenced path, and asking for a full summary leaves reading the file to the agent. The note line under the input shows the file name as its state: clicking toggles the reference (struck through and dimmed while disabled) and right-clicking offers **固定到此对话** / **取消固定**. A selection appears as its own `L2–3` chip that can be removed on its own while the path is kept.
+- **Single context gauge**: context usage is shown only as a 26×16 gradient semicircle without ticks or numbers (green → blue → yellow → orange → red along the arc). Hovering shows the exact reading and clicking opens the **上下文与账号额度** popover with the session window and the account quota. The permission button stays the only permission entry point, and the model button shows just the brand icon and the model name, with the full source in its tooltip.
+- **Note references on by default**: the "include the current note" preference now defaults to on, so a fresh install references the open note without extra setup.
+
+### Fixed
+- The context usage gauge painted its gradient fill only inside a `requestAnimationFrame` callback. When the Obsidian window was occluded or unfocused, Chromium stopped delivering animation frames, so the gauge stayed an empty grey arc and the reading was never visible. The gauge now paints immediately for a known reading and settles on the target value through a 260 ms fallback when frames do not arrive.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

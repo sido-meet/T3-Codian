@@ -667,3 +667,13 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - `npm test`：**`42` 个测试文件 / `535` 条测试全过**
   - `npm run build`：`main.js` **`282,728` B**（`< 294,912` B，bundle 校验通过）
   - 隔离 Obsidian 1.15.1 + agent-browser 实测（仅使用临时 Vault 与独立 profile，未接触真实知识库）：渐变半圆像素采样 `0%` rgb(52,211,153) → `45%` rgb(83,176,236) → `76%` rgb(251,171,46)，`90%` 之后仍为灰色轨道；笔记行删除线切换后 Context Pack 为空；选中 2 个字符只发送 `selection`（2 字）；移除选区后保留 `path-only` 引用；权限入口数量为 1。
+---
+
+## 2026-12-22 — 0.4.1 发布准备（分支 `chore/release-0.4.1`）
+
+- **状态**：PR #87 合并（`62eaebd`）后从 `origin/main` 切出，已完成版本号、CHANGELOG 与文档同步；**尚未打 tag、未发布 Release**（按 AGENTS.md §12，打 tag 与发 Release 由用户独占执行）。
+- **本次发布涵盖**：自 `0.4.0` 以来的三个 PR —— #85 Vault 原生绑定与自由权限切换、#86 自定义插件图标与品牌彩色 Agent 图标、#87 精简输入框与路径优先的笔记引用。
+- **版本同步**：`package.json`、`package-lock.json`、`manifest.json` 升到 `0.4.1`；`versions.json` 增加 `"0.4.1": "1.7.2"`；`SECURITY.md` 支持版本表改为「`0.4.1` 为最新受支持版本」；Issue 模板的版本占位符同步为 `0.4.1`。
+- **CHANGELOG**：新增 `## [0.4.1] - 2026-12-22` 小节（Added / Changed / Fixed），如实记录 Vault 重叠拦截的移除、路径优先引用的语义变化，以及仪表盘在窗口失焦时只显示灰色空弧的修复；并新增 `tests/onboarding-surface.test.ts` 用例锁定该小节。
+- **发布链自检**：`npm run build` → `node scripts/verify-bundle.mjs 0.4.1` 通过（`main.js` **`282,728` B**，版本 `0.4.1`）；`node scripts/release-notes.mjs 0.4.1` 成功提取 **`3,205` B** 非空发布正文。
+- **待用户执行**：合并本 PR 后，在 `main` 上打 `0.4.1` tag 并推送，触发 `.github/workflows/release.yml`；community.obsidian.md 目录会在新 Release 出现后自动重新扫描。

@@ -8,8 +8,8 @@ Security fixes are made on the latest release on `main` only.
 
 | Version | Supported |
 | --- | --- |
-| `0.4.0` (latest release) | Yes |
-| Earlier versions (`0.3.x`, `0.2.x`, and older) | No |
+| `0.4.1` (latest release) | Yes |
+| Earlier versions (`0.4.0`, `0.3.x`, `0.2.x`, and older) | No |
 
 T3-Codian requires Obsidian desktop 1.7.2 or newer (`minAppVersion`) and is desktop-only (`isDesktopOnly: true`).
 
