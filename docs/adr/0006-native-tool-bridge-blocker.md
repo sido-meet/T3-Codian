@@ -40,6 +40,20 @@ Issue #60 需要让 T3 Agent 调用 Obsidian 结构化工具，而不是通过 P
 5. 本地 MCP over ACP bridge 只负责 T3 自身的 MCP 会话，不暴露“第三方插件在 Obsidian 内注册工具”的 API。
 6. `t3 mcp url` 的 relay URL 不能反向充当插件工具注册端点。
 
+### 2026-12-23 运行版复核（#60）
+
+本机 `t3 --version` 为 `0.1.18-nightly.20261223.6656`。上面的第 2 项对应旧版镜像。
+在本机安装包 `resources/server.asar` 的 `thread.create` 契约中已看到可选的
+`toolOverrides`。其 `mcpServers` 和 `skills` 是名称到布尔值的映射，服务清单
+的 `definedBy` 取值为 `settings` 或 `project`。可按会话开关已有服务，
+该字段没有传递插件端点、生命周期或回调的入口。`t3 mcp --help` 仍只列出
+`url`，`t3 thread start --help` 未列出插件服务注册参数。
+
+本次只核对安装包契约与 CLI。没有更改项目或全局 MCP 配置。按 #60 的阻塞条件，
+继续暂停原型和 MiniMax-M4、5,000 篇笔记基准验收。最小上游改动建议为增加会话级
+注册和撤销命令，绑定 threadId、服务名称和经用户批准的 endpoint，在线程结束时
+撤销，并通过现有审批和调用事件回传工具名、来源与结果摘要。该提议尚未实现。
+
 ## 决策
 
 - **不在本轮伪造 Obsidian Native Tools。**

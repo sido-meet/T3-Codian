@@ -100,6 +100,18 @@ const CONTEXT_MODES: ReadonlyArray<{ id: ContextMode; label: string; description
 ];
 const MAX_RELATED_CONTEXT = 8;
 
+const mentionReasons = new Map(Object.entries({
+  recent: '最近访问', 'exact-name': '名称完全匹配', name: '名称', path: '路径', alias: '别名',
+  tag: '标签', heading: '标题', property: '属性', body: '正文', section: '标题', block: '块',
+  backlink: '反向链接', link: '出链',
+}));
+
+function mentionReason(reason: string): string {
+  const [key, ...values] = reason.split(':');
+  const label = mentionReasons.get(key);
+  return label ? label + (values.length ? '：' + values.join(':') : '') : reason;
+}
+
 function promptTitle(prompt: string): string {
   const firstLine = prompt.split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
   return Array.from(firstLine.replace(/\s+/g, ' ')).slice(0, 80).join('') || '新会话';
@@ -697,10 +709,8 @@ export default class ObsidianT3CodeView extends ItemView {
     this.historyPopover.hidden = true;
     const hHead = this.historyPopover.createDiv({ cls: 't3c-popover-head' });
     this.historySearchInput = hHead.createEl('input', { attr: { type: 'search', placeholder: '搜索会话…', 'aria-label': '搜索会话' } });
-    this.historySearchInput.oninput = () => {
-      this.historyQuery = this.historySearchInput.value;
-      this.renderSessionLists();
-    };
+    this.historySearchInput.value = this.historyQuery;
+    this.historySearchInput.oninput = () => this.setHistoryQuery(this.historySearchInput.value);
     this.historyGroupBtn = this.button(hHead, '时间', () => this.toggleGroupMode());
     this.historyGroupBtn.addClass('t3c-mini-btn');
     this.iconButton(hHead, 'refresh-cw', '刷新会话列表', () => this.refreshThreadList(true));
@@ -916,6 +926,13 @@ export default class ObsidianT3CodeView extends ItemView {
     this.draftEl.onclick = () => this.syncMentionFromInput();
   }
 
+  private setHistoryQuery(query: string): void {
+    this.historyQuery = query;
+    if (this.historySearchInput.value !== query) this.historySearchInput.value = query;
+    if (this.wideSearchInput.value !== query) this.wideSearchInput.value = query;
+    this.renderSessionLists();
+  }
+
   private openWideSearch(): void {
     this.wideSearchVisible = true;
     this.wideSearchWrapEl.hidden = false;
@@ -935,26 +952,28 @@ export default class ObsidianT3CodeView extends ItemView {
     addNavAction('新会话', 'square-pen', () => { void this.switchThread(undefined); });
     this.wideNewThreadBtn = this.wideSidebarEl.querySelector('.t3c-wide-nav-btn') as HTMLButtonElement;
     this.wideNewThreadBtn.addClass('t3c-wide-new-session-btn');
-    addNavAction('搜索', 'search', () => {
-      if (this.wideSearchVisible) {
-        this.wideSearchVisible = false;
-        this.wideSearchWrapEl.hidden = true;
-        if (this.historyQuery) {
-          this.historyQuery = '';
-          this.wideSearchInput.value = '';
-          this.renderSessionLists();
-        }
-      } else {
-        this.openWideSearch();
-      }
+    const closeSearch = () => {
+      this.wideSearchVisible = false;
+      this.wideSearchWrapEl.hidden = true;
+      this.setHistoryQuery('');
+      searchButton.focus();
+    };
+    const searchButton = addNavAction('搜索', 'search', () => {
+      if (this.wideSearchVisible) closeSearch();
+      else this.openWideSearch();
     });
 
     this.wideSearchWrapEl = this.wideSidebarEl.createDiv({ cls: 't3c-wide-search' });
     this.wideSearchWrapEl.hidden = true;
     this.wideSearchInput = this.wideSearchWrapEl.createEl('input', { attr: { type: 'search', placeholder: '过滤会话…', 'aria-label': '过滤会话' } });
-    this.wideSearchInput.oninput = () => {
-      this.historyQuery = this.wideSearchInput.value;
-      this.renderSessionLists();
+    this.wideSearchInput.value = this.historyQuery;
+    this.wideSearchVisible = false;
+    this.wideSearchInput.oninput = () => this.setHistoryQuery(this.wideSearchInput.value);
+    this.wideSearchInput.onkeydown = event => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
     };
 
     const projHead = this.wideSidebarEl.createDiv({ cls: 't3c-wide-sec-head' });
@@ -1324,9 +1343,14 @@ export default class ObsidianT3CodeView extends ItemView {
 
       if (mode === 'wide') {
         if (this.openPopover === 'history') this.closePopovers(false);
+        if (this.historyQuery) {
+          this.wideSearchVisible = true;
+          this.wideSearchWrapEl.hidden = false;
+        }
         this.clampWideSidebarWidth(this.wideSidebarWidth, width);
         if (!this.threadsLoaded && this.ready) void this.refreshThreadList(false);
       }
+      this.updateOverflowButton();
     };
     if (RO) {
       this.resizeObserver = new RO(entries => {
@@ -1709,7 +1733,11 @@ export default class ObsidianT3CodeView extends ItemView {
     const list = panel.createDiv({ cls: 't3c-tab-overflow-list' });
     for (const tab of this.tabs) {
       const title = this.tabDisplayTitle(tab);
-      const row = this.button(list, title, () => {
+      const status = resolveTabBadgeStatus({
+        status: tab.thread?.status, pendingRequestCount: tab.thread?.pendingRequestCount, unread: tab.unread,
+      });
+      const label = { idle: '', running: '运行中', action: '待处理', error: '失败', done: '未读' }[status];
+      const row = this.button(list, label ? `${label} · ${title}` : title, () => {
         this.activateTab(tab.id);
         this.closePopovers(false);
       });
@@ -2023,7 +2051,7 @@ export default class ObsidianT3CodeView extends ItemView {
       older ? `${older.before}:${older.asOfSequence}:${older.count}` : '',
       this.olderLoading ? '1' : '0',
       this.olderError ?? '',
-      ...this.cachedThreads.map(t => `${t.threadId}:${t.title}:${t.status}:${t.updatedAt ?? ''}:${t.settled ? 1 : 0}:${t.pinned ? 1 : 0}:${t.snoozed ? 1 : 0}:${t.archived ? 1 : 0}:${t.providerInstanceId ?? ''}:${t.model ?? ''}`),
+      ...this.cachedThreads.map(t => `${t.threadId}:${t.title}:${t.status}:${t.pendingRequestCount ?? 0}:${t.updatedAt ?? ''}:${t.settled ? 1 : 0}:${t.pinned ? 1 : 0}:${t.snoozed ? 1 : 0}:${t.archived ? 1 : 0}:${t.providerInstanceId ?? ''}:${t.model ?? ''}`),
     ].join('\u0000');
     if (this.lastSessionListSig === sig) return;
     this.lastSessionListSig = sig;
@@ -2042,8 +2070,17 @@ export default class ObsidianT3CodeView extends ItemView {
         container.createEl('p', { cls: 't3c-empty-msg', text: '正在读取会话…' });
         return;
       }
+      if (this.historyQuery.trim() && remainingOlder > 0) {
+        container.createEl('p', { cls: 't3c-empty-msg', text: `仅搜索已加载会话，还有 ${remainingOlder} 条未加载。` });
+      }
       if (!groups.length) {
         container.createEl('p', { cls: 't3c-empty-msg', text: this.historyQuery.trim() ? '无匹配会话。' : '此项目还没有会话。' });
+        if (this.historyQuery.trim()) {
+          this.button(container, '清除筛选', () => {
+            this.setHistoryQuery('');
+            (container === this.wideListEl ? this.wideSearchInput : this.historySearchInput).focus();
+          }).addClass('t3c-clear-filter');
+        }
       }
       for (const group of groups) {
         container.createDiv({ cls: 't3c-group-label', text: group.label });
@@ -2051,7 +2088,7 @@ export default class ObsidianT3CodeView extends ItemView {
           const btn = this.button(container, '', () => this.switchThread(thread));
           btn.addClass('t3c-session-row');
           btn.disabled = activeTab.submitting || activeTab.checking;
-          btn.title = [thread.providerInstanceId, thread.model].filter(Boolean).join(' · ');
+          btn.title = [thread.title, thread.providerInstanceId, thread.model].filter(Boolean).join(' · ');
           const top = btn.createDiv({ cls: 't3c-session-row-top' });
           top.createSpan({ cls: 't3c-session-title', text: thread.title });
           const status = resolveTabBadgeStatus({ status: thread.status, pendingRequestCount: thread.pendingRequestCount });
@@ -2062,6 +2099,8 @@ export default class ObsidianT3CodeView extends ItemView {
             });
           }
           const metaParts = [
+            this.groupMode === 'inbox' && thread.pinned ? '置顶' : '',
+            thread.snoozed ? '稍后提醒' : '',
             [thread.providerInstanceId, thread.model].filter(Boolean).join(' · '),
             formatRelativeTime(thread.updatedAt ?? thread.createdAt),
           ].filter(Boolean);
@@ -3118,7 +3157,7 @@ export default class ObsidianT3CodeView extends ItemView {
           item.path,
           item.kind === 'section' || item.kind === 'block' ? item.anchor : '',
           activePath && item.path === activePath ? '当前笔记' : '',
-          item.reasons.join(' · '),
+          item.reasons.map(mentionReason).join(' · '),
         ].filter(Boolean).join(' · ');
         row.createSpan({ cls: 't3c-mention-path', text: meta });
         if (item.snippet) row.createSpan({ cls: 't3c-mention-snippet', text: item.snippet });
@@ -4291,14 +4330,20 @@ export default class ObsidianT3CodeView extends ItemView {
         }
       });
     }
-    const overflowed = this.tabs.length > 2
-      || Number(this.tabBadgesEl.scrollWidth ?? 0) > Number(this.tabBadgesEl.clientWidth ?? 0) + 1;
-    this.tabOverflowBtn.hidden = !overflowed;
-    if (!overflowed && this.openPopover === 'tabs') this.closePopovers(false);
+    this.updateOverflowButton();
     if (this.openPopover === 'tabs') {
       this.renderTabOverflowPopover();
       this.fitPopoverToViewport(this.tabOverflowPopover);
     }
+  }
+
+  private updateOverflowButton(): void {
+    // Measure the space available without the button and its flex gap.
+    if (this.tabs.length <= 2) this.tabOverflowBtn.hidden = true;
+    const overflowed = this.tabs.length > 2
+      || Number(this.tabBadgesEl.scrollWidth ?? 0) > Number(this.tabBadgesEl.clientWidth ?? 0) + 1;
+    this.tabOverflowBtn.hidden = !overflowed;
+    if (!overflowed && this.openPopover === 'tabs') this.closePopovers(false);
   }
 
   private refreshNoteFooter(): void {
