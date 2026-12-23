@@ -3026,6 +3026,95 @@ describe('ObsidianT3CodeView V2 UI', () => {
     return { ...ctx, store, rpc: fakeRpc, caps, loadOlder };
   }
 
+  it('keeps search visible across layouts and lets Escape exit (#90 #91)', async () => {
+    const { view, root, doc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    view.openSessionSearch();
+    const narrow = root.querySelector('.t3c-history-popover')!.querySelector('input')!;
+    narrow.value = 'hello';
+    narrow.dispatchEvent(new FakeEvent('input'));
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    const wrap = root.querySelector('.t3c-wide-search')!;
+    const wide = wrap.querySelector('input')!;
+    expect.soft(wrap.hidden).toBe(false);
+    expect.soft(wide.value).toBe('hello');
+    wide.value = 'world';
+    wide.dispatchEvent(new FakeEvent('input'));
+    expect.soft(narrow.value).toBe('world');
+    wide.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(wrap.hidden).toBe(true);
+    expect(narrow.value).toBe('');
+    expect(doc.activeElement).toBe(root.querySelectorAll('.t3c-wide-nav-btn')[1]);
+    await view.onClose();
+  });
+
+  it('explains partial search and recovers from no matches (#92 #93)', async () => {
+    const { view, root, store, doc } = createRpcHarness({ threads: [makeThread()] });
+    await view.onOpen();
+    await waitReady(view);
+    store.setOlderSettled({ before: '2026-12-07T00:00:00Z', asOfSequence: 100, count: 2 });
+    view.openSessionSearch();
+    const panel = root.querySelector('.t3c-history-popover')!;
+    const input = panel.querySelector('input')!;
+    input.value = 'missing';
+    input.dispatchEvent(new FakeEvent('input'));
+    expect.soft(panel.textContent).toContain('还有 2 条未加载');
+    panel.querySelector('.t3c-clear-filter')!.click();
+    await flush();
+    expect(input.value).toBe('');
+    expect(doc.activeElement).toBe(input);
+    expect(panel.querySelector('.t3c-session-row')).toBeTruthy();
+    expect(panel.querySelector('.t3c-clear-filter')).toBeNull();
+    await view.onClose();
+  });
+
+  it('updates Inbox for approval-only changes and shows session metadata (#94 #95 #96)', async () => {
+    const thread = makeThread({ pinned: true, snoozed: true });
+    const { view, root, store } = createRpcHarness({ threads: [thread] });
+    await view.onOpen();
+    await waitReady(view);
+    const sidebar = root.querySelector('.t3c-wide-sidebar')!;
+    sidebar.querySelector('.t3c-mini-btn')!.click();
+    await flush();
+    const row = sidebar.querySelector('.t3c-session-row')!;
+    expect.soft(row.title).toContain(thread.title);
+    expect.soft(row.textContent).toContain('置顶');
+    expect.soft(row.textContent).toContain('稍后提醒');
+    for (const count of [1, 0]) {
+      store.setThreads([{ ...thread, pendingRequestCount: count }]);
+      expect.soft(sidebar.querySelector('.t3c-session-dot')?.getAttribute('data-status')).toBe(count ? 'action' : undefined);
+      expect.soft(sidebar.textContent).toContain(count ? '进行中 / 待处理' : '活跃会话');
+    }
+    await view.onClose();
+  });
+
+  it('remeasures overflow and shows background activity (#97 #98)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const add = root.querySelector('[aria-label="新开标签页"]')!;
+    add.click();
+    await flush();
+    const button = root.querySelector('.t3c-tab-overflow-btn')!;
+    const badges = root.querySelector('.t3c-tab-badges')!;
+    const ro = FakeResizeObserver.instances.at(-1)!;
+    Object.assign(badges, { scrollWidth: 180, clientWidth: 100 });
+    ro.trigger(250);
+    expect.soft(button.hidden).toBe(false);
+    // At this width the tabs fit only if the overflow control releases its space.
+    Object.defineProperty(badges, 'clientWidth', { get: () => button.hidden ? 190 : 160 });
+    ro.trigger(440);
+    expect(button.hidden).toBe(true);
+    (view as unknown as { tabs: { thread?: CliThread }[] }).tabs[0]!.thread = makeThread({ pendingRequestCount: 1 });
+    add.click();
+    await flush();
+    button.click();
+    await flush();
+    expect(root.querySelectorAll('.t3c-tab-overflow-row')[0]!.textContent).toContain('待处理');
+    await view.onClose();
+  });
+
   it('refreshes open history popover and wide list when store threads arrive later (#35)', async () => {
     const h = createRpcHarness({ threads: [] });
     await h.view.onOpen();
@@ -3256,6 +3345,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(items).toHaveLength(3);
     expect(items[0]!.getAttribute('id')).toBe('t3c-mention-opt-0');
     expect(items[0]!.getAttribute('data-path')).toBe('00-Inbox/note.md');
+    expect(items[0]!.textContent).toContain('最近访问');
     expect(items[0]!.textContent).toContain('当前笔记');
     expect(items[0]!.getAttribute('aria-selected')).toBe('true');
 
