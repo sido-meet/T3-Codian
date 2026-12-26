@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
-import { CLI_BACKEND_CAPABILITIES, type BackendCapabilities } from '../src/t3/backend';
+import { CLI_BACKEND_CAPABILITIES, type BackendCapabilities, type BackendEvent } from '../src/t3/backend';
 import { T3BackendManager, type BackendManagerSettings } from '../src/t3/backend-manager';
 import { CliBackend } from '../src/t3/cli-backend';
 import { RpcBackend, UncertainWriteError } from '../src/t3/rpc-backend';
@@ -180,6 +180,55 @@ describe('T3BackendManager', () => {
     resolveRefresh([]);
 
     await expect(refresh).rejects.toBeInstanceOf(LifecycleSupersededError);
+  });
+
+  it('drops stale CLI thread detail events after a new connection starts', async () => {
+    let cliListener!: (event: BackendEvent) => void;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async (_threadId: string, listener: (event: BackendEvent) => void) => {
+        cliListener = listener;
+        return { unsubscribe: () => undefined };
+      }),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: 'cli' }),
+      rpcBackend,
+      cliBackend,
+    });
+
+    await mgr.connect('E:\\Vault');
+    const received = vi.fn();
+    await mgr.openThread('thread-1', received);
+    const staleDetail = {
+      thread: { threadId: 'thread-1', title: 'stale', status: 'idle' as const },
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [],
+      contextUsage: { status: 'unknown' as const },
+      latestRunId: undefined,
+      runIds: [],
+      lastSequence: 0,
+      synchronized: true,
+    };
+
+    await mgr.connect('E:\\NewVault');
+    cliListener({ type: 'thread.detail', detail: staleDetail });
+
+    expect(received).not.toHaveBeenCalled();
+    expect(mgr.store.getSnapshot().activeThreadDetails.has('thread-1')).toBe(false);
   });
 
   it('does not replay an uncertain write after the same command is replaced', async () => {

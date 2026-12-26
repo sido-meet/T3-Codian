@@ -325,7 +325,9 @@ export class T3BackendManager {
 
   async openThread(threadId: string, onEvent?: (event: BackendEvent) => void): Promise<{ unsubscribe: () => void }> {
     const backend = this.activeBackend;
+    const generation = this.connectionGeneration;
     return backend.openThread(threadId, event => {
+      if (!isCurrentGeneration(this.connectionGeneration, generation) || this.activeBackend !== backend) return;
       if (event.type === 'thread.detail' && backend.mode !== 'rpc') {
         this.store.setThreadDetail(threadId, event.detail);
       }
