@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
-import { RpcBackend, UncertainWriteError, type RpcSocketLike } from '../src/t3/rpc-backend';
+import { CLI_BACKEND_CAPABILITIES } from '../src/t3/backend';
+import { T3BackendManager } from '../src/t3/backend-manager';
+import type { CliBackend } from '../src/t3/cli-backend';
+import { RpcBackend, UncertainWriteError, type RpcBackendOptions, type RpcSocketLike } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
+import { LifecycleSupersededError } from '../src/t3/lifecycle';
 
 class MockRpcSocket extends EventTarget implements RpcSocketLike {
   sent: Array<Record<string, unknown>> = [];
@@ -31,7 +35,9 @@ function createHarness(options: {
   socketResponder?: (socket: MockRpcSocket, req: Record<string, unknown>, connIndex: number) => void;
   boundedOverride?: () => Record<string, unknown>;
   onTicketAttempt?: (url: string, count: number) => Response | null;
-  shellHttp?: (url: string, call: number) => Record<string, unknown> | null;
+  shellHttp?: (url: string, call: number) => Record<string, unknown> | null | Promise<Record<string, unknown>>;
+  realpathFn?: (path: string) => Promise<string>;
+  discoverFn?: RpcBackendOptions['discoverFn'];
   origin?: string;
   serverUrl?: string;
 } = {}) {
@@ -57,7 +63,7 @@ function createHarness(options: {
     }
     if (url.includes('/api/orchestration/shell')) {
       httpShellCalls++;
-      const customShell = options.shellHttp?.(url, httpShellCalls);
+      const customShell = await options.shellHttp?.(url, httpShellCalls);
       if (customShell) return new Response(JSON.stringify(customShell), { status: 200 });
       if (url.includes('resumeFrom=')) {
         return new Response(JSON.stringify({ resumable: true }), { status: 200 });
@@ -95,16 +101,16 @@ function createHarness(options: {
     auth,
     store,
     fetcher,
-    discoverFn: async () => ({
+    discoverFn: options.discoverFn ?? (async () => ({
       origin,
       environmentId: 'env-1',
       serverVersion: '0.1.13',
       orchestrationProtocolVersion: 2,
       capabilities: options.serverCapabilities ?? { threadStop: true, modelCatalogRefresh: true },
-    }),
+    })),
     discoverCliFn: () => '/usr/bin/t3',
     resolveT3HomeFn: () => '/home/user/.t3',
-    realpathFn: async p => p,
+    realpathFn: options.realpathFn ?? (async p => p),
     createWebSocket: () => {
       const connIndex = sockets.length;
       const socket = new MockRpcSocket();
@@ -156,6 +162,292 @@ function createHarness(options: {
 }
 
 describe('RpcBackend', () => {
+  it('retains a created thread identity across a transient disconnect and reuses it on retry', async () => {
+    let dispatchCount = 0;
+    const { backend, sockets } = createHarness({
+      socketResponder: (socket, frame) => {
+        const respond = (value: unknown) => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } });
+        if (frame.tag === 'server.getConfig') respond({ providers: [] });
+        if (frame.tag !== 'orchestration.dispatchCommand') return;
+        const payload = frame.payload as { type?: string };
+        if (payload.type === 'thread.create') {
+          respond({ sequence: 1 });
+          return;
+        }
+        dispatchCount++;
+        if (dispatchCount === 1) socket.close();
+        else respond({ sequence: 2 });
+      },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+    await expect(backend.sendMessage({
+      projectId: 'proj-1', commandId: 'cmd-retry', messageId: 'msg-retry', text: 'retry once',
+    })).rejects.toBeInstanceOf(UncertainWriteError);
+    const firstThread = backend.getPendingThreadIdForCommand('cmd-retry');
+    expect(firstThread).toBeTruthy();
+
+    await backend.disconnect();
+    await backend.connect('E:\\Repo', 'proj-1');
+    await backend.sendMessage({
+      projectId: 'proj-1', commandId: 'cmd-retry', messageId: 'msg-retry', text: 'retry once',
+    });
+
+    const commands = sockets.flatMap(socket => socket.sent)
+      .filter(frame => frame.tag === 'orchestration.dispatchCommand')
+      .map(frame => frame.payload as { type?: string; threadId?: string });
+    expect(commands.filter(command => command.type === 'thread.create')).toHaveLength(1);
+    expect(commands.filter(command => command.type === 'message.dispatch').at(-1)?.threadId).toBe(firstThread);
+    await backend.disconnect();
+  });
+
+  it('does not attach duplicate shell subscriptions when an older reconnect attempt finishes late', async () => {
+    let releaseFirstShell!: () => void;
+    let shellCalls = 0;
+    const { backend, sockets } = createHarness({
+      shellHttp: (_url, call) => {
+        shellCalls = call;
+        if (call === 2) return new Promise<Record<string, unknown>>(resolve => {
+          releaseFirstShell = () => resolve({ resumable: true });
+        });
+        return null;
+      },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const first = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    await vi.waitFor(() => expect(shellCalls).toBe(2));
+    const second = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    await vi.waitFor(() => expect(sockets).toHaveLength(3));
+    await second;
+    releaseFirstShell();
+    await first;
+
+    const latest = sockets[2];
+    expect(latest.sent.filter(frame => frame.tag === 'orchestration.subscribeShell')).toHaveLength(1);
+    await backend.disconnect();
+  });
+
+  it.each(['updated', 'removed'] as const)('does not let an older history page overwrite a realtime %s event', async kind => {
+    let shellRequestId = '';
+    const { backend, store } = createHarness({
+      serverCapabilities: { shellOlderSettled: true },
+      shellHttp: () => ({
+        snapshotSequence: 5,
+        projects: [{ id: 'p', title: 'Vault', workspaceRoot: 'E:\\Repo' }],
+        threads: [],
+        olderSettled: { before: '2026-12-12T00:00:00Z', asOfSequence: 5, counts: [{ projectId: 'p', count: 1 }] },
+      }),
+      socketResponder: (socket, frame) => {
+        const respond = (value: unknown) => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } });
+        if (frame.tag === 'server.getConfig') respond({ providers: [] });
+        if (frame.tag === 'orchestration.subscribeShell') {
+          shellRequestId = String(frame.id);
+          return;
+        }
+        if (frame.tag !== 'orchestration.getOlderSettledThreads') return;
+        const payload = frame.payload as { limit: number };
+        if (payload.limit > 0) {
+          respond({ snapshotSequence: 10, threads: [{ id: 'older', projectId: 'p', title: 'Older page', status: 'completed', settledAt: '2026-12-01T00:00:00Z' }], counts: [] });
+          return;
+        }
+        socket.receive({ _tag: 'Chunk', requestId: shellRequestId, values: [{
+          kind: kind === 'updated' ? 'thread.updated' : 'thread.removed',
+          sequence: 11,
+          ...(kind === 'updated'
+            ? { thread: { id: 'older', projectId: 'p', title: 'Realtime title', status: 'completed', settledAt: '2026-12-01T00:00:00Z' } }
+            : { threadId: 'older' }),
+        }] });
+        respond({ snapshotSequence: 11, threads: [], counts: [{ projectId: 'p', count: 0 }] });
+      },
+    });
+    await backend.connect('E:\\Repo', 'p');
+    expect(shellRequestId).toBeTruthy();
+    await backend.loadOlderThreads({ before: '2026-12-12T00:00:00Z', limit: 1 });
+    const older = store.getSnapshot().threads.find(thread => thread.threadId === 'older');
+    if (kind === 'updated') expect(older?.title).toBe('Realtime title');
+    else expect(older).toBeUndefined();
+    await backend.disconnect();
+  });
+  it('detaches the RPC shell when the manager switches to CLI-only mode', async () => {
+    const { backend, sockets, store } = createHarness();
+    let preference: 'auto' | 'cli' = 'auto';
+    const manager = new T3BackendManager({
+      getSettings: () => ({
+        cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '', backendPreference: preference,
+      }),
+      rpcBackend: backend, store,
+      cliBackend: {
+        mode: 'cli',
+        connect: async () => CLI_BACKEND_CAPABILITIES,
+        disconnect: async () => undefined,
+        getProviders: async () => [],
+        listThreads: async () => [],
+      } as unknown as CliBackend,
+    });
+    await manager.connect('E:\\Repo');
+    const socket = sockets[0];
+    const shell = socket.sent.find(f => f.tag === 'orchestration.subscribeShell')!;
+    expect(shell).toBeDefined();
+    preference = 'cli';
+    await manager.connect('/new');
+    socket.receive({ _tag: 'Chunk', requestId: shell.id, values: [
+      { kind: 'thread.updated', thread: { id: 'late', title: 'From RPC', projectId: 'proj-1', status: 'idle' } },
+    ] });
+    expect(store.getSnapshot().threads).toEqual([]);
+    expect(socket.closed).toBe(true);
+    await manager.dispose();
+  });
+
+  it('preserves remote workspace handling when an older local discovery finishes late', async () => {
+    const remote = 'https://workspace.example.test';
+    let finish!: () => void;
+    let calls = 0;
+    const { backend, auth, sockets, runCli } = createHarness({
+      discoverFn: async () => {
+        const first = ++calls === 1;
+        if (first) await new Promise<void>(resolve => { finish = resolve; });
+        return {
+          origin: first ? 'http://127.0.0.1:3773' : remote,
+          environmentId: 'env-1', serverVersion: '0.1.13', orchestrationProtocolVersion: 2,
+          capabilities: { modelCatalogRefresh: true },
+        };
+      },
+    });
+    await auth.pairWithCode({ origin: remote, environmentId: 'env-1', pairingCode: 'fixture' });
+    const first = backend.connect('/first', '');
+    await backend.connect('/local-files', 'proj-1');
+    finish();
+    await expect(first).rejects.toThrow('取消或替代');
+    await backend.getProviders(true);
+    const refresh = sockets[0].sent.find(f => f.tag === 'server.refreshProviders')!;
+    expect(refresh.payload).not.toHaveProperty('cwd');
+    await backend.disconnect();
+    expect(runCli).not.toHaveBeenCalled();
+    expect(auth.getCachedSession()?.origin).toBe(remote);
+  });
+
+  it('does not start an obsolete HTTP read after a delayed session lookup', async () => {
+    const { backend, auth, fetcher } = createHarness();
+    await backend.connect('/old', 'proj-1');
+    const firstSession = auth.getCachedSession()!;
+    let finish!: () => void;
+    vi.spyOn(auth, 'ensureSession').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(firstSession);
+    }));
+    const inspection = backend.inspectPendingWrite('th-1', 'msg-1');
+    expect(finish).toBeDefined();
+    await backend.connect('/new', 'proj-2');
+    finish();
+    await expect(inspection).resolves.toBe('unknown');
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/bounded'))).toBe(false);
+    await backend.disconnect();
+  });
+
+  it('never renews a new session in response to an obsolete HTTP 401', async () => {
+    const { backend, auth, fetcher } = createHarness();
+    await backend.connect('/old', 'proj-1');
+    let finish!: () => void;
+    fetcher.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(new Response(null, { status: 401 }));
+    }));
+    const renew = vi.spyOn(auth, 'renewOnUnauthorized');
+    const inspection = backend.inspectPendingWrite('th-1', 'msg-1');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'proj-2');
+    finish();
+    await expect(inspection).resolves.toBe('unknown');
+    expect(renew).not.toHaveBeenCalled();
+    await backend.disconnect();
+  });
+
+  it.each(['success', 'failure'] as const)('keeps the new socket open after a stale shell %s', async outcome => {
+    let finish!: () => void;
+    const { backend, sockets } = createHarness({
+      shellHttp: (_url, call) => call === 1 ? new Promise<Record<string, unknown>>((resolve, reject) => {
+        finish = () => outcome === 'failure' ? reject(new Error('old shell failed')) : resolve({ resumable: true });
+      }) : null,
+    });
+    const first = backend.connect('/old', 'proj-1');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'proj-1');
+    expect(sockets[0].closed).toBe(true);
+    finish();
+    await expect(first).rejects.toThrow();
+    expect(sockets[1].closed).toBe(false);
+    await expect(backend.getProviders(true)).resolves.toHaveLength(1);
+    await backend.disconnect();
+  });
+
+  it.each(['workspace', 'project'] as const)('ignores superseded %s path normalization', async stage => {
+    let finish!: () => void;
+    let lookups = 0;
+    const { backend } = createHarness({
+      realpathFn: async path => {
+        if (++lookups !== (stage === 'workspace' ? 1 : 2)) return path;
+        return new Promise<string>(resolve => { finish = () => resolve(path); });
+      },
+      shellHttp: (_url, call) => ({
+        snapshotSequence: call,
+        projects: [{ id: 'project-' + call, title: 'Vault', workspaceRoot: call === 1 ? '/old' : '/new' }],
+        threads: [{ id: 'thread-' + call, projectId: 'project-' + call, title: 'Thread', status: 'idle' }],
+      }),
+    });
+    const first = backend.connect('/old', '');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'project-2');
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/new');
+    finish();
+    await expect(first).rejects.toThrow();
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/new');
+    expect((await backend.listThreads('')).map(t => t.threadId)).toEqual(['thread-2']);
+    await backend.disconnect();
+  });
+
+  it('does not dispatch a message on a replacement connection after thread creation', async () => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('/old', 'proj-1');
+    let finish!: () => void;
+    const sending = backend.sendMessage({
+      projectId: 'proj-1', commandId: 'create', messageId: 'msg', text: 'original workspace only',
+      onThreadReady: () => new Promise<void>(resolve => { finish = resolve; }),
+    });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'proj-2');
+    finish();
+    await expect(sending).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(sockets[1].sent.filter(f => f.tag === 'orchestration.dispatchCommand')).toEqual([]);
+    await backend.disconnect();
+  });
+
+  it('rejects an obsolete history page when disconnect interrupts the remaining-count read', async () => {
+    let counting = false;
+    const { backend, store } = createHarness({
+      serverCapabilities: { shellOlderSettled: true },
+      shellHttp: () => ({
+        snapshotSequence: 10, projects: [], threads: [],
+        olderSettled: { before: '2026-12-12T00:00:00Z', asOfSequence: 10, counts: [{ projectId: 'p', count: 2 }] },
+      }),
+      socketResponder: (socket, frame) => {
+        const respond = (value: unknown) => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } });
+        if (frame.tag === 'server.getConfig') respond({ providers: [] });
+        if (frame.tag !== 'orchestration.getOlderSettledThreads') return;
+        if ((frame.payload as { limit: number }).limit === 0) {
+          counting = true;
+          return;
+        }
+        respond({ snapshotSequence: 11, threads: [
+          { id: 'old', projectId: 'p', title: 'Older', status: 'completed', settledAt: '2026-12-01T00:00:00Z' },
+        ], counts: [] });
+      },
+    });
+    await backend.connect('/repo', 'p');
+    const loading = backend.loadOlderThreads({ before: '2026-12-12T00:00:00Z' });
+    await vi.waitFor(() => expect(counting).toBe(true));
+    const rejected = expect(loading).rejects.toBeInstanceOf(LifecycleSupersededError);
+    await backend.disconnect();
+    await rejected;
+    expect(store.getSnapshot().olderSettled).toBeUndefined();
+  });
+
   it('connects over ticket fallback /ws, hydrates shell/providers, streams threads, and reconnects with afterSequence + HTTP resync', async () => {
     const subPayloads: Array<Record<string, unknown>> = [];
     const harness = createHarness({

@@ -1,5 +1,14 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-26 — 连接与会话生命周期竞态复审（Issue #112）
+
+- **状态**：已完成第一阶段复审修复，工作区位于 `refactor/112-session-lifecycle`，对应 [PR #113](https://github.com/sido-meet/T3-Codian/pull/113)，尚未推送本轮未提交改动，合并由用户执行。
+- **修复**：保留已确认 `thread.create` 的待确认线程 ID并绑定服务 origin、environment 和 project 身份；服务切换后拒绝旧消息核查或重放；为自动重连引入独立 transport attempt generation，旧 shell/provider/subscription 回调不能写入新连接；为鉴权续签引入 session operation generation，旧 HTTP 401 续签不能覆盖新配对凭据；历史分页按 shell sequence 维护实时更新和删除 tombstone，旧分页不能覆盖 `thread.updated` 或复活 `thread.removed`。
+- **回归测试**：新增 `tests/auth.test.ts`、`tests/backend-manager.test.ts` 和 `tests/rpc-backend.test.ts` 的稳定竞态用例，覆盖同服务重试、服务身份不匹配、并发重连、鉴权续签和历史分页实时事件；`tests/lifecycle.test.ts` 继续验证请求终态幂等性。
+- **本地验证**：`npm run typecheck`、`npm run lint`、`npm test`、`npm run test:coverage`、`npm run build`、`npm run scan:secrets` 和 `npm audit --omit=dev --audit-level=high` 均通过。当前全量测试为 44 个文件、610 条测试，语句覆盖率 89.26%，`main.js` 为 294,884 bytes，低于 294,912 bytes 体积门禁；`npm run lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有 settings search warning。
+- **独立复审**：独立只读审查已完成，未发现 blocker 或 major；审查者复跑 `npm run typecheck`、`npm test -- --run`（44 个文件、610 条测试）和 `git diff --check` 均通过。
+- **待办**：提交 Conventional Commit 并推送 PR #113，随后等待远程 CI，不执行合并。
+
 # 2026-12-26 — 连接与会话生命周期第一阶段（Issue #112）
 
 - **状态**：已完成第一阶段实现与本地测试，分支为 `refactor/112-session-lifecycle`，尚未创建 PR，合并由用户执行。

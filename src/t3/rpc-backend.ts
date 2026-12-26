@@ -17,6 +17,7 @@ import type {
 } from './backend';
 import type { CliThread } from './cli';
 import { discoverCliPath, discoverLocalServer, resolveT3Home, type DiscoveredServer } from './discovery';
+import { LifecycleSupersededError } from './lifecycle';
 import { isLoopbackOrigin } from './remote';
 import {
   parseOlderSettledPage,
@@ -32,6 +33,8 @@ import type { T3Store } from './store';
 
 const MAX_RECONNECT_ATTEMPTS = 5;
 const WS_CONNECT_TIMEOUT_MS = 10_000;
+const RPC_SUPERSEDED_MESSAGE = 'T3 RPC 连接已被取消或替代。';
+const PENDING_THREAD_IDENTITY_MESSAGE = '待确认消息属于另一 T3 服务或项目，已阻止重试。';
 
 export class UncertainWriteError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -71,6 +74,20 @@ interface ThreadSubscriptionState {
   resyncing: boolean;
   resyncGen: number;
   bufferedDuringResync: unknown[];
+}
+
+export interface RpcConnectionIdentity {
+  origin: string;
+  environmentId: string;
+  projectId?: string;
+}
+
+interface PendingCreateThread {
+  threadId: string;
+  projectId: string;
+  origin: string;
+  environmentId: string;
+  createCommitted: boolean;
 }
 
 function toBackendCapabilities(caps: Record<string, unknown>): BackendCapabilities {
@@ -138,17 +155,20 @@ export class RpcBackend implements T3Backend {
   private shellLoaded = false;
   private shellProjects: Array<{ id: string; title: string; workspaceRoot: string }> = [];
   private shellThreads: CliThread[] = [];
+  private readonly shellThreadSequences = new Map<string, number>();
+  private readonly shellThreadTombstones = new Map<string, number>();
   private olderSettledInfo?: OlderSettledInfo;
   private shellProjectResolved = false;
   private recoveringShell = false;
   private providers: ProviderDescriptor[] = [];
 
   private readonly threadSubs = new Map<string, ThreadSubscriptionState>();
-  private readonly pendingCreateThreads = new Map<string, string>();
+  private readonly pendingCreateThreads = new Map<string, PendingCreateThread>();
   private reconnectTimer?: number;
   private intentionalClose = true;
   private explicitDisconnect = false;
   private connectEpoch = 0;
+  private transportAttemptGeneration = 0;
 
   constructor(private readonly options: RpcBackendOptions) {
     this.auth = options.auth ?? new T3AuthManager({ fetcher: options.fetcher });
@@ -161,6 +181,27 @@ export class RpcBackend implements T3Backend {
 
   getConnectionEpoch(): number {
     return this.connectEpoch;
+  }
+
+  getConnectionIdentity(): RpcConnectionIdentity | undefined {
+    if (!this.server) return undefined;
+    return {
+      origin: this.server.origin,
+      environmentId: this.server.environmentId,
+      ...(this.resolvedProjectId ? { projectId: this.resolvedProjectId } : {}),
+    };
+  }
+
+  private assertEpoch(epoch: number): void {
+    if (epoch !== this.connectEpoch) throw new LifecycleSupersededError(RPC_SUPERSEDED_MESSAGE);
+  }
+
+  private isCurrentTransport(epoch: number, attempt: number): boolean {
+    return epoch === this.connectEpoch && attempt === this.transportAttemptGeneration;
+  }
+
+  private assertTransport(epoch: number, attempt: number): void {
+    if (!this.isCurrentTransport(epoch, attempt)) throw new LifecycleSupersededError(RPC_SUPERSEDED_MESSAGE);
   }
 
   private getCliContext(): { cliPath?: string; t3Home?: string } {
@@ -218,27 +259,32 @@ export class RpcBackend implements T3Backend {
     init: RequestInit & { isOrchestration?: boolean } = {},
   ): Promise<Response> {
     if (!this.server) throw new Error(`尚未连接到${this.serverLabel()} T3 Code 服务。`);
+    const epoch = this.connectEpoch;
+    const server = this.server;
     const doFetch = async (token: string): Promise<Response> => {
+      this.assertEpoch(epoch);
       const headers = new Headers(init.headers);
       headers.set('Authorization', `Bearer ${token}`);
       if (init.isOrchestration) {
         headers.set('x-t3-orchestration-protocol', '2');
       }
-      return this.fetcher(new URL(path, this.server!.origin), {
+      const response = await this.fetcher(new URL(path, server.origin), {
         ...init,
         headers,
         credentials: 'omit',
         redirect: 'error',
         signal: init.signal ?? AbortSignal.timeout(10_000),
       });
+      this.assertEpoch(epoch);
+      return response;
     };
 
     const session = await this.ensureSession();
     let res = await doFetch(session.token);
     if (res.status === 401) {
       const renewed = await this.auth.renewOnUnauthorized({
-        origin: this.server.origin,
-        environmentId: this.server.environmentId,
+        origin: server.origin,
+        environmentId: server.environmentId,
         ...(this.remote ? {} : this.getCliContext()),
       });
       res = await doFetch(renewed.token);
@@ -335,7 +381,9 @@ export class RpcBackend implements T3Backend {
       this.resolvedProjectWorkspaceRoot = undefined;
       return;
     }
+    const epoch = this.connectEpoch;
     const target = await this.normalizeFsPath(this.workspacePath);
+    if (epoch !== this.connectEpoch) return;
     if (!target) {
       this.resolvedProjectId = '';
       this.resolvedProjectWorkspaceRoot = undefined;
@@ -343,6 +391,7 @@ export class RpcBackend implements T3Backend {
     }
     for (const proj of this.shellProjects) {
       const root = await this.normalizeFsPath(proj.workspaceRoot);
+      if (epoch !== this.connectEpoch) return;
       if (root === target) {
         this.resolvedProjectId = proj.id;
         this.resolvedProjectWorkspaceRoot = proj.workspaceRoot;
@@ -389,6 +438,10 @@ export class RpcBackend implements T3Backend {
   }
 
   private applyShellSnapshot(parsed: ReturnType<typeof parseShellSnapshot>, merge: boolean): void {
+    if (!merge) {
+      this.shellThreadSequences.clear();
+      this.shellThreadTombstones.clear();
+    }
     if (merge) {
       const projects = new Map(this.shellProjects.map(p => [p.id, p] as const));
       for (const p of parsed.projects) projects.set(p.id, p);
@@ -400,53 +453,79 @@ export class RpcBackend implements T3Backend {
       this.shellProjects = parsed.projects;
       this.shellThreads = parsed.threads;
     }
+    for (const thread of parsed.threads) {
+      const sequence = this.shellThreadSequences.get(thread.threadId) ?? -1;
+      const tombstone = this.shellThreadTombstones.get(thread.threadId) ?? -1;
+      if (parsed.snapshotSequence >= sequence && parsed.snapshotSequence > tombstone) {
+        this.shellThreadSequences.set(thread.threadId, parsed.snapshotSequence);
+        this.shellThreadTombstones.delete(thread.threadId);
+      }
+    }
     this.shellSequence = Math.max(this.shellSequence, parsed.snapshotSequence);
     if (parsed.olderSettled) this.olderSettledInfo = parsed.olderSettled;
     else if (!merge) this.olderSettledInfo = undefined;
   }
 
-  private async resolveSnapshotAndSync(): Promise<void> {
-    const epoch = this.connectEpoch;
+  private async resolveSnapshotAndSync(
+    expectedEpoch = this.connectEpoch,
+    expectedAttempt = this.transportAttemptGeneration,
+  ): Promise<void> {
+    this.assertTransport(expectedEpoch, expectedAttempt);
+    const epoch = expectedEpoch;
     this.shellProjectResolved = false;
     await this.resolveEffectiveProjectId();
-    if (epoch !== this.connectEpoch) return;
+    this.assertTransport(expectedEpoch, expectedAttempt);
     this.shellProjectResolved = true;
     if (!this.resolvedProjectId && this.workspacePath && !this.remote && !this.recoveringShell) {
-      await this.recoverShellSnapshot(epoch);
+      await this.recoverShellSnapshot(epoch, expectedAttempt);
       return;
     }
+    this.assertTransport(expectedEpoch, expectedAttempt);
     this.syncOlderSettledToStore();
     this.syncThreadsToStore();
   }
 
   /** If a snapshot cannot name the current project, re-read a full snapshot once before publishing. */
-  private async recoverShellSnapshot(epoch = this.connectEpoch): Promise<void> {
+  private async recoverShellSnapshot(
+    epoch = this.connectEpoch,
+    expectedAttempt = this.transportAttemptGeneration,
+  ): Promise<void> {
+    this.assertTransport(epoch, expectedAttempt);
     this.recoveringShell = true;
     try {
       const full = await this.requestShellSnapshot();
-      if (epoch !== this.connectEpoch) return;
+      this.assertTransport(epoch, expectedAttempt);
       if (!full.resumable) this.applyShellSnapshot(full, false);
       await this.resolveEffectiveProjectId();
     } finally {
       this.recoveringShell = false;
     }
-    if (epoch !== this.connectEpoch) return;
+    this.assertTransport(epoch, expectedAttempt);
     this.shellProjectResolved = true;
     this.syncOlderSettledToStore();
     this.syncThreadsToStore();
   }
 
-  private async fetchShellSnapshot(resumeFrom?: number, expectedEpoch = this.connectEpoch): Promise<void> {
+  private async fetchShellSnapshot(
+    resumeFrom?: number,
+    expectedEpoch = this.connectEpoch,
+    expectedAttempt = this.transportAttemptGeneration,
+  ): Promise<void> {
     const parsed = await this.requestShellSnapshot(resumeFrom);
-    if (expectedEpoch !== this.connectEpoch) return;
+    this.assertTransport(expectedEpoch, expectedAttempt);
     this.shellLoaded = true;
     if (parsed.resumable) return;
     // HTTP resumeFrom answers either `{ resumable: true }` or a full authoritative snapshot.
     this.applyShellSnapshot(parsed, false);
-    await this.resolveSnapshotAndSync();
+    await this.resolveSnapshotAndSync(expectedEpoch, expectedAttempt);
   }
 
-  private handleShellStreamItem(rawItem: unknown): void {
+  private handleShellStreamItem(
+    rawItem: unknown,
+    expectedEpoch = this.connectEpoch,
+    expectedAttempt = this.transportAttemptGeneration,
+  ): void {
+    if (!this.isCurrentTransport(expectedEpoch, expectedAttempt)) return;
     const item = record(rawItem);
     const kind = item.kind;
     if (kind === 'snapshot') {
@@ -457,7 +536,7 @@ export class RpcBackend implements T3Backend {
       // they must be merged. Authoritative snapshots arrive before `synchronized` and replace.
       const isEnrichmentRefresh = item.resolvedRepositoryIdentityRoots !== undefined;
       this.applyShellSnapshot(parsed, isEnrichmentRefresh);
-      void this.resolveSnapshotAndSync().catch(() => undefined);
+      void this.resolveSnapshotAndSync(expectedEpoch, expectedAttempt).catch(() => undefined);
       return;
     }
     if (kind === 'snapshot-required') {
@@ -471,6 +550,10 @@ export class RpcBackend implements T3Backend {
     if (kind === 'thread.updated') {
       const parsed = parseV2Thread(item.thread);
       if (!parsed) return;
+      const eventSequence = seq ?? this.shellSequence;
+      const currentSequence = this.shellThreadSequences.get(parsed.threadId) ?? -1;
+      const tombstone = this.shellThreadTombstones.get(parsed.threadId) ?? -1;
+      if (eventSequence < currentSequence || eventSequence <= tombstone) return;
       const archived = item.location === 'archive' || parsed.archived === true;
       const updated: CliThread = archived ? { ...parsed, archived: true } : parsed;
       const idx = this.shellThreads.findIndex(t => t.threadId === updated.threadId);
@@ -481,9 +564,17 @@ export class RpcBackend implements T3Backend {
         copy[idx] = updated;
         this.shellThreads = copy;
       }
+      this.shellThreadSequences.set(updated.threadId, eventSequence);
+      this.shellThreadTombstones.delete(updated.threadId);
       this.syncThreadsToStore();
     } else if (kind === 'thread.removed' && typeof item.threadId === 'string') {
+      const eventSequence = seq ?? this.shellSequence;
+      const currentSequence = this.shellThreadSequences.get(item.threadId) ?? -1;
+      const tombstone = this.shellThreadTombstones.get(item.threadId) ?? -1;
+      if (eventSequence < currentSequence || eventSequence <= tombstone) return;
       this.shellThreads = this.shellThreads.filter(t => t.threadId !== item.threadId);
+      this.shellThreadSequences.delete(item.threadId);
+      this.shellThreadTombstones.set(item.threadId, eventSequence);
       this.syncThreadsToStore();
     } else if (kind === 'project.updated') {
       const p = record(item.project);
@@ -521,8 +612,14 @@ export class RpcBackend implements T3Backend {
     }
   }
 
-  private async attachSubscriptions(isReconnect: boolean): Promise<void> {
+  private async attachSubscriptions(
+    isReconnect: boolean,
+    expectedEpoch = this.connectEpoch,
+    expectedAttempt = this.transportAttemptGeneration,
+  ): Promise<void> {
     if (!this.rpc) return;
+    this.assertTransport(expectedEpoch, expectedAttempt);
+    const currentRpc = this.rpc;
     const shellPayload: Record<string, unknown> = {
       httpSnapshotFallback: true,
       requestCompletionMarker: true,
@@ -531,12 +628,14 @@ export class RpcBackend implements T3Backend {
       ...(isReconnect && this.shellSequence > 0 ? { afterSequence: this.shellSequence } : {}),
     };
     const shellHandle = this.rpc.subscribe('orchestration.subscribeShell', shellPayload, chunk => {
-      this.handleShellStreamItem(chunk);
+      if (!this.isCurrentTransport(expectedEpoch, expectedAttempt) || this.rpc !== currentRpc) return;
+      this.handleShellStreamItem(chunk, expectedEpoch, expectedAttempt);
     });
     void shellHandle.result.catch(() => undefined);
     this.shellSub = { unsubscribe: shellHandle.unsubscribe };
 
     const cfgHandle = this.rpc.subscribe('subscribeServerConfig', { usageLimitSources: true }, chunk => {
+      if (!this.isCurrentTransport(expectedEpoch, expectedAttempt) || this.rpc !== currentRpc) return;
       this.handleServerConfigStreamItem(chunk);
     });
     void cfgHandle.result.catch(() => undefined);
@@ -555,6 +654,7 @@ export class RpcBackend implements T3Backend {
     sub.resyncing = false;
     sub.bufferedDuringResync = [];
     const epoch = this.connectEpoch;
+    const attempt = this.transportAttemptGeneration;
     let unsubscribed = false;
     const afterSeq = sub.acc.detail?.lastSequence;
     const payload: Record<string, unknown> = {
@@ -566,6 +666,7 @@ export class RpcBackend implements T3Backend {
       ...(afterSeq !== undefined && afterSeq > 0 ? { afterSequence: afterSeq } : {}),
     };
     const handle = currentRpc.subscribe('orchestration.subscribeThread', payload, chunk => {
+      if (!this.isCurrentTransport(epoch, attempt) || this.rpc !== currentRpc) return;
       this.handleThreadChunk(sub, chunk);
     });
     const wrappedUnsub = () => {
@@ -577,7 +678,7 @@ export class RpcBackend implements T3Backend {
       if (
         unsubscribed
         || this.intentionalClose
-        || epoch !== this.connectEpoch
+        || !this.isCurrentTransport(epoch, attempt)
         || this.rpc !== currentRpc
         || currentRpc.isClosed
         || this.threadSubs.get(sub.threadId) !== sub
@@ -748,7 +849,8 @@ export class RpcBackend implements T3Backend {
       if (!this.intentionalClose && epoch === this.connectEpoch) {
         this.options.store?.setConnection('connected-rpc', this.capabilities);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof LifecycleSupersededError) return;
       if (!this.intentionalClose && epoch === this.connectEpoch) {
         this.scheduleReconnect(attempt + 1);
       }
@@ -756,15 +858,14 @@ export class RpcBackend implements T3Backend {
   }
 
   private async establishTransport(isReconnect: boolean, expectedEpoch = this.connectEpoch): Promise<void> {
+    const transportAttempt = ++this.transportAttemptGeneration;
     this.cleanupSocketAndSubs();
     const ticket = await this.mintWsTicket();
-    if (expectedEpoch !== this.connectEpoch) {
-      throw new Error('T3 RPC 连接已被取消或替代。');
-    }
+    this.assertTransport(expectedEpoch, transportAttempt);
     const rpc = await this.openRpcSocket(ticket);
-    if (expectedEpoch !== this.connectEpoch) {
+    if (!this.isCurrentTransport(expectedEpoch, transportAttempt)) {
       rpc.close();
-      throw new Error('T3 RPC 连接已被取消或替代。');
+      throw new LifecycleSupersededError(RPC_SUPERSEDED_MESSAGE);
     }
     this.rpc = rpc;
 
@@ -777,16 +878,13 @@ export class RpcBackend implements T3Backend {
 
     try {
       await Promise.all([
-        this.fetchShellSnapshot(isReconnect && this.shellSequence > 0 ? this.shellSequence : undefined),
-        this.getProviders(false),
+        this.fetchShellSnapshot(isReconnect && this.shellSequence > 0 ? this.shellSequence : undefined, expectedEpoch, transportAttempt),
+        this.getProviders(false, expectedEpoch, transportAttempt),
       ]);
-      if (expectedEpoch !== this.connectEpoch) {
-        this.cleanupSocketAndSubs();
-        throw new Error('T3 RPC 连接已被取消或替代。');
-      }
-      await this.attachSubscriptions(isReconnect);
+      this.assertTransport(expectedEpoch, transportAttempt);
+      await this.attachSubscriptions(isReconnect, expectedEpoch, transportAttempt);
     } catch (error) {
-      this.cleanupSocketAndSubs();
+      if (this.rpc === rpc) this.cleanupSocketAndSubs();
       throw error;
     }
   }
@@ -802,6 +900,8 @@ export class RpcBackend implements T3Backend {
     this.cleanupSocketAndSubs();
     this.shellLoaded = false;
     this.shellSequence = 0;
+    this.shellThreadSequences.clear();
+    this.shellThreadTombstones.clear();
     this.olderSettledInfo = undefined;
     this.shellProjectResolved = false;
     this.options.store?.setOlderSettled(undefined);
@@ -815,13 +915,13 @@ export class RpcBackend implements T3Backend {
       serverUrl: this.options.getSettings().serverUrl?.trim() || undefined,
       cliPath: this.options.getSettings().cliPath,
     });
-    this.remote = !isLoopbackOrigin(discovered.origin);
     if (epoch !== this.connectEpoch) {
       if (this.explicitDisconnect) {
         await this.clearAuth().catch(() => undefined);
       }
       throw new Error('T3 RPC 连接已被取消或替代。');
     }
+    this.remote = !isLoopbackOrigin(discovered.origin);
     this.server = discovered;
     this.serverCapabilities = this.server.capabilities;
     this.capabilities = toBackendCapabilities(this.serverCapabilities);
@@ -836,6 +936,7 @@ export class RpcBackend implements T3Backend {
     try {
       await this.establishTransport(false, epoch);
     } catch (error) {
+      this.assertEpoch(epoch);
       this.intentionalClose = true;
       if (this.reconnectTimer) {
         this.clearTimer(this.reconnectTimer);
@@ -845,7 +946,6 @@ export class RpcBackend implements T3Backend {
       throw error;
     }
     if (epoch !== this.connectEpoch || !this.rpc) {
-      this.cleanupSocketAndSubs();
       if (this.explicitDisconnect) {
         await this.clearAuth().catch(() => undefined);
       }
@@ -865,14 +965,17 @@ export class RpcBackend implements T3Backend {
     }
     this.cleanupSocketAndSubs();
     this.threadSubs.clear();
-    this.pendingCreateThreads.clear();
     this.olderSettledInfo = undefined;
     this.shellProjectResolved = false;
     this.options.store?.setOlderSettled(undefined);
     await this.clearAuth();
   }
 
-  async getProviders(refresh = false, expectedEpoch = this.connectEpoch): Promise<ProviderDescriptor[]> {
+  async getProviders(
+    refresh = false,
+    expectedEpoch = this.connectEpoch,
+    expectedAttempt = this.transportAttemptGeneration,
+  ): Promise<ProviderDescriptor[]> {
     if (!this.rpc) throw new Error('T3 RPC 尚未建立连接。');
     if (refresh && this.capabilities.supportsProviderRefresh) {
       await this.rpc.request('server.refreshProviders', {
@@ -882,7 +985,7 @@ export class RpcBackend implements T3Backend {
       }).result;
     }
     const raw = record(await this.rpc.request('server.getConfig', {}).result);
-    if (expectedEpoch !== this.connectEpoch) return this.providers;
+    this.assertTransport(expectedEpoch, expectedAttempt);
     this.providers = parseServerProviders(raw.providers);
     this.options.store?.setProviders(this.providers);
     return this.providers;
@@ -899,6 +1002,7 @@ export class RpcBackend implements T3Backend {
   async loadOlderThreads(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage> {
     if (!this.rpc) throw new Error('T3 RPC 尚未建立连接。');
     if (!this.resolvedProjectId) throw new Error('尚未解析当前 T3 项目，无法加载更早会话。');
+    const epoch = this.connectEpoch;
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 20)));
     const payload = {
       before: { settledAt: input.before, ...(input.threadId ? { threadId: input.threadId } : {}) },
@@ -906,11 +1010,8 @@ export class RpcBackend implements T3Backend {
       limit,
     };
     const result = await this.rpc.request('orchestration.getOlderSettledThreads', payload).result;
+    this.assertEpoch(epoch);
     const page = parseOlderSettledPage(result, this.resolvedProjectId);
-    const merged = new Map(this.shellThreads.map(t => [t.threadId, t] as const));
-    for (const thread of page.threads) merged.set(thread.threadId, thread);
-    this.shellThreads = [...merged.values()];
-    this.shellSequence = Math.max(this.shellSequence, page.snapshotSequence);
     const prev = this.olderSettledInfo;
     if (prev) {
       const last = page.threads.at(-1);
@@ -934,6 +1035,7 @@ export class RpcBackend implements T3Backend {
         } catch {
           // Keep the approximate decremented count when the count refresh fails.
         }
+        this.assertEpoch(epoch);
       }
       this.olderSettledInfo = {
         before: nextBefore,
@@ -942,6 +1044,17 @@ export class RpcBackend implements T3Backend {
         counts,
       };
     }
+    const merged = new Map(this.shellThreads.map(t => [t.threadId, t] as const));
+    for (const thread of page.threads) {
+      const currentSequence = this.shellThreadSequences.get(thread.threadId) ?? -1;
+      const tombstone = this.shellThreadTombstones.get(thread.threadId) ?? -1;
+      if (currentSequence > page.snapshotSequence || tombstone >= page.snapshotSequence) continue;
+      merged.set(thread.threadId, thread);
+      this.shellThreadSequences.set(thread.threadId, page.snapshotSequence);
+      this.shellThreadTombstones.delete(thread.threadId);
+    }
+    this.shellThreads = [...merged.values()];
+    this.shellSequence = Math.max(this.shellSequence, page.snapshotSequence);
     this.syncOlderSettledToStore();
     this.syncThreadsToStore();
     return page;
@@ -984,7 +1097,7 @@ export class RpcBackend implements T3Backend {
   }
 
   getPendingThreadIdForCommand(commandId: string): string | undefined {
-    return this.pendingCreateThreads.get(commandId);
+    return this.pendingCreateThreads.get(commandId)?.threadId;
   }
 
   async inspectPendingWrite(
@@ -1028,6 +1141,7 @@ export class RpcBackend implements T3Backend {
   }
 
   async sendMessage(input: SendMessageInput): Promise<{ threadId: string; runId?: string; sequence?: number }> {
+    const epoch = this.connectEpoch;
     const projectId = input.projectId.trim() || this.resolvedProjectId;
     if (!projectId) {
       throw new Error(this.remote
@@ -1037,27 +1151,53 @@ export class RpcBackend implements T3Backend {
 
     let threadId = input.threadId?.trim();
     if (!threadId) {
-      threadId = this.pendingCreateThreads.get(input.commandId) ?? this.randomId();
-      this.pendingCreateThreads.set(input.commandId, threadId);
-      const fallbackModel = this.options.getSettings();
-      const wireSel = input.modelSelection
-        ? toWireModelSelection(input.modelSelection)
-        : { instanceId: fallbackModel.provider, model: fallbackModel.model };
-      const title = (input.title ?? input.text).trim().replace(/\s+/g, ' ').slice(0, 80) || '新会话';
-      await this.dispatchCommand({
-        type: 'thread.create',
-        commandId: `${input.commandId}:create`,
-        threadId,
-        projectId,
-        title,
-        modelSelection: wireSel,
-        runtimeMode: input.runtimeMode ?? 'approval-required',
-        interactionMode: input.interactionMode ?? 'default',
-        branch: null,
-        worktreePath: null,
-        createdBy: 'user',
-        creationSource: 'web',
-      }, true);
+      const existingPending = this.pendingCreateThreads.get(input.commandId);
+      const currentIdentity = this.getConnectionIdentity();
+      let createCommitted = false;
+      if (existingPending) {
+        if (!currentIdentity
+          || existingPending.origin !== currentIdentity.origin
+          || existingPending.environmentId !== currentIdentity.environmentId
+          || (currentIdentity.projectId && existingPending.projectId !== currentIdentity.projectId)
+          || existingPending.projectId !== projectId) {
+          throw new Error(PENDING_THREAD_IDENTITY_MESSAGE);
+        }
+        threadId = existingPending.threadId;
+        createCommitted = existingPending.createCommitted;
+      } else {
+        threadId = this.randomId();
+        if (!currentIdentity) throw new Error('尚未建立 T3 RPC 服务身份，无法创建会话。');
+        this.pendingCreateThreads.set(input.commandId, {
+          threadId,
+          projectId,
+          origin: currentIdentity.origin,
+          environmentId: currentIdentity.environmentId,
+          createCommitted: false,
+        });
+      }
+      if (!createCommitted) {
+        const fallbackModel = this.options.getSettings();
+        const wireSel = input.modelSelection
+          ? toWireModelSelection(input.modelSelection)
+          : { instanceId: fallbackModel.provider, model: fallbackModel.model };
+        const title = (input.title ?? input.text).trim().replace(/\s+/g, ' ').slice(0, 80) || '新会话';
+        await this.dispatchCommand({
+          type: 'thread.create',
+          commandId: `${input.commandId}:create`,
+          threadId,
+          projectId,
+          title,
+          modelSelection: wireSel,
+          runtimeMode: input.runtimeMode ?? 'approval-required',
+          interactionMode: input.interactionMode ?? 'default',
+          branch: null,
+          worktreePath: null,
+          createdBy: 'user',
+          creationSource: 'web',
+        }, true);
+        const pending = this.pendingCreateThreads.get(input.commandId);
+        if (pending?.threadId === threadId) pending.createCommitted = true;
+      }
       if (input.onThreadReady) {
         try {
           await input.onThreadReady(threadId);
@@ -1067,6 +1207,7 @@ export class RpcBackend implements T3Backend {
       }
     }
 
+    this.assertEpoch(epoch);
     const result = await this.dispatchCommand({
       type: 'message.dispatch',
       commandId: input.commandId,

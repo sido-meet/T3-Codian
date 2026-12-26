@@ -19,6 +19,33 @@ const VALID_CMD = [
 ].join('\n');
 
 describe('auth', () => {
+  it('does not let an obsolete CLI renewal overwrite a newer pairing session', async () => {
+    let finishCli!: () => void;
+    let oauthCount = 0;
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.endsWith('/oauth/token')) {
+        oauthCount++;
+        const token = oauthCount === 1 ? 'tok-old' : 'tok-new';
+        return new Response(JSON.stringify({ token_type: 'Bearer', access_token: token, expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] }), { status: 200 });
+    });
+    const runCli = vi.fn(async () => new Promise<string>(resolve => {
+      finishCli = () => resolve(JSON.stringify({ token: 'tok-renewed', sessionId: 'sess-renewed' }));
+    }));
+    const auth = new T3AuthManager({ platform: 'linux', runCli, fetcher });
+
+    await auth.pairWithCode({ origin: 'http://127.0.0.1:3773', environmentId: 'env-1', pairingCode: 'old-code' });
+    const renewal = auth.renewOnUnauthorized({ origin: 'http://127.0.0.1:3773', environmentId: 'env-1', cliPath: '/usr/bin/t3' });
+    await vi.waitFor(() => expect(runCli).toHaveBeenCalledOnce());
+    await auth.pairWithCode({ origin: 'http://127.0.0.1:3773', environmentId: 'env-1', pairingCode: 'new-code' });
+    finishCli();
+    await renewal;
+
+    expect(auth.getCachedSession()?.token).toBe('tok-new');
+  });
+
   it('redacts Bearer, DPoP, URL auth query params, bare key=value pairs, and escaped/unescaped JSON credential keys', () => {
     const sample = 'Authorization: Bearer top.sec-1:abc% | DPoP dpop_2 | ws://127.0.0.1/ws?wsTicket=tk1&ticket=tk9&secret=sec1&refresh_token=rt1&code=cd2 | wsTicket=tkBare code=cdBare secret=bareS {"token":"secretVal","wsTicket":"wsJson"} \\"token\\":\\"escVal\\"';
     const redacted = redactSensitiveText(sample);

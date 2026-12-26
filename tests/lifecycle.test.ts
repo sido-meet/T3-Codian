@@ -54,12 +54,24 @@ describe('session lifecycle primitives', () => {
     expect(state.status).toBe('committed');
   });
 
-  it('keeps terminal transitions idempotent and exposes a superseded error', () => {
-    const token = createRequestToken(1, undefined, 'request-1', 'message-1');
-    const state = createRequestLifecycle(token);
-    const committed = reduceRequestLifecycle(state, { type: 'committed', token });
+  it.each(['committed', 'cancelled', 'failed'] as const)(
+    'keeps %s terminal after sending or an uncertain result', terminal => {
+      const token = createRequestToken(1, undefined, 'request-1', 'message-1');
+      const idle = createRequestLifecycle(token);
+      expect(reduceRequestLifecycle(idle, { type: terminal, token })).toBe(idle);
+      const sending = reduceRequestLifecycle(idle, { type: 'sending', token });
+      const uncertain = reduceRequestLifecycle(sending, { type: 'uncertain', token });
+      for (const from of [sending, uncertain]) {
+        const finished = reduceRequestLifecycle(from, { type: terminal, token });
+        expect(finished.status).toBe(terminal);
+        for (const type of ['sending', 'uncertain', 'committed', 'cancelled', 'failed'] as const) {
+          expect(reduceRequestLifecycle(finished, { type, token })).toBe(finished);
+        }
+      }
+    },
+  );
 
-    expect(reduceRequestLifecycle(committed, { type: 'committed', token })).toBe(committed);
+  it('exposes a superseded error', () => {
     expect(new LifecycleSupersededError()).toBeInstanceOf(Error);
     expect(new LifecycleSupersededError().name).toBe('LifecycleSupersededError');
   });

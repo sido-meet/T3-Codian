@@ -20,7 +20,161 @@ function makeSettings(overrides: Partial<BackendManagerSettings> = {}): BackendM
   };
 }
 
+function createRaceHarness(remote = false) {
+  const origin = remote ? 'https://t3.example.test' : 'http://127.0.0.1:3773';
+  const rpc = {
+    mode: 'rpc',
+    connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+    disconnect: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    getProviders: vi.fn(async () => []),
+    listThreads: vi.fn(async () => [{ threadId: 'current', title: 'Current', status: 'idle' }]),
+    sendMessage: vi.fn<RpcBackend['sendMessage']>().mockResolvedValue({ threadId: 'th' }),
+    inspectPendingWrite: vi.fn<RpcBackend['inspectPendingWrite']>(),
+    getPendingThreadIdForCommand: vi.fn(() => 'th'),
+  };
+  const cli = {
+    mode: 'cli',
+    connect: vi.fn(async () => CLI_BACKEND_CAPABILITIES),
+    disconnect: vi.fn(async () => undefined),
+    getProviders: vi.fn(async () => []),
+    listThreads: vi.fn(async () => []),
+  };
+  const manager = new T3BackendManager({
+    getSettings: () => makeSettings({ serverUrl: origin }),
+    rpcBackend: rpc as unknown as RpcBackend,
+    cliBackend: cli as unknown as CliBackend,
+    discoverFn: async () => ({
+      origin, environmentId: 'env', serverVersion: '0.1.13', orchestrationProtocolVersion: 2, capabilities: {},
+    }),
+    auth: { pairWithCode: vi.fn(async () => undefined) } as unknown as T3AuthManager,
+  });
+  return { manager, rpc, cli, store: manager.store };
+}
+
 describe('T3BackendManager', () => {
+  it('refuses to inspect or replay an uncertain RPC write after the service identity changes', async () => {
+    let identity = { origin: 'https://service-a.example.test', environmentId: 'env-a' };
+    const inspect = vi.fn<RpcBackend['inspectPendingWrite']>().mockResolvedValue('missing');
+    const send = vi.fn<RpcBackend['sendMessage']>().mockRejectedValueOnce(new UncertainWriteError('lost acknowledgement'));
+    const rpc = {
+      mode: 'rpc' as const,
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      sendMessage: send,
+      inspectPendingWrite: inspect,
+      getConnectionIdentity: vi.fn(() => identity),
+      getPendingThreadIdForCommand: vi.fn(() => undefined),
+    };
+    const cli = {
+      mode: 'cli' as const,
+      connect: vi.fn(async () => CLI_BACKEND_CAPABILITIES),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    };
+    const manager = new T3BackendManager({
+      getSettings: () => makeSettings({ serverUrl: identity.origin }),
+      rpcBackend: rpc as unknown as RpcBackend,
+      cliBackend: cli as unknown as CliBackend,
+    });
+    await manager.connect('/repo');
+    await expect(manager.sendMessage({ projectId: 'project-a', commandId: 'cmd-a', messageId: 'msg-a', text: 'once' }))
+      .rejects.toBeInstanceOf(UncertainWriteError);
+
+    identity = { origin: 'https://service-b.example.test', environmentId: 'env-b' };
+    await manager.retryRpc();
+    await expect(manager.retryPendingDispatch('cmd-a')).rejects.toThrow('服务身份');
+    expect(inspect).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    await manager.dispose();
+  });
+
+  it.each(['dispose', 'local failure', 'remote failure', 'remote pairing'] as const)(
+    'keeps the replacement connection when %s finishes disconnecting late', async operation => {
+      const { manager, rpc, cli, store } = createRaceHarness(operation.startsWith('remote'));
+      await manager.connect('/first');
+      let finishDisconnect!: () => void;
+      rpc.disconnect.mockImplementationOnce(() => new Promise<void>(resolve => { finishDisconnect = resolve; }));
+      if (operation !== 'dispose') rpc.connect.mockRejectedValueOnce(new Error('old RPC failed'));
+      const old = operation === 'dispose' ? manager.dispose()
+        : operation === 'remote pairing' ? manager.pairWithCode('test-code') : manager.retryRpc();
+      await vi.waitFor(() => expect(rpc.disconnect).toHaveBeenCalledTimes(1));
+      await manager.connect('/new');
+      finishDisconnect();
+      if (operation === 'dispose') await old;
+      else await expect(old).rejects.toBeInstanceOf(LifecycleSupersededError);
+      expect(cli.connect).not.toHaveBeenCalled();
+      expect(manager.getResolvedWorkspaceRoot()).toBe('/new');
+      expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
+      expect(store.getSnapshot().threads.map(t => t.threadId)).toEqual(['current']);
+    },
+  );
+
+  it.each(['replaced', 'cleared', 'disposed'] as const)(
+    'ignores a late uncertain result for a %s pending dispatch', async action => {
+      const { manager, rpc, store } = createRaceHarness();
+      await manager.connect('/repo');
+      const input = { projectId: 'p', threadId: 'th', commandId: 'cmd', messageId: 'old', text: 'old' };
+      let fail!: (reason: Error) => void;
+      rpc.sendMessage.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+      const first = manager.sendMessage(input);
+      let finish!: (result: { threadId: string }) => void;
+      let second;
+      if (action === 'replaced') {
+        rpc.sendMessage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        second = manager.sendMessage({ ...input, messageId: 'new', text: 'new' });
+      } else if (action === 'disposed') {
+        await manager.dispose();
+      } else {
+        store.clearPendingDispatch('cmd');
+      }
+      const current = store.getSnapshot().pendingDispatches.get('cmd');
+      fail(new UncertainWriteError('lost acknowledgement'));
+      await expect(first).rejects.toBeInstanceOf(UncertainWriteError);
+      expect(store.getSnapshot().pendingDispatches.get('cmd')).toBe(current);
+      if (second) {
+        finish({ threadId: 'th' });
+        await second;
+      }
+      expect(store.getSnapshot().pendingDispatches.size).toBe(0);
+    },
+  );
+
+  it.each(['committed', 'thread-only', 'missing'] as const)(
+    'discards a %s inspection from a superseded RPC connection', async status => {
+      const { manager, rpc, store } = createRaceHarness();
+      await manager.connect('/repo');
+      rpc.sendMessage.mockRejectedValueOnce(new UncertainWriteError('lost acknowledgement'));
+      await expect(manager.sendMessage({
+        projectId: 'p', threadId: 'th', commandId: 'cmd', messageId: 'msg', text: 'only once',
+      })).rejects.toBeInstanceOf(UncertainWriteError);
+      const pending = store.getSnapshot().pendingDispatches.get('cmd');
+      let finishInspect!: (result: typeof status) => void;
+      rpc.inspectPendingWrite.mockImplementationOnce(() => new Promise(resolve => { finishInspect = resolve; }));
+      const retry = manager.retryPendingDispatch('cmd');
+      expect(rpc.inspectPendingWrite).toHaveBeenCalledWith('th', 'msg');
+      await manager.retryRpc();
+      finishInspect(status);
+      await expect(retry).rejects.toBeInstanceOf(LifecycleSupersededError);
+      expect(store.getSnapshot().pendingDispatches.get('cmd')).toBe(pending);
+      expect(rpc.sendMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not retry a dispatch while its original send is still in flight', async () => {
+    const { manager, rpc } = createRaceHarness();
+    await manager.connect('/repo');
+    let finish!: (result: { threadId: string }) => void;
+    rpc.sendMessage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const sending = manager.sendMessage({ projectId: 'p', commandId: 'cmd', messageId: 'msg', text: 'once' });
+    await expect(manager.retryPendingDispatch('cmd')).rejects.toThrow('发送中');
+    expect(rpc.sendMessage).toHaveBeenCalledTimes(1);
+    finish({ threadId: 'th' });
+    await sending;
+  });
+
   it('does not let an older connect completion replace a newer connection generation', async () => {
     const store = new T3Store();
     const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsLiveCatalog: true, supportsStreaming: true };

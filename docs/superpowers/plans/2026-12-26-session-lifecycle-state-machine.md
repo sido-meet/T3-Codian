@@ -148,3 +148,25 @@
 - [ ] **Step 4: Request an independent code review**
 
   Review the complete branch against Issue #112, the design doc, and this plan. Resolve any high or medium findings before creating a PR.
+
+### 第一阶段复核计划
+
+1. 将 PR #111 已审查的侧栏历史刷新及重试测试修复同步到本分支，保持提交可追溯。复核 `tests/sidebar-view.test.ts` 的关闭、重连和草稿恢复用例。
+2. 在 `tests/backend-manager.test.ts` 暂停断开连接，先完成下一次连接，再结束旧清理。验收要求为当前连接和列表不变，旧失败不再启动 CLI 或覆盖远程状态。只有复现后才修改 `src/t3/backend-manager.ts`。
+3. 在同一测试文件控制发送和服务端核查的完成顺序。旧请求不得复活已清空的记录、覆盖同命令的新消息，或根据上一次连接的核查结果清除、重放消息。正常重试继续复用原消息 ID。按失败用例收紧管理器和 `src/t3/store.ts` 的条件更新。
+4. 在 `tests/rpc-backend.test.ts` 用可控的目录解析、RPC 请求、订阅和连接替换验证传输层。新连接的 socket、项目根目录和历史游标应保持有效。旧连接的分步发送不得继续在新连接上执行。只修复有回归用例证明的 `src/t3/rpc-backend.ts` 异步边界。
+5. 运行双平台完整门禁，确保生产包小于 294,912 B。更新 `docs/STATUS.md` 和 PR #113 实际验证数据，独立审查通过后推送。错误分类、审批恢复与控制器迁移仍属后续工作。
+
+### 第一期复审验收
+
+- 用 `tests/rpc-backend.test.ts` 的模拟传输复现首条消息等待确认期间切换 CLI、切换服务再重试、两次自动重连先后完成和分页期间收到实时更新。管理器、RPC 与 Store 必须保留待核查线程 ID，仅允许在原服务、环境和项目核查重试。稳定连接只能有一份 shell 订阅，已删除或更新的会话不能被较早的分页结果还原。
+- 用 `tests/auth.test.ts` 和 `tests/rpc-backend.test.ts` 控制会话续签、配对和断开的顺序，验证 `src/t3/auth.ts` 的旧操作不能替换新会话或复活已清空的会话。只用内存夹具，不改配对协议或授权策略。
+- 在 `tests/lifecycle.test.ts` 验证发送中及未确认状态均可进入已完成、已取消、失败三个终态，且所有后续事件保持终态。维护默认超时和现有体积门禁。
+
+### 第一期复审执行记录（2026-12-26）
+
+- [x] 为待确认线程、服务身份、并发传输尝试、鉴权续签和历史分页实时事件补充稳定失败回归测试。
+- [x] 完成 `RpcBackend`、`T3BackendManager`、`T3AuthManager` 和历史 shell 合并逻辑修复，保留同服务重试并阻止跨服务重放。
+- [x] 运行 44 个测试文件、610 条测试，语句覆盖率 89.26%；类型检查、lint、生产构建、密钥扫描和生产依赖审计通过。
+- [x] 独立只读复审完成，未发现 blocker 或 major；复审者复跑 typecheck、全量测试和 `git diff --check` 均通过。
+- [ ] 提交并推送 PR #113。合并仍由用户执行。

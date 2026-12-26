@@ -130,7 +130,9 @@ function defaultRunCli(
 export class T3AuthManager {
   private session?: AuthSession;
   private inflight?: Promise<AuthSession>;
+  private inflightGeneration = 0;
   private lastFailureAt?: number;
+  private sessionOperationGeneration = 0;
 
   constructor(private readonly deps: AuthDeps = {}) {}
 
@@ -186,12 +188,12 @@ export class T3AuthManager {
     return defaultRunCli(cliPath, args, this.deps, timeoutMs);
   }
 
-  async ensureSession(options: {
+  private async ensureSessionForOperation(options: {
     origin: string;
     environmentId: string;
     cliPath?: string;
     t3Home?: string;
-  }): Promise<AuthSession> {
+  }, operation: number): Promise<AuthSession> {
     const origin = validateServerOrigin(options.origin);
     if (this.session && this.isUsable(this.session, origin, options.environmentId)) {
       return this.session;
@@ -199,7 +201,7 @@ export class T3AuthManager {
     if (!isLoopbackOrigin(origin)) {
       throw new Error('远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。');
     }
-    if (this.inflight) return this.inflight;
+    if (this.inflight && this.inflightGeneration === operation) return this.inflight;
     if (this.lastFailureAt !== undefined && this.now() - this.lastFailureAt < FAILURE_COOLDOWN_MS) {
       throw new Error('短期会话签发冷却中，请稍后重试。');
     }
@@ -238,18 +240,31 @@ export class T3AuthManager {
         expiresAt,
         issuedByCli: true,
       };
-      this.session = next;
-      this.lastFailureAt = undefined;
-      return next;
+      if (operation === this.sessionOperationGeneration) {
+        this.session = next;
+        this.lastFailureAt = undefined;
+      }
+      return this.session ?? next;
     })().catch(error => {
+      if (operation !== this.sessionOperationGeneration && this.session) return this.session;
       this.lastFailureAt = this.now();
       throw new Error(redactSensitiveText(error instanceof Error ? error.message : 'T3 自动鉴权失败。'));
     }).finally(() => {
-      this.inflight = undefined;
+      if (this.inflightGeneration === operation) this.inflight = undefined;
     });
 
     this.inflight = work;
+    this.inflightGeneration = operation;
     return work;
+  }
+
+  async ensureSession(options: {
+    origin: string;
+    environmentId: string;
+    cliPath?: string;
+    t3Home?: string;
+  }): Promise<AuthSession> {
+    return this.ensureSessionForOperation(options, this.sessionOperationGeneration);
   }
 
   /** Exchanges a user-supplied one-time pairing code via `POST /oauth/token` and keeps the token strictly in memory. */
@@ -258,6 +273,7 @@ export class T3AuthManager {
     environmentId: string;
     pairingCode: string;
   }): Promise<AuthSession> {
+    const operation = ++this.sessionOperationGeneration;
     const origin = validateServerOrigin(options.origin);
     const code = options.pairingCode.trim();
     if (!code) throw new Error('请输入配对码。');
@@ -296,9 +312,11 @@ export class T3AuthManager {
         expiresAt: verified.expiresAt ?? (ttlMs ? this.now() + ttlMs : undefined),
         issuedByCli: false,
       };
-      this.session = next;
-      this.lastFailureAt = undefined;
-      return next;
+      if (operation === this.sessionOperationGeneration) {
+        this.session = next;
+        this.lastFailureAt = undefined;
+      }
+      return this.session ?? next;
     } catch (error) {
       throw new Error(redactSensitiveText(error instanceof Error ? error.message : '配对码兑换失败。'), { cause: error });
     }
@@ -310,15 +328,17 @@ export class T3AuthManager {
     cliPath?: string;
     t3Home?: string;
   }): Promise<AuthSession> {
+    const operation = ++this.sessionOperationGeneration;
     const prev = this.session;
     this.session = undefined;
     if (prev?.issuedByCli && prev.sessionId && options.cliPath) {
       void this.revokeCliSession(options.cliPath, prev.sessionId, options.t3Home);
     }
-    return this.ensureSession(options);
+    return this.ensureSessionForOperation(options, operation);
   }
 
   async revokeAndClear(cliPath?: string, t3Home?: string): Promise<void> {
+    this.sessionOperationGeneration++;
     const prev = this.session;
     this.session = undefined;
     if (prev?.issuedByCli && prev.sessionId && cliPath) {

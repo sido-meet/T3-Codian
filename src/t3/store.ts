@@ -19,6 +19,8 @@ export interface PendingDispatch {
   runtimeMode?: string;
   modelSelection?: BackendModelSelection;
   interactionMode?: 'default' | 'plan';
+  backendOrigin?: string;
+  backendEnvironmentId?: string;
   status: 'sending' | 'uncertain';
   createdAt: number;
   token?: RequestToken;

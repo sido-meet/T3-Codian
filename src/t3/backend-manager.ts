@@ -26,6 +26,8 @@ import {
   LifecycleSupersededError,
 } from './lifecycle';
 
+const PENDING_DISPATCH_IDENTITY_MESSAGE = '待确认消息属于另一 T3 服务身份或项目，已阻止重试。';
+
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
   backendPreference?: 'auto' | 'cli';
@@ -179,6 +181,12 @@ export class T3BackendManager {
     const remote = this.isRemoteServer();
 
     if (settings.backendPreference === 'cli') {
+      // A prior RPC connection (including an unfinished handshake) can publish
+      // shell updates directly to the store, independently of activeBackend.
+      if (this.activeBackend === this.rpcBackend || this.rpcBackend.getConnectionEpoch?.()) {
+        await this.rpcBackend.disconnect().catch(() => undefined);
+        this.assertCurrentGeneration(generation);
+      }
       if (remote) {
         const msg = '远程 T3 Code 服务必须使用 RPC 模式，请将「后端连接模式」改为「RPC 优先 + CLI 降级」。';
         this.activeBackend = this.rpcBackend;
@@ -193,6 +201,7 @@ export class T3BackendManager {
     } catch (rpcErr) {
       this.assertCurrentGeneration(generation);
       await this.rpcBackend.disconnect().catch(() => undefined);
+      this.assertCurrentGeneration(generation);
       const rpcReason = redactSensitiveText(rpcErr instanceof Error ? rpcErr.message : '无法连接本地 T3 Code RPC 服务。');
       if (remote) {
         this.activeBackend = this.rpcBackend;
@@ -266,6 +275,7 @@ export class T3BackendManager {
       } catch (error) {
         this.assertCurrentGeneration(generation);
         await this.rpcBackend.disconnect().catch(() => undefined);
+        this.assertCurrentGeneration(generation);
         const msg = redactSensitiveText(error instanceof Error ? error.message : '无法连接远程 T3 Code 服务。');
         this.activeBackend = this.rpcBackend;
         this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
@@ -349,6 +359,9 @@ export class T3BackendManager {
     const effectiveRuntimeMode = existingThread
       ? (storeThread?.runtimeMode ?? input.knownRuntimeMode)
       : (input.runtimeMode ?? input.knownRuntimeMode);
+    const backendIdentity = targetBackend === this.rpcBackend
+      ? this.rpcBackend.getConnectionIdentity?.()
+      : undefined;
 
     this.store.upsertPendingDispatch({
       commandId: input.commandId,
@@ -360,6 +373,8 @@ export class T3BackendManager {
       runtimeMode: effectiveRuntimeMode,
       modelSelection: input.modelSelection,
       interactionMode: input.interactionMode,
+      ...(backendIdentity?.origin ? { backendOrigin: backendIdentity.origin } : {}),
+      ...(backendIdentity?.environmentId ? { backendEnvironmentId: backendIdentity.environmentId } : {}),
       status: 'sending',
       createdAt: this.now(),
       token: requestToken,
@@ -371,20 +386,12 @@ export class T3BackendManager {
       return result;
     } catch (error) {
       if (error instanceof UncertainWriteError) {
-        const createdThreadId = this.rpcBackend.getPendingThreadIdForCommand(input.commandId);
+        const pending = this.store.getSnapshot().pendingDispatches.get(input.commandId);
+        if (!pending?.token || !isCurrentRequest(pending.token, requestToken)) throw error;
         this.store.upsertPendingDispatch({
-          commandId: input.commandId,
-          messageId: input.messageId,
-          threadId: input.threadId ?? createdThreadId,
-          createdNewThread: flags.createdNewThread,
-          projectId: input.projectId,
-          text: input.text,
-          runtimeMode: effectiveRuntimeMode,
-          modelSelection: input.modelSelection,
-          interactionMode: input.interactionMode,
+          ...pending,
+          threadId: input.threadId ?? this.rpcBackend.getPendingThreadIdForCommand(input.commandId),
           status: 'uncertain',
-          createdAt: this.now(),
-          token: requestToken,
         });
         throw error;
       }
@@ -403,7 +410,7 @@ export class T3BackendManager {
     const commandId = input.commandId ?? this.randomId();
     const messageId = input.messageId ?? this.randomId();
     const priorPending = this.store.getSnapshot().pendingDispatches.get(commandId);
-    if (priorPending?.status === 'uncertain' && this.activeBackend.mode !== 'rpc') {
+    if (priorPending?.status === 'uncertain' && this.activeBackend !== this.rpcBackend) {
       throw new Error('当前处于 CLI 降级模式，禁止通过 CLI 重放未确认的 RPC 消息；请先恢复 RPC 连接。');
     }
     return this.executeSend(
@@ -422,11 +429,19 @@ export class T3BackendManager {
     if (!pending) {
       throw new Error('未找到需要重试的待确认发送记录。');
     }
-    const pendingToken = pending.token;
-    if (this.activeBackend !== this.rpcBackend || this.activeBackend.mode !== 'rpc') {
+    if (pending.status === 'sending') throw new Error('消息仍在发送中，请等待发送结果。');
+    const generation = this.connectionGeneration;
+    if (this.activeBackend !== this.rpcBackend) {
       throw new Error('当前处于 CLI 降级模式，禁止通过 CLI 重放未确认的 RPC 消息；请先恢复 RPC 连接。');
     }
-
+    const currentIdentity = this.rpcBackend.getConnectionIdentity?.();
+    if (
+      (pending.backendOrigin && currentIdentity?.origin !== pending.backendOrigin)
+      || (pending.backendEnvironmentId && currentIdentity?.environmentId !== pending.backendEnvironmentId)
+      || (currentIdentity?.projectId && pending.projectId !== currentIdentity.projectId)
+    ) {
+      throw new Error(PENDING_DISPATCH_IDENTITY_MESSAGE);
+    }
     let status: 'committed' | 'thread-only' | 'missing' | 'unknown' = 'missing';
     if (pending.threadId) {
       if (typeof this.rpcBackend.inspectPendingWrite === 'function') {
@@ -436,10 +451,14 @@ export class T3BackendManager {
           ? 'committed'
           : 'thread-only';
       }
+      this.assertCurrentGeneration(generation);
+      // Every replacement has a distinct store entry, even when a retry reuses both IDs.
+      if (this.store.getSnapshot().pendingDispatches.get(commandId) !== pending) throw new LifecycleSupersededError();
+      if (this.activeBackend !== this.rpcBackend) {
+        throw new Error('等待校验期间 RPC 连接已断开，已阻止降级重发。');
+      }
       if (status === 'committed') {
-        const currentPending = this.store.getSnapshot().pendingDispatches.get(commandId);
-        if (pendingToken && (!currentPending?.token || !isCurrentRequest(currentPending.token, pendingToken))) throw new LifecycleSupersededError();
-        if (pendingToken) this.store.clearPendingDispatchIfCurrent(pendingToken);
+        if (pending.token) this.store.clearPendingDispatchIfCurrent(pending.token);
         else this.store.clearPendingDispatch(commandId);
         await this.refreshThreads().catch(() => undefined);
         return { threadId: pending.threadId, deduplicated: true };
@@ -448,12 +467,6 @@ export class T3BackendManager {
         throw new Error('无法核对服务端消息状态，请稍后重试。');
       }
     }
-
-    if (this.activeBackend !== this.rpcBackend || this.activeBackend.mode !== 'rpc') {
-      throw new Error('等待校验期间 RPC 连接已断开，已阻止降级重发。');
-    }
-    const currentPending = this.store.getSnapshot().pendingDispatches.get(commandId);
-    if (pendingToken && (!currentPending?.token || !isCurrentRequest(currentPending.token, pendingToken))) throw new LifecycleSupersededError();
 
     const replayThreadId = status === 'missing' ? undefined : pending.threadId;
     const res = await this.executeSend(
@@ -508,10 +521,11 @@ export class T3BackendManager {
     this.beginConnectionGeneration();
     this.vaultPath = '';
     this.resolvedServerRoot = undefined;
+    // Reset our own state before asynchronous cleanup can overlap a new connect().
+    this.store.reset(true);
     await Promise.allSettled([
       this.rpcBackend.disconnect(),
       this.cliBackend.disconnect(),
     ]);
-    this.store.reset(true);
   }
 }
