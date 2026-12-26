@@ -99,7 +99,8 @@ export class T3BackendManager {
   private async handleRpcDropped(reason: string): Promise<void> {
     if (this.activeBackend !== this.rpcBackend) return;
     const generation = this.connectionGeneration;
-    await this.rpcBackend.disconnect().catch(() => undefined);
+    // RpcBackend has already cleaned up its exhausted transport. Calling
+    // disconnect here could invalidate a newer connect() using the same instance.
     if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
     if (this.isRemoteServer()) {
       // Remote servers authenticated with a one-time pairing code; local CLI
