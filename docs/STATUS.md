@@ -1,5 +1,13 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-26 — 连接与会话生命周期第一阶段（Issue #112）
+
+- **状态**：已完成第一阶段实现与本地测试，分支为 `refactor/112-session-lifecycle`，尚未创建 PR，合并由用户执行。
+- **实现**：新增纯函数 lifecycle generation、request token 和请求状态转移模型；`T3BackendManager` 现在会拒绝过期连接完成结果并使 `dispose()` 失效所有未完成连接；`T3Store` 会忽略旧 token 对 pending dispatch 的覆盖和终态清理。
+- **设计记录**：[ADR-0011](adr/0011-session-lifecycle-state-machine.md)、[设计文档](superpowers/specs/2026-12-26-session-lifecycle-design.md)、[实施计划](superpowers/plans/2026-12-26-session-lifecycle-state-machine.md)。
+- **验证**：新增 lifecycle、并发连接和旧 dispatch 完成回归测试。当前 `npm test` 已通过（44 个测试文件、576 条测试）。完整 lint、typecheck、coverage、build、secret scan 和独立审查仍待本阶段交付前执行。
+- **待办**：完成完整门禁，独立审查后再决定是否推送和创建 PR。第二阶段再迁移错误分类、审批恢复和草稿/上下文切换。
+
 # 2026-12-26 — 后续交互与可访问性优化（Issue #101–#110）
 
 - **状态**：已完成实现、本地验证和独立只读代码审查，已推送分支并创建 [PR #111](https://github.com/sido-meet/T3-Codian/pull/111)，合并由用户执行。
