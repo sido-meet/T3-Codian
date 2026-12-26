@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 
 type WorkspaceStat = { isDirectory: () => boolean };
 
@@ -37,6 +37,8 @@ export async function resolveAccessibleWorkspacePath(
   try {
     return await realpathFn(trimmed);
   } catch {
-    return resolve(trimmed);
+    // Preserve the caller's path spelling. This matters for Windows paths
+    // when the fallback runs on another platform during tests or tooling.
+    return trimmed;
   }
 }

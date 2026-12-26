@@ -5,6 +5,7 @@
 - **状态**：已完成实现、本地验证和独立只读代码审查，已推送分支并创建 [PR #111](https://github.com/sido-meet/T3-Codian/pull/111)，合并由用户执行。
 - **Issue 与实现**：模型筛选空状态提供清除动作（#101）；历史回复显示结果计数、清除筛选并支持复制（#102、#110）；审批响应在请求期间幂等且禁用重复操作（#103）；Context Pack 生成前也可清空引用（#104）；上下文预算显示可读百分比、90% 预警和超限状态（#105）；`@` 正文搜索提示最近 120 篇笔记范围（#106）；空历史提供开始新会话入口（#107）；运行计时器补充 `status`、实时播报和完成状态（#108）；历史会话展示后端标签（#109）。
 - **测试与门禁**：新增 8 个侧栏回归用例覆盖全部 10 个 Issue。`npm run typecheck` 通过，`npm run lint` 通过，`npm run lint:obsidian` 通过（保留 `src/settings-tab.ts:6` 的既有设置搜索 warning），`npm test` 通过（43 个测试文件、568 条测试），`npm run test:coverage` 通过（全局语句覆盖率 88.97%），`npm run build` 通过（`main.js` 287,735 B，bundle 校验通过），`npm run scan:secrets` 通过（0 violation）。
+- **CI 修复**：修正 `realpath` 失败时的工作区回退，保留已验证的原始路径，避免 Linux runner 将 Windows 路径错误拼接到当前目录。
 
 # 2026-12-25 — Windows 工作区访问修复
 
