@@ -6,6 +6,7 @@ import {
   type ProviderDescriptor,
   type ThreadDetail,
 } from './backend';
+import { isCurrentRequest, type RequestToken } from './lifecycle';
 import type { CliThread } from './cli';
 
 export interface PendingDispatch {
@@ -20,6 +21,7 @@ export interface PendingDispatch {
   interactionMode?: 'default' | 'plan';
   status: 'sending' | 'uncertain';
   createdAt: number;
+  token?: RequestToken;
 }
 
 export interface StoreOlderSettled {
@@ -110,6 +112,14 @@ export class T3Store {
 
   upsertPendingDispatch(pending: PendingDispatch): void {
     const next = new Map(this.state.pendingDispatches);
+    const previous = next.get(pending.commandId);
+    if (
+      previous?.token
+      && pending.token
+      && previous.token.generation > pending.token.generation
+    ) {
+      return;
+    }
     next.set(pending.commandId, pending);
     this.commit({ pendingDispatches: next });
   }
@@ -119,6 +129,15 @@ export class T3Store {
     const next = new Map(this.state.pendingDispatches);
     next.delete(commandId);
     this.commit({ pendingDispatches: next });
+  }
+
+  clearPendingDispatchIfCurrent(token: RequestToken): boolean {
+    const pending = this.state.pendingDispatches.get(token.requestId);
+    if (!pending?.token || !isCurrentRequest(pending.token, token)) return false;
+    const next = new Map(this.state.pendingDispatches);
+    next.delete(token.requestId);
+    this.commit({ pendingDispatches: next });
+    return true;
   }
 
   reset(clearDispatches = false): void {

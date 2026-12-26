@@ -19,6 +19,7 @@
 | [0008](0008-knowledge-skills-installation.md) | Obsidian 知识工作 Skills 的打包与安装边界 | **Accepted** | 2026-12-18 |
 | [0009](0009-bundle-budget-288kib.md) | 生产包体积门禁从 256 KiB 调整为 288 KiB | **Accepted** | 2026-12-20 |
 | [0010](0010-t3-code-backend-adaptation-direction.md) | 坚持 T3 Code 作为 Agent 后端，插件专注 Obsidian 适配层与远程/后台服务接入方向 | **Accepted** | 2026-12-20 |
+| [0011](0011-session-lifecycle-state-machine.md) | 渐进式连接与会话生命周期状态模型 | **Proposed** | 2026-12-26 |
 
 ---
 

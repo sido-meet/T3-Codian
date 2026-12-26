@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
-import { CLI_BACKEND_CAPABILITIES, type BackendCapabilities } from '../src/t3/backend';
+import { CLI_BACKEND_CAPABILITIES, type BackendCapabilities, type BackendEvent } from '../src/t3/backend';
 import { T3BackendManager, type BackendManagerSettings } from '../src/t3/backend-manager';
 import { CliBackend } from '../src/t3/cli-backend';
 import { RpcBackend, UncertainWriteError } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
+import { LifecycleSupersededError } from '../src/t3/lifecycle';
+import type { DiscoveredServer } from '../src/t3/discovery';
 
 function makeSettings(overrides: Partial<BackendManagerSettings> = {}): BackendManagerSettings {
   return {
@@ -19,6 +21,253 @@ function makeSettings(overrides: Partial<BackendManagerSettings> = {}): BackendM
 }
 
 describe('T3BackendManager', () => {
+  it('does not let an older connect completion replace a newer connection generation', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsLiveCatalog: true, supportsStreaming: true };
+    const pendingConnects: Array<{ resolve: (caps: BackendCapabilities) => void; path: string }> = [];
+    let resolvedRoot = '';
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn((path: string) => new Promise<BackendCapabilities>(resolve => {
+        pendingConnects.push({ resolve, path });
+      })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => resolvedRoot),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings(),
+      store,
+      rpcBackend,
+      cliBackend,
+    });
+
+    const first = mgr.connect('E:\\FirstVault');
+    await vi.waitFor(() => expect(pendingConnects).toHaveLength(1));
+    const second = mgr.connect('E:\\SecondVault');
+    await vi.waitFor(() => expect(pendingConnects).toHaveLength(2));
+
+    resolvedRoot = pendingConnects[1].path;
+    pendingConnects[1].resolve(rpcCaps);
+    await second;
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\SecondVault');
+
+    resolvedRoot = pendingConnects[0].path;
+    pendingConnects[0].resolve(rpcCaps);
+    await expect(first).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\SecondVault');
+    expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
+  });
+
+  it('invalidates a pending connect when disposed before it completes', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' };
+    let resolveConnect!: (caps: BackendCapabilities) => void;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(() => new Promise<BackendCapabilities>(resolve => { resolveConnect = resolve; })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => 'E:\\DisposedVault'),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), store, rpcBackend, cliBackend });
+
+    const pending = mgr.connect('E:\\DisposedVault');
+    await vi.waitFor(() => expect(rpcBackend.connect).toHaveBeenCalledTimes(1));
+    await mgr.dispose();
+    resolveConnect(rpcCaps);
+
+    await expect(pending).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(store.getSnapshot().connectionPhase).toBe('idle');
+    expect(mgr.getResolvedWorkspaceRoot()).toBeUndefined();
+  });
+
+  it('does not let an older send completion clear a newer pending dispatch with the same command id', async () => {
+    const store = new T3Store();
+    const sendResolvers: Array<(result: { threadId: string }) => void> = [];
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      sendMessage: vi.fn(() => new Promise<{ threadId: string }>(resolve => { sendResolvers.push(resolve); })),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => 'E:\\Vault'),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), store, rpcBackend, cliBackend });
+
+    await mgr.connect('E:\\Vault');
+    const first = mgr.sendMessage({
+      projectId: 'proj-1',
+      threadId: 'thread-1',
+      commandId: 'cmd-shared',
+      messageId: 'msg-old',
+      text: 'old',
+    });
+    await vi.waitFor(() => expect(sendResolvers).toHaveLength(1));
+
+    await mgr.connect('E:\\Vault');
+    const second = mgr.sendMessage({
+      projectId: 'proj-1',
+      threadId: 'thread-1',
+      commandId: 'cmd-shared',
+      messageId: 'msg-new',
+      text: 'new',
+    });
+    await vi.waitFor(() => expect(sendResolvers).toHaveLength(2));
+    expect(store.getSnapshot().pendingDispatches.get('cmd-shared')?.messageId).toBe('msg-new');
+
+    sendResolvers[0]({ threadId: 'thread-1' });
+    await first;
+    expect(store.getSnapshot().pendingDispatches.get('cmd-shared')?.messageId).toBe('msg-new');
+
+    sendResolvers[1]({ threadId: 'thread-1' });
+    await second;
+    expect(store.getSnapshot().pendingDispatches.has('cmd-shared')).toBe(false);
+  });
+
+  it('rejects provider refresh results from a superseded connection', async () => {
+    let resolveRefresh!: (providers: []) => void;
+    let providerCalls = 0;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => {
+        providerCalls += 1;
+        if (providerCalls === 2) return new Promise<[]>(resolve => { resolveRefresh = resolve; });
+        return [];
+      }),
+      listThreads: vi.fn(async () => []),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), rpcBackend, cliBackend });
+
+    await mgr.connect('E:\\Vault');
+    const refresh = mgr.refreshProviders();
+    await vi.waitFor(() => expect(providerCalls).toBe(2));
+    await mgr.connect('E:\\Vault-2');
+    resolveRefresh([]);
+
+    await expect(refresh).rejects.toBeInstanceOf(LifecycleSupersededError);
+  });
+
+  it('drops stale CLI thread detail events after a new connection starts', async () => {
+    let cliListener!: (event: BackendEvent) => void;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async () => ({ unsubscribe: () => undefined })),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      openThread: vi.fn(async (_threadId: string, listener: (event: BackendEvent) => void) => {
+        cliListener = listener;
+        return { unsubscribe: () => undefined };
+      }),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings({ backendPreference: 'cli' }),
+      rpcBackend,
+      cliBackend,
+    });
+
+    await mgr.connect('E:\\Vault');
+    const received = vi.fn();
+    await mgr.openThread('thread-1', received);
+    const staleDetail = {
+      thread: { threadId: 'thread-1', title: 'stale', status: 'idle' as const },
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [],
+      contextUsage: { status: 'unknown' as const },
+      latestRunId: undefined,
+      runIds: [],
+      lastSequence: 0,
+      synchronized: true,
+    };
+
+    await mgr.connect('E:\\NewVault');
+    cliListener({ type: 'thread.detail', detail: staleDetail });
+
+    expect(received).not.toHaveBeenCalled();
+    expect(mgr.store.getSnapshot().activeThreadDetails.has('thread-1')).toBe(false);
+  });
+
+  it('does not replay an uncertain write after the same command is replaced', async () => {
+    let resolveInspect!: (status: 'committed' | 'thread-only' | 'missing' | 'unknown') => void;
+    let sendCalls = 0;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      sendMessage: vi.fn(async () => {
+        sendCalls += 1;
+        if (sendCalls === 1) throw new UncertainWriteError('dropped');
+        return { threadId: 'thread-1' };
+      }),
+      inspectPendingWrite: vi.fn(() => new Promise(resolve => { resolveInspect = resolve; })),
+      getPendingThreadIdForCommand: vi.fn(() => 'thread-1'),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), rpcBackend, cliBackend });
+
+    await mgr.connect('E:\\Vault');
+    await expect(mgr.sendMessage({ projectId: 'proj-1', commandId: 'cmd-1', messageId: 'msg-old', text: 'old' })).rejects.toBeInstanceOf(UncertainWriteError);
+    const retry = mgr.retryPendingDispatch('cmd-1');
+    await vi.waitFor(() => expect(rpcBackend.inspectPendingWrite).toHaveBeenCalledTimes(1));
+    await mgr.sendMessage({ projectId: 'proj-1', commandId: 'cmd-1', messageId: 'msg-new', text: 'new' });
+    resolveInspect('committed');
+
+    await expect(retry).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(mgr.store.getSnapshot().pendingDispatches.has('cmd-1')).toBe(false);
+  });
+
   it('connects to RpcBackend first and falls back to CliBackend when RPC discovery/connection fails', async () => {
     const store = new T3Store();
     const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsLiveCatalog: true, supportsStreaming: true, supportsStop: true };
@@ -400,6 +649,67 @@ describe('T3BackendManager', () => {
     await mgr.dispose();
     expect(rpcBackend.disconnect).toHaveBeenCalled();
     expect(cliBackend.disconnect).toHaveBeenCalled();
+  });
+
+  it('rejects a stale pairing completion without resetting the newer connection state', async () => {
+    let resolveDiscover!: (value: {
+      origin: string;
+      environmentId: string;
+      serverVersion: string;
+      orchestrationProtocolVersion: number;
+      capabilities: Record<string, unknown>;
+    }) => void;
+    const auth = {
+      pairWithCode: vi.fn(async () => ({
+        token: 'pair-token',
+        environmentId: 'env-1',
+        origin: 'http://127.0.0.1:3773',
+        issuedByCli: false,
+      })),
+    } as unknown as T3AuthManager;
+    const discoverFn = vi.fn(() => new Promise<DiscoveredServer>(resolve => {
+      resolveDiscover = resolve;
+    }));
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings(),
+      auth,
+      rpcBackend,
+      cliBackend,
+      discoverFn,
+    });
+
+    const pairing = mgr.pairWithCode('pair-code');
+    await vi.waitFor(() => expect(discoverFn).toHaveBeenCalledTimes(1));
+
+    await mgr.connect('E:\\NewVault');
+    expect(mgr.activeMode).toBe('rpc');
+    expect(mgr.store.getSnapshot().connectionPhase).toBe('connected-rpc');
+
+    resolveDiscover({
+      origin: 'http://127.0.0.1:3773',
+      environmentId: 'env-1',
+      serverVersion: '0.1.18',
+      orchestrationProtocolVersion: 2,
+      capabilities: {},
+    });
+
+    await expect(pairing).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(mgr.activeMode).toBe('rpc');
+    expect(mgr.store.getSnapshot().connectionPhase).toBe('connected-rpc');
   });
 
   it('rejects pairWithCode in cli-only mode and reports fallback vs RPC accurately in auto mode (#19)', async () => {

@@ -1,6 +1,36 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-26 — 连接与会话生命周期第一阶段（Issue #112）
+
+- **状态**：已完成第一阶段实现与本地测试，分支为 `refactor/112-session-lifecycle`，尚未创建 PR，合并由用户执行。
+- **实现**：新增纯函数 lifecycle generation、request token 和请求状态转移模型；`T3BackendManager` 现在会拒绝过期连接完成结果并使 `dispose()` 失效所有未完成连接；`T3Store` 会忽略旧 token 对 pending dispatch 的覆盖和终态清理。
+- **设计记录**：[ADR-0011](adr/0011-session-lifecycle-state-machine.md)、[设计文档](superpowers/specs/2026-12-26-session-lifecycle-design.md)、[实施计划](superpowers/plans/2026-12-26-session-lifecycle-state-machine.md)。
+- **验证**：新增 lifecycle、并发连接、stale pairing、旧 dispatch 完成、刷新结果和未确认重试竞态回归测试。当前 `npm test` 已通过（44 个测试文件、579 条测试），`npm run test:coverage` 全局语句覆盖率 88.99%，`npm run build` 生成 `main.js` 290,152 bytes，`npm run scan:secrets` 0 violations。`npm run lint:obsidian` 仍只有 `src/settings-tab.ts:6` 的既有 settings search warning。
+- **审查修复**：独立审查指出并已修复旧 RPC transport exhaustion 回调、刷新 providers/threads 的旧 backend 写入，以及 `retryPendingDispatch()` 在核查期间被同 command 替换的 TOCTOU 竞态。旧回调现在携带并校验 RPC transport epoch，pending 重试使用原 request token。
+- **复审补充**：复审发现 RPC backend 的读取方法本身会同步 Store。`getProviders()`、`listThreads()` 与 shell snapshot 现在接受并校验 transport epoch，过期读取在内部提交前直接停止，避免旧 refresh 短暂污染 Store。
+- **追加修复**：补充审查发现 CLI `openThread()` 的旧 poller 仍可能在重连后提交 `thread.detail`。Manager 现在为 thread 回调捕获 generation 和 backend 身份，过期回调会在写入 Store 或转发 UI 前丢弃，并新增回归测试。
+- **待办**：完成完整门禁，独立审查后再决定是否推送和创建 PR。第二阶段再迁移错误分类、审批恢复和草稿/上下文切换。
+
+# 2026-12-26 — 后续交互与可访问性优化（Issue #101–#110）
+
+- **状态**：已完成实现、本地验证和独立只读代码审查，已推送分支并创建 [PR #111](https://github.com/sido-meet/T3-Codian/pull/111)，合并由用户执行。
+- **Issue 与实现**：模型筛选空状态提供清除动作（#101）；历史回复显示结果计数、清除筛选并支持复制（#102、#110）；审批响应在请求期间幂等且禁用重复操作（#103）；Context Pack 生成前也可清空引用（#104）；上下文预算显示可读百分比、90% 预警和超限状态（#105）；`@` 正文搜索提示最近 120 篇笔记范围（#106）；空历史提供开始新会话入口（#107）；运行计时器补充 `status`、实时播报和完成状态（#108）；历史会话展示后端标签（#109）。
+- **测试与门禁**：新增 8 个侧栏回归用例覆盖全部 10 个 Issue。`npm run typecheck` 通过，`npm run lint` 通过，`npm run lint:obsidian` 通过（保留 `src/settings-tab.ts:6` 的既有设置搜索 warning），`npm test` 通过（43 个测试文件、568 条测试），`npm run test:coverage` 通过（全局语句覆盖率 88.97%），`npm run build` 通过（`main.js` 287,735 B，bundle 校验通过），`npm run scan:secrets` 通过（0 violation）。
+- **CI 修复**：修正 `realpath` 失败时的工作区回退，保留已验证的原始路径，避免 Linux runner 将 Windows 路径错误拼接到当前目录。
+
+# 2026-12-25 — Windows 工作区访问修复
+
+- 修复工作区检查将 `realpath` 失败误判为目录不可访问的问题。现在先用 `stat` 验证目录，再把 `realpath` 作为可选规范化步骤，Windows 驱动器或 junction 规范化失败时继续使用原路径。
+- 新增回归测试覆盖 `E:\Projects\T3-Codian` 这类 Windows 路径，以及真实不存在路径和非目录路径。`npm run typecheck`、`npm run lint`、`npm test`（43 个测试文件、560 条测试）和 `npm run build` 均已通过。
+
 **2026-11-26** · MVP v0.1 已实现，剩余首字时延目标和远端 CI 验收。
+
+## 2026-12-23 — 侧栏搜索、会话状态与标签交互
+
+- 通过 agent-browser 查看 [Claudian](https://github.com/YishenTu/claudian) 的双栏、单栏和提及设计，以及 [Copilot](https://github.com/logancyang/obsidian-copilot) 的多轮任务与权限说明。结合 test-vault 实测和代码检查创建 #90–99。
+- 分支 `feat/90-sidebar-ux` 已实现搜索同步、Esc 退出、无结果恢复、分页范围说明、审批刷新、完整标题、置顶和稍后提醒标识、全部标签状态、宽度重测及提及原因翻译。待用户合并。
+- 回归用例在修改前 5 个失败。独立审查指出按钮自身占宽导致误判，补测复现后修正并通过复审。lint、typecheck、43 个文件 558 条测试和生产构建通过，main.js 284,265 字节。Obsidian 1.16.2 隔离测试库实测 300 → 640px 查询同步、Esc 回焦、窄栏清空恢复。
+- #60 已在 GitHub 记录新版复核，详见 [ADR-0006](adr/0006-native-tool-bridge-blocker.md)。会话级服务注册仍阻塞，未实现工具原型或执行模型与性能验收。
 
 ## 当前状态
 
