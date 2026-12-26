@@ -532,6 +532,67 @@ describe('T3BackendManager', () => {
     expect(cliBackend.disconnect).toHaveBeenCalled();
   });
 
+  it('rejects a stale pairing completion without resetting the newer connection state', async () => {
+    let resolveDiscover!: (value: {
+      origin: string;
+      environmentId: string;
+      serverVersion: string;
+      orchestrationProtocolVersion: number;
+      capabilities: Record<string, unknown>;
+    }) => void;
+    const auth = {
+      pairWithCode: vi.fn(async () => ({
+        token: 'pair-token',
+        environmentId: 'env-1',
+        origin: 'http://127.0.0.1:3773',
+        issuedByCli: false,
+      })),
+    } as unknown as T3AuthManager;
+    const discoverFn = vi.fn(() => new Promise(resolve => {
+      resolveDiscover = resolve;
+    }));
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings(),
+      auth,
+      rpcBackend,
+      cliBackend,
+      discoverFn,
+    });
+
+    const pairing = mgr.pairWithCode('pair-code');
+    await vi.waitFor(() => expect(discoverFn).toHaveBeenCalledTimes(1));
+
+    await mgr.connect('E:\\NewVault');
+    expect(mgr.activeMode).toBe('rpc');
+    expect(mgr.store.getSnapshot().connectionPhase).toBe('connected-rpc');
+
+    resolveDiscover({
+      origin: 'http://127.0.0.1:3773',
+      environmentId: 'env-1',
+      serverVersion: '0.1.18',
+      orchestrationProtocolVersion: 2,
+      capabilities: {},
+    });
+
+    await expect(pairing).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(mgr.activeMode).toBe('rpc');
+    expect(mgr.store.getSnapshot().connectionPhase).toBe('connected-rpc');
+  });
+
   it('rejects pairWithCode in cli-only mode and reports fallback vs RPC accurately in auto mode (#19)', async () => {
     const store = new T3Store();
     const auth = {

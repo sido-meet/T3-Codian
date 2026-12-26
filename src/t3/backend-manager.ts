@@ -162,6 +162,7 @@ export class T3BackendManager {
   }
 
   private async connectWithGeneration(vaultPath: string, generation: number): Promise<BackendCapabilities> {
+    this.assertCurrentGeneration(generation);
     this.vaultPath = vaultPath.trim();
     this.resolvedServerRoot = undefined;
 
@@ -239,11 +240,13 @@ export class T3BackendManager {
       serverUrl: originOverride ?? (settings.serverUrl?.trim() || undefined),
       cliPath: settings.cliPath,
     });
+    this.assertCurrentGeneration(generation);
     await this.auth.pairWithCode({
       origin: server.origin,
       environmentId: server.environmentId,
       pairingCode,
     });
+    this.assertCurrentGeneration(generation);
     if (originOverride) {
       // The caller persists the paired origin (and RPC preference) before running
       // the normal connect/check flow, so never connect against the stale setting.
