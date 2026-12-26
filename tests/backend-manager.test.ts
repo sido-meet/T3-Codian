@@ -5,6 +5,7 @@ import { T3BackendManager, type BackendManagerSettings } from '../src/t3/backend
 import { CliBackend } from '../src/t3/cli-backend';
 import { RpcBackend, UncertainWriteError } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
+import { LifecycleSupersededError } from '../src/t3/lifecycle';
 
 function makeSettings(overrides: Partial<BackendManagerSettings> = {}): BackendManagerSettings {
   return {
@@ -19,6 +20,84 @@ function makeSettings(overrides: Partial<BackendManagerSettings> = {}): BackendM
 }
 
 describe('T3BackendManager', () => {
+  it('does not let an older connect completion replace a newer connection generation', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsLiveCatalog: true, supportsStreaming: true };
+    const pendingConnects: Array<{ resolve: (caps: BackendCapabilities) => void; path: string }> = [];
+    let resolvedRoot = '';
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn((path: string) => new Promise<BackendCapabilities>(resolve => {
+        pendingConnects.push({ resolve, path });
+      })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => resolvedRoot),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+
+    const mgr = new T3BackendManager({
+      getSettings: () => makeSettings(),
+      store,
+      rpcBackend,
+      cliBackend,
+    });
+
+    const first = mgr.connect('E:\\FirstVault');
+    await vi.waitFor(() => expect(pendingConnects).toHaveLength(1));
+    const second = mgr.connect('E:\\SecondVault');
+    await vi.waitFor(() => expect(pendingConnects).toHaveLength(2));
+
+    resolvedRoot = pendingConnects[1].path;
+    pendingConnects[1].resolve(rpcCaps);
+    await second;
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\SecondVault');
+
+    resolvedRoot = pendingConnects[0].path;
+    pendingConnects[0].resolve(rpcCaps);
+    await expect(first).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(mgr.getResolvedWorkspaceRoot()).toBe('E:\\SecondVault');
+    expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
+  });
+
+  it('invalidates a pending connect when disposed before it completes', async () => {
+    const store = new T3Store();
+    const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' };
+    let resolveConnect!: (caps: BackendCapabilities) => void;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(() => new Promise<BackendCapabilities>(resolve => { resolveConnect = resolve; })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => 'E:\\DisposedVault'),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), store, rpcBackend, cliBackend });
+
+    const pending = mgr.connect('E:\\DisposedVault');
+    await vi.waitFor(() => expect(rpcBackend.connect).toHaveBeenCalledTimes(1));
+    await mgr.dispose();
+    resolveConnect(rpcCaps);
+
+    await expect(pending).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(store.getSnapshot().connectionPhase).toBe('idle');
+    expect(mgr.getResolvedWorkspaceRoot()).toBeUndefined();
+  });
+
   it('connects to RpcBackend first and falls back to CliBackend when RPC discovery/connection fails', async () => {
     const store = new T3Store();
     const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsLiveCatalog: true, supportsStreaming: true, supportsStop: true };

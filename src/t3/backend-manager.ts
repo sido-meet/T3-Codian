@@ -18,6 +18,7 @@ import { discoverLocalServer } from './discovery';
 import { isLoopbackOrigin, isRemoteServerUrl, validateServerOrigin } from './remote';
 import { RpcBackend, UncertainWriteError } from './rpc-backend';
 import { T3Store } from './store';
+import { createLifecycleGeneration, isCurrentGeneration, LifecycleSupersededError } from './lifecycle';
 
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
@@ -51,6 +52,7 @@ export class T3BackendManager {
   private activeBackend: T3Backend;
   private vaultPath = '';
   private resolvedServerRoot?: string;
+  private connectionGeneration = 0;
 
   constructor(private readonly options: BackendManagerOptions) {
     this.store = options.store ?? new T3Store();
@@ -83,9 +85,22 @@ export class T3BackendManager {
     return this.vaultPath || undefined;
   }
 
+  private beginConnectionGeneration(): number {
+    this.connectionGeneration = createLifecycleGeneration(this.connectionGeneration);
+    return this.connectionGeneration;
+  }
+
+  private assertCurrentGeneration(generation: number): void {
+    if (!isCurrentGeneration(this.connectionGeneration, generation)) {
+      throw new LifecycleSupersededError();
+    }
+  }
+
   private async handleRpcDropped(reason: string): Promise<void> {
     if (this.activeBackend !== this.rpcBackend) return;
+    const generation = this.connectionGeneration;
     await this.rpcBackend.disconnect().catch(() => undefined);
+    if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
     if (this.isRemoteServer()) {
       // Remote servers authenticated with a one-time pairing code; local CLI
       // fallback is neither possible nor meaningful for another machine.
@@ -94,6 +109,7 @@ export class T3BackendManager {
     }
     try {
       await this.cliBackend.connect(this.vaultPath, '');
+      if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
       this.activeBackend = this.cliBackend;
       this.store.setOlderSettled(undefined);
       this.store.setConnection('fallback-cli', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
@@ -101,9 +117,11 @@ export class T3BackendManager {
         this.cliBackend.getProviders(),
         this.cliBackend.listThreads(''),
       ]);
+      if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
       this.store.setProviders(providers);
       this.store.setThreads(threads);
     } catch {
+      if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
       this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
     }
   }
@@ -122,8 +140,9 @@ export class T3BackendManager {
     }
   }
 
-  private async connectRpc(remote: boolean): Promise<BackendCapabilities> {
+  private async connectRpc(remote: boolean, generation: number): Promise<BackendCapabilities> {
     const caps = await this.rpcBackend.connect(this.vaultPath, '');
+    this.assertCurrentGeneration(generation);
     const serverRoot = typeof this.rpcBackend.getResolvedProjectWorkspaceRoot === 'function'
       ? this.rpcBackend.getResolvedProjectWorkspaceRoot()
       : undefined;
@@ -135,12 +154,13 @@ export class T3BackendManager {
       this.rpcBackend.getProviders(false),
       this.rpcBackend.listThreads(''),
     ]);
+    this.assertCurrentGeneration(generation);
     this.store.setProviders(providers);
     this.store.setThreads(threads);
     return caps;
   }
 
-  async connect(vaultPath: string): Promise<BackendCapabilities> {
+  private async connectWithGeneration(vaultPath: string, generation: number): Promise<BackendCapabilities> {
     this.vaultPath = vaultPath.trim();
     this.resolvedServerRoot = undefined;
 
@@ -155,12 +175,13 @@ export class T3BackendManager {
         this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
         throw new Error(msg);
       }
-      return this.connectCliOnly();
+      return this.connectCliOnly(undefined, generation);
     }
 
     try {
-      return await this.connectRpc(remote);
+      return await this.connectRpc(remote, generation);
     } catch (rpcErr) {
+      this.assertCurrentGeneration(generation);
       await this.rpcBackend.disconnect().catch(() => undefined);
       const rpcReason = redactSensitiveText(rpcErr instanceof Error ? rpcErr.message : '无法连接本地 T3 Code RPC 服务。');
       if (remote) {
@@ -168,13 +189,18 @@ export class T3BackendManager {
         this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, rpcReason);
         throw new Error(rpcReason, { cause: rpcErr });
       }
-      return this.connectCliOnly(rpcReason);
+      return this.connectCliOnly(rpcReason, generation);
     }
   }
 
-  private async connectCliOnly(fallbackReason?: string): Promise<BackendCapabilities> {
+  async connect(vaultPath: string): Promise<BackendCapabilities> {
+    return this.connectWithGeneration(vaultPath, this.beginConnectionGeneration());
+  }
+
+  private async connectCliOnly(fallbackReason: string | undefined, generation: number): Promise<BackendCapabilities> {
     try {
       const caps = await this.cliBackend.connect(this.vaultPath, '');
+      this.assertCurrentGeneration(generation);
       this.activeBackend = this.cliBackend;
       this.store.setOlderSettled(undefined);
       this.store.setConnection('fallback-cli', caps, fallbackReason);
@@ -182,10 +208,12 @@ export class T3BackendManager {
         this.cliBackend.getProviders(),
         this.cliBackend.listThreads(''),
       ]);
+      this.assertCurrentGeneration(generation);
       this.store.setProviders(providers);
       this.store.setThreads(threads);
       return caps;
     } catch (cliErr) {
+      this.assertCurrentGeneration(generation);
       const cliReason = redactSensitiveText(cliErr instanceof Error ? cliErr.message : 'T3 CLI 不可用。');
       const combined = fallbackReason ? `${fallbackReason} CLI 降级同样不可用：${cliReason}` : cliReason;
       this.activeBackend = this.cliBackend;
@@ -205,6 +233,7 @@ export class T3BackendManager {
     if (settings.backendPreference === 'cli' && !remote) {
       throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
     }
+    const generation = this.beginConnectionGeneration();
     const server = await this.discoverFn({
       serverUrl: originOverride ?? (settings.serverUrl?.trim() || undefined),
       cliPath: settings.cliPath,
@@ -221,8 +250,9 @@ export class T3BackendManager {
     }
     if (!isLoopbackOrigin(server.origin)) {
       try {
-        await this.connectRpc(true);
+        await this.connectRpc(true, generation);
       } catch (error) {
+        this.assertCurrentGeneration(generation);
         await this.rpcBackend.disconnect().catch(() => undefined);
         const msg = redactSensitiveText(error instanceof Error ? error.message : '无法连接远程 T3 Code 服务。');
         this.activeBackend = this.rpcBackend;
@@ -231,7 +261,7 @@ export class T3BackendManager {
       }
       return { mode: 'rpc' };
     }
-    await this.retryRpc();
+    await this.connectWithGeneration(this.vaultPath, generation);
     const snap = this.store.getSnapshot();
     return {
       mode: this.activeMode,
@@ -430,6 +460,9 @@ export class T3BackendManager {
   }
 
   async dispose(): Promise<void> {
+    this.beginConnectionGeneration();
+    this.vaultPath = '';
+    this.resolvedServerRoot = undefined;
     await Promise.allSettled([
       this.rpcBackend.disconnect(),
       this.cliBackend.disconnect(),
