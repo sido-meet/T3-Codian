@@ -436,8 +436,9 @@ export class RpcBackend implements T3Backend {
     this.syncThreadsToStore();
   }
 
-  private async fetchShellSnapshot(resumeFrom?: number): Promise<void> {
+  private async fetchShellSnapshot(resumeFrom?: number, expectedEpoch = this.connectEpoch): Promise<void> {
     const parsed = await this.requestShellSnapshot(resumeFrom);
+    if (expectedEpoch !== this.connectEpoch) return;
     this.shellLoaded = true;
     if (parsed.resumable) return;
     // HTTP resumeFrom answers either `{ resumable: true }` or a full authoritative snapshot.
@@ -871,7 +872,7 @@ export class RpcBackend implements T3Backend {
     await this.clearAuth();
   }
 
-  async getProviders(refresh = false): Promise<ProviderDescriptor[]> {
+  async getProviders(refresh = false, expectedEpoch = this.connectEpoch): Promise<ProviderDescriptor[]> {
     if (!this.rpc) throw new Error('T3 RPC 尚未建立连接。');
     if (refresh && this.capabilities.supportsProviderRefresh) {
       await this.rpc.request('server.refreshProviders', {
@@ -881,15 +882,17 @@ export class RpcBackend implements T3Backend {
       }).result;
     }
     const raw = record(await this.rpc.request('server.getConfig', {}).result);
+    if (expectedEpoch !== this.connectEpoch) return this.providers;
     this.providers = parseServerProviders(raw.providers);
     this.options.store?.setProviders(this.providers);
     return this.providers;
   }
 
-  async listThreads(projectId: string): Promise<CliThread[]> {
+  async listThreads(projectId: string, expectedEpoch = this.connectEpoch): Promise<CliThread[]> {
     if (!this.shellLoaded) {
-      await this.fetchShellSnapshot();
+      await this.fetchShellSnapshot(undefined, expectedEpoch);
     }
+    if (expectedEpoch !== this.connectEpoch) return this.filteredThreads(projectId || this.resolvedProjectId);
     return this.filteredThreads(projectId || this.resolvedProjectId);
   }
 

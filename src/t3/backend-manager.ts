@@ -284,7 +284,14 @@ export class T3BackendManager {
   async refreshProviders(): Promise<ProviderDescriptor[]> {
     const generation = this.connectionGeneration;
     const backend = this.activeBackend;
-    const providers = await backend.getProviders(true);
+    const rpcEpoch = typeof this.rpcBackend.getConnectionEpoch === 'function'
+      ? this.rpcBackend.getConnectionEpoch()
+      : undefined;
+    const providers = backend === this.rpcBackend
+      ? rpcEpoch === undefined
+        ? await this.rpcBackend.getProviders(true)
+        : await this.rpcBackend.getProviders(true, rpcEpoch)
+      : await backend.getProviders(true);
     this.assertCurrentGeneration(generation);
     if (this.activeBackend !== backend) throw new LifecycleSupersededError();
     this.store.setProviders(providers);
@@ -294,7 +301,14 @@ export class T3BackendManager {
   async refreshThreads(): Promise<CliThread[]> {
     const generation = this.connectionGeneration;
     const backend = this.activeBackend;
-    const threads = await backend.listThreads('');
+    const rpcEpoch = typeof this.rpcBackend.getConnectionEpoch === 'function'
+      ? this.rpcBackend.getConnectionEpoch()
+      : undefined;
+    const threads = backend === this.rpcBackend
+      ? rpcEpoch === undefined
+        ? await this.rpcBackend.listThreads('')
+        : await this.rpcBackend.listThreads('', rpcEpoch)
+      : await backend.listThreads('');
     this.assertCurrentGeneration(generation);
     if (this.activeBackend !== backend) throw new LifecycleSupersededError();
     this.store.setThreads(threads);

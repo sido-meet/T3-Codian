@@ -7,6 +7,7 @@
 - **设计记录**：[ADR-0011](adr/0011-session-lifecycle-state-machine.md)、[设计文档](superpowers/specs/2026-12-26-session-lifecycle-design.md)、[实施计划](superpowers/plans/2026-12-26-session-lifecycle-state-machine.md)。
 - **验证**：新增 lifecycle、并发连接、stale pairing、旧 dispatch 完成、刷新结果和未确认重试竞态回归测试。当前 `npm test` 已通过（44 个测试文件、579 条测试），`npm run test:coverage` 全局语句覆盖率 88.99%，`npm run build` 生成 `main.js` 290,152 bytes，`npm run scan:secrets` 0 violations。`npm run lint:obsidian` 仍只有 `src/settings-tab.ts:6` 的既有 settings search warning。
 - **审查修复**：独立审查指出并已修复旧 RPC transport exhaustion 回调、刷新 providers/threads 的旧 backend 写入，以及 `retryPendingDispatch()` 在核查期间被同 command 替换的 TOCTOU 竞态。旧回调现在携带并校验 RPC transport epoch，pending 重试使用原 request token。
+- **复审补充**：复审发现 RPC backend 的读取方法本身会同步 Store。`getProviders()`、`listThreads()` 与 shell snapshot 现在接受并校验 transport epoch，过期读取在内部提交前直接停止，避免旧 refresh 短暂污染 Store。
 - **待办**：完成完整门禁，独立审查后再决定是否推送和创建 PR。第二阶段再迁移错误分类、审批恢复和草稿/上下文切换。
 
 # 2026-12-26 — 后续交互与可访问性优化（Issue #101–#110）
