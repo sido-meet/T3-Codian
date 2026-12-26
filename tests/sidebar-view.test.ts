@@ -4093,4 +4093,164 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(settingsBtn.disabled).toBe(false);
     await view.onClose();
   });
+
+  it('recovers model filtering, reports history counts, and exposes copy actions (#101 #102 #110)', async () => {
+    const threadA = makeThread({ threadId: 'th-copy-a', title: '复制测试', updatedAt: '2026-12-17T10:00:00Z' });
+    cliMocks.listThreads.mockResolvedValue([threadA]);
+    cliMocks.readThread.mockResolvedValue({
+      thread: threadA,
+      messages: [{ role: 'assistant', text: '可复制的回复内容' }],
+    });
+    const { view, root, app } = setupView();
+    const noteView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    await view.onOpen();
+    await waitReady(view);
+
+    root.querySelector('.t3c-model-chip')!.click();
+    const modelFilter = root.querySelector('.t3c-mp-filter') as unknown as HTMLInputElement;
+    modelFilter.value = '没有这个模型';
+    modelFilter.dispatchEvent(new FakeEvent('input') as unknown as Event);
+    expect(root.querySelector('.t3c-mp-clear-filter')).not.toBeNull();
+    (root.querySelector('.t3c-mp-clear-filter') as unknown as HTMLButtonElement).click();
+    expect(modelFilter.value).toBe('');
+    expect(root.querySelectorAll('.t3c-mp-model-row').length).toBeGreaterThan(0);
+
+    await view.openHistoryReplyPicker();
+    await waitUntil(() => root.querySelector('.t3c-rp-item') !== null);
+    expect(root.querySelector('.t3c-rp-count')?.textContent).toContain('1 / 1');
+    const replySearch = root.querySelector('.t3c-rp-search') as unknown as HTMLInputElement;
+    replySearch.value = '没有这个回复';
+    replySearch.dispatchEvent(new FakeEvent('input') as unknown as Event);
+    expect(root.querySelector('.t3c-rp-clear-filter')).not.toBeNull();
+    (root.querySelector('.t3c-rp-clear-filter') as unknown as HTMLButtonElement).click();
+    expect(replySearch.value).toBe('');
+
+    const clipboardWrite = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWrite } });
+    (root.querySelector('.t3c-rp-copy') as unknown as HTMLButtonElement).click();
+    await flush();
+    expect(clipboardWrite).toHaveBeenCalledWith('可复制的回复内容');
+    expect(noteView.file?.path).toBe('00-Inbox/note.md');
+    await view.onClose();
+  });
+
+  it('makes approval responses idempotent while a decision is in flight (#103)', async () => {
+    const thread = makeThread({ threadId: 'th-approval', status: 'waiting', pendingRequestCount: 1 });
+    const detail: ThreadDetail = {
+      thread,
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [{ id: 'req-duplicate', threadId: thread.threadId, kind: 'command', status: 'pending', command: 'echo ok', supportsFeedback: false }],
+      contextUsage: { status: 'unknown' },
+      runIds: [],
+      lastSequence: 1,
+      synchronized: true,
+    };
+    const h = createRpcHarness({ threads: [thread], detail });
+    let release!: () => void;
+    const respond = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    h.rpc.respondRuntimeRequest = respond as never;
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+    const approve = h.root.querySelector('.t3c-approval-actions')!.querySelector('button') as unknown as HTMLButtonElement;
+    approve.click();
+    await flush();
+    approve.click();
+    expect(approve.disabled).toBe(true);
+    expect(respond).toHaveBeenCalledTimes(1);
+    release();
+    await flush();
+    await h.view.onClose();
+  });
+
+  it('keeps context clearing available before Context Pack generation (#104)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const tab = (view as unknown as { activeTab: { notes: unknown[]; contextPack?: unknown } }).activeTab;
+    tab.notes = [{ path: 'Notes/Second Note.md', name: 'Second Note.md', basename: 'Second Note', extension: 'md', stat: { mtime: 1, size: 10 } } as never];
+    tab.contextPack = undefined;
+    (view as unknown as { renderContextInspector: () => void }).renderContextInspector();
+    expect(root.querySelector('[aria-label="清空本轮上下文"]')).not.toBeNull();
+    await view.onClose();
+  });
+
+  it('gives the context budget a readable percentage and warning state (#105)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const tab = (view as unknown as { activeTab: { notes: unknown[]; contextPack?: unknown } }).activeTab;
+    tab.notes = [{ path: 'Notes/Second Note.md', name: 'Second Note.md', basename: 'Second Note', extension: 'md', stat: { mtime: 1, size: 10 } } as never];
+    tab.contextPack = {
+      prompt: '', mode: 'explicit', scope: {}, budget: 100, estimatedTokens: 30,
+      items: [{ ref: { kind: 'note', path: 'Notes/Second Note.md' }, content: 'x', retrievalReason: [], relations: [], trust: 'user', chars: 100, originalChars: 100, estimatedTokens: 30, truncated: false, omitted: false, unavailable: false, status: 'included' }],
+      truncatedCount: 0, omittedCount: 0, unavailableCount: 0,
+    };
+    (view as unknown as { renderContextInspector: () => void }).renderContextInspector();
+    const bar = root.querySelector('.t3c-context-budget-bar')!;
+    expect(bar.getAttribute('aria-valuetext')).toContain('100%');
+    expect(root.querySelector('.t3c-context-budget-warning')).not.toBeNull();
+    await view.onClose();
+  });
+
+  it('discloses the bounded body-search range in @ mentions (#106)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as { mentionOpen: boolean; mentionQuery: string; mentionItems: unknown[]; renderMentionPopover: () => void };
+    state.mentionOpen = true;
+    state.mentionQuery = '正文关键词';
+    state.mentionItems = [];
+    state.renderMentionPopover();
+    expect(root.querySelector('.t3c-mention-foot')?.textContent).toContain('最近 120 篇');
+    await view.onClose();
+  });
+
+  it('offers a direct action when history is empty (#107 #110)', async () => {
+    const h = createRpcHarness({ threads: [] });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    h.view.openSessionSearch();
+    await flush();
+    const start = h.root.querySelector('.t3c-history-new-btn') as unknown as HTMLButtonElement;
+    expect(start).not.toBeNull();
+    start.click();
+    await flush();
+    expect(h.root.querySelector('.t3c-history-popover')?.hidden).toBe(true);
+    expect(h.doc.activeElement).toBe(h.root.querySelector('.t3c-textarea'));
+    await h.view.onClose();
+  });
+
+  it('announces elapsed runs and completed duration to assistive tech (#108)', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const tab = (view as unknown as { activeTab: { busy: boolean; runStartedAt?: number; lastElapsedMs?: number } }).activeTab;
+    tab.busy = true;
+    tab.runStartedAt = Date.now() - 1200;
+    (view as unknown as { renderRunIndicator: () => void }).renderRunIndicator();
+    const indicator = root.querySelector('.t3c-run-indicator')!;
+    expect(indicator.getAttribute('role')).toBe('status');
+    expect(indicator.getAttribute('aria-label')).toContain('运行中');
+    tab.busy = false;
+    (view as unknown as { renderRunIndicator: () => void }).renderRunIndicator();
+    expect(indicator.getAttribute('aria-label')).toContain('已完成');
+    await view.onClose();
+  });
+
+  it('shows backend session tags in history rows (#109)', async () => {
+    const thread = makeThread({ threadId: 'th-tagged', tags: ['研究', '季度计划', '额外'] });
+    const h = createRpcHarness({ threads: [thread] });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    const row = h.root.querySelector('.t3c-history-popover .t3c-session-row');
+    h.view.openSessionSearch();
+    await flush();
+    expect(h.root.querySelector('.t3c-session-tags')?.textContent).toContain('研究');
+    expect(h.root.querySelector('.t3c-session-tags')?.getAttribute('title')).toContain('额外');
+    expect(row).toBeNull();
+    await h.view.onClose();
+  });
 });

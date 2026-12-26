@@ -1,5 +1,16 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-26 — 后续交互与可访问性优化（Issue #101–#110）
+
+- **状态**：已完成实现、本地验证和独立只读代码审查，当前分支为 `feat/101-110-next-ux`，准备推送并创建 PR，合并由用户执行。
+- **Issue 与实现**：模型筛选空状态提供清除动作（#101）；历史回复显示结果计数、清除筛选并支持复制（#102、#110）；审批响应在请求期间幂等且禁用重复操作（#103）；Context Pack 生成前也可清空引用（#104）；上下文预算显示可读百分比、90% 预警和超限状态（#105）；`@` 正文搜索提示最近 120 篇笔记范围（#106）；空历史提供开始新会话入口（#107）；运行计时器补充 `status`、实时播报和完成状态（#108）；历史会话展示后端标签（#109）。
+- **测试与门禁**：新增 8 个侧栏回归用例覆盖全部 10 个 Issue。`npm run typecheck` 通过，`npm run lint` 通过，`npm run lint:obsidian` 通过（保留 `src/settings-tab.ts:6` 的既有设置搜索 warning），`npm test` 通过（43 个测试文件、568 条测试），`npm run test:coverage` 通过（全局语句覆盖率 88.97%），`npm run build` 通过（`main.js` 287,735 B，bundle 校验通过），`npm run scan:secrets` 通过（0 violation）。
+
+# 2026-12-25 — Windows 工作区访问修复
+
+- 修复工作区检查将 `realpath` 失败误判为目录不可访问的问题。现在先用 `stat` 验证目录，再把 `realpath` 作为可选规范化步骤，Windows 驱动器或 junction 规范化失败时继续使用原路径。
+- 新增回归测试覆盖 `E:\Projects\T3-Codian` 这类 Windows 路径，以及真实不存在路径和非目录路径。`npm run typecheck`、`npm run lint`、`npm test`（43 个测试文件、560 条测试）和 `npm run build` 均已通过。
+
 **2026-11-26** · MVP v0.1 已实现，剩余首字时延目标和远端 CI 验收。
 
 ## 2026-12-23 — 侧栏搜索、会话状态与标签交互
