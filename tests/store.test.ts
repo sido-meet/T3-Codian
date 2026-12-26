@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CLI_BACKEND_CAPABILITIES, type ThreadDetail } from '../src/t3/backend';
+import { createRequestToken } from '../src/t3/lifecycle';
 import { T3Store } from '../src/t3/store';
 
 function makeDetail(threadId: string): ThreadDetail {
@@ -74,5 +75,44 @@ describe('T3Store', () => {
     });
     store.reset(true);
     expect(store.getSnapshot().pendingDispatches.size).toBe(0);
+  });
+
+  it('ignores a terminal update from an older request token', () => {
+    const store = new T3Store();
+    const oldToken = createRequestToken(1, 'thread-1', 'cmd-1', 'msg-old');
+    const currentToken = createRequestToken(2, 'thread-1', 'cmd-1', 'msg-new');
+
+    store.upsertPendingDispatch({
+      commandId: 'cmd-1',
+      messageId: 'msg-old',
+      projectId: 'proj-1',
+      text: 'old',
+      status: 'sending',
+      createdAt: 100,
+      token: oldToken,
+    });
+    store.upsertPendingDispatch({
+      commandId: 'cmd-1',
+      messageId: 'msg-new',
+      projectId: 'proj-1',
+      text: 'new',
+      status: 'sending',
+      createdAt: 200,
+      token: currentToken,
+    });
+    store.upsertPendingDispatch({
+      commandId: 'cmd-1',
+      messageId: 'msg-old',
+      projectId: 'proj-1',
+      text: 'old completion',
+      status: 'uncertain',
+      createdAt: 300,
+      token: oldToken,
+    });
+
+    expect(store.clearPendingDispatchIfCurrent(oldToken)).toBe(false);
+    expect(store.getSnapshot().pendingDispatches.get('cmd-1')?.messageId).toBe('msg-new');
+    expect(store.clearPendingDispatchIfCurrent(currentToken)).toBe(true);
+    expect(store.getSnapshot().pendingDispatches.has('cmd-1')).toBe(false);
   });
 });

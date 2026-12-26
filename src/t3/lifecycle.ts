@@ -4,6 +4,7 @@ export interface RequestToken {
   generation: number;
   threadId?: string;
   requestId: string;
+  messageId: string;
 }
 
 export interface RequestLifecycleState {
@@ -31,14 +32,20 @@ export function isCurrentGeneration(current: number, candidate: number): boolean
   return current === candidate;
 }
 
-export function createRequestToken(generation: number, threadId: string | undefined, requestId: string): RequestToken {
-  return { generation, ...(threadId ? { threadId } : {}), requestId };
+export function createRequestToken(
+  generation: number,
+  threadId: string | undefined,
+  requestId: string,
+  messageId: string,
+): RequestToken {
+  return { generation, ...(threadId ? { threadId } : {}), requestId, messageId };
 }
 
 export function isCurrentRequest(current: RequestToken, candidate: RequestToken): boolean {
   return current.generation === candidate.generation
     && current.threadId === candidate.threadId
-    && current.requestId === candidate.requestId;
+    && current.requestId === candidate.requestId
+    && current.messageId === candidate.messageId;
 }
 
 export function createRequestLifecycle(token: RequestToken): RequestLifecycleState {

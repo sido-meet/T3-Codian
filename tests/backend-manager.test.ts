@@ -98,6 +98,57 @@ describe('T3BackendManager', () => {
     expect(mgr.getResolvedWorkspaceRoot()).toBeUndefined();
   });
 
+  it('does not let an older send completion clear a newer pending dispatch with the same command id', async () => {
+    const store = new T3Store();
+    const sendResolvers: Array<(result: { threadId: string }) => void> = [];
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      sendMessage: vi.fn(() => new Promise<{ threadId: string }>(resolve => { sendResolvers.push(resolve); })),
+      getResolvedProjectWorkspaceRoot: vi.fn(() => 'E:\\Vault'),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), store, rpcBackend, cliBackend });
+
+    await mgr.connect('E:\\Vault');
+    const first = mgr.sendMessage({
+      projectId: 'proj-1',
+      threadId: 'thread-1',
+      commandId: 'cmd-shared',
+      messageId: 'msg-old',
+      text: 'old',
+    });
+    await vi.waitFor(() => expect(sendResolvers).toHaveLength(1));
+
+    await mgr.connect('E:\\Vault');
+    const second = mgr.sendMessage({
+      projectId: 'proj-1',
+      threadId: 'thread-1',
+      commandId: 'cmd-shared',
+      messageId: 'msg-new',
+      text: 'new',
+    });
+    await vi.waitFor(() => expect(sendResolvers).toHaveLength(2));
+    expect(store.getSnapshot().pendingDispatches.get('cmd-shared')?.messageId).toBe('msg-new');
+
+    sendResolvers[0]({ threadId: 'thread-1' });
+    await first;
+    expect(store.getSnapshot().pendingDispatches.get('cmd-shared')?.messageId).toBe('msg-new');
+
+    sendResolvers[1]({ threadId: 'thread-1' });
+    await second;
+    expect(store.getSnapshot().pendingDispatches.has('cmd-shared')).toBe(false);
+  });
+
   it('connects to RpcBackend first and falls back to CliBackend when RPC discovery/connection fails', async () => {
     const store = new T3Store();
     const rpcCaps: BackendCapabilities = { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsLiveCatalog: true, supportsStreaming: true, supportsStop: true };

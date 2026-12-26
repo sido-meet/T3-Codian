@@ -54,7 +54,7 @@
 
 ### 运行请求
 
-运行请求拥有稳定的 `commandId` 和 `messageId`。第一阶段把 `commandId` 作为 request ID，`messageId` 继续作为服务端幂等键。请求状态限定为 `idle`、`sending`、`uncertain`、`committed`、`cancelled` 或 `failed`。允许的转移为 `idle → sending`，`sending → committed | uncertain | cancelled | failed`，`uncertain → sending | committed | cancelled | failed`。终态事件幂等，其他 token 的事件保持当前状态不变。`committed`、`cancelled` 和 `failed` 仍然不在 store 中长期保留，和现有 pending dispatch 清理语义一致。
+运行请求拥有稳定的 `commandId` 和 `messageId`。第一阶段把 `commandId` 作为 request ID，并把 `messageId` 纳入 token 以区分复用同一 command ID 的新逻辑请求。`messageId` 继续作为服务端幂等键，未确认重试必须保留原值。请求状态限定为 `idle`、`sending`、`uncertain`、`committed`、`cancelled` 或 `failed`。允许的转移为 `idle → sending`，`sending → committed | uncertain | cancelled | failed`，`uncertain → sending | committed | cancelled | failed`。终态事件幂等，其他 token 的事件保持当前状态不变。`committed`、`cancelled` 和 `failed` 仍然不在 store 中长期保留，和现有 pending dispatch 清理语义一致。
 
 ## 错误边界
 

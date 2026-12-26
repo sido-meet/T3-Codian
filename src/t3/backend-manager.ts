@@ -18,7 +18,7 @@ import { discoverLocalServer } from './discovery';
 import { isLoopbackOrigin, isRemoteServerUrl, validateServerOrigin } from './remote';
 import { RpcBackend, UncertainWriteError } from './rpc-backend';
 import { T3Store } from './store';
-import { createLifecycleGeneration, isCurrentGeneration, LifecycleSupersededError } from './lifecycle';
+import { createLifecycleGeneration, createRequestToken, isCurrentGeneration, LifecycleSupersededError } from './lifecycle';
 
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
@@ -305,6 +305,7 @@ export class T3BackendManager {
     flags: { createdNewThread: boolean },
   ): Promise<{ threadId: string; runId?: string; sequence?: number }> {
     const state = this.store.getSnapshot();
+    const requestToken = createRequestToken(this.connectionGeneration, input.threadId, input.commandId, input.messageId);
     const storeThread = input.threadId
       ? (state.activeThreadDetails.get(input.threadId)?.thread ?? state.threads.find(t => t.threadId === input.threadId))
       : undefined;
@@ -325,11 +326,12 @@ export class T3BackendManager {
       interactionMode: input.interactionMode,
       status: 'sending',
       createdAt: this.now(),
+      token: requestToken,
     });
 
     try {
       const result = await targetBackend.sendMessage(input);
-      this.store.clearPendingDispatch(input.commandId);
+      this.store.clearPendingDispatchIfCurrent(requestToken);
       return result;
     } catch (error) {
       if (error instanceof UncertainWriteError) {
@@ -346,10 +348,11 @@ export class T3BackendManager {
           interactionMode: input.interactionMode,
           status: 'uncertain',
           createdAt: this.now(),
+          token: requestToken,
         });
         throw error;
       }
-      this.store.clearPendingDispatch(input.commandId);
+      this.store.clearPendingDispatchIfCurrent(requestToken);
       throw error;
     }
   }

@@ -39,7 +39,7 @@
 
 **Interfaces:**
 - Produces `createLifecycleGeneration()` and `isCurrentGeneration(current, candidate)`.
-- Produces `createRequestToken(generation, threadId, requestId)` and `isCurrentRequest(current, candidate)`.
+- Produces `createRequestToken(generation, threadId, requestId, messageId)` and `isCurrentRequest(current, candidate)`.
 - Produces `LifecycleSupersededError` and `reduceRequestLifecycle(state, event)` for `idle`, `sending`, `uncertain`, `committed`, `cancelled`, and `failed` states.
 
 - [ ] **Step 1: Write the failing tests**
@@ -116,7 +116,7 @@
 
 - [ ] **Step 3: Implement token-aware pending updates**
 
-  Add the smallest store API needed to compare the request token before terminal updates. Keep `commandId` as the request ID and preserve `messageId` across uncertain-write retries. Do not change public backend command IDs or replay semantics.
+  Add the smallest store API needed to compare the request token before terminal updates. Keep `commandId` as the request ID, include `messageId` in the token, and preserve it across uncertain-write retries. Do not change public backend command IDs or replay semantics.
 
 - [ ] **Step 4: Run focused and full tests**
 
