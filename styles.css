@@ -950,6 +950,16 @@
 .t3c-mp-missing-card .t3c-mp-missing { margin: 0; color: var(--text-warning); font-size: var(--font-ui-smaller); white-space: normal; }
 .t3c-mp-missing-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .obsidian-t3-code .t3c-mp-missing-actions button { height: auto; min-height: 22px; padding: 2px 6px; font-size: 11px; box-shadow: none; }
+.obsidian-t3-code .t3c-mp-clear-filter,
+.obsidian-t3-code .t3c-rp-clear-filter,
+.obsidian-t3-code .t3c-history-new-btn {
+  align-self: flex-start;
+  height: auto;
+  min-height: 23px;
+  padding: 2px 8px;
+  color: var(--text-accent);
+  box-shadow: none;
+}
 .t3c-mp-recommend-btn { color: var(--text-accent); border: 1px solid var(--background-modifier-border); }
 .obsidian-t3-code .t3c-solid-btn {
   align-self: flex-start;
@@ -1008,6 +1018,13 @@
 .t3c-session-dot[data-status="done"] { background: var(--color-green); }
 .t3c-session-meta {
   color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3c-session-tags {
+  color: var(--text-accent);
   font-size: var(--font-ui-smaller);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1364,6 +1381,11 @@
   gap: 2px;
   padding-right: 2px;
 }
+.t3c-rp-count {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
 .obsidian-t3-code .t3c-rp-item {
   display: flex;
   flex-direction: column;
@@ -1546,6 +1568,11 @@
   height: 100%;
   border-radius: inherit;
   background: var(--interactive-accent);
+}
+.t3c-context-budget-warning {
+  margin-top: 2px;
+  color: var(--text-warning);
+  font-size: var(--font-ui-smaller);
 }
 .t3c-context-depth {
   margin: 2px 0 4px;
