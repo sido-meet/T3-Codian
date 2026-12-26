@@ -18,7 +18,13 @@ import { discoverLocalServer } from './discovery';
 import { isLoopbackOrigin, isRemoteServerUrl, validateServerOrigin } from './remote';
 import { RpcBackend, UncertainWriteError } from './rpc-backend';
 import { T3Store } from './store';
-import { createLifecycleGeneration, createRequestToken, isCurrentGeneration, LifecycleSupersededError } from './lifecycle';
+import {
+  createLifecycleGeneration,
+  createRequestToken,
+  isCurrentGeneration,
+  isCurrentRequest,
+  LifecycleSupersededError,
+} from './lifecycle';
 
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
@@ -66,8 +72,8 @@ export class T3BackendManager {
       auth: this.auth,
       store: this.store,
       randomId: this.randomId,
-      onReconnectExhausted: reason => {
-        void this.handleRpcDropped(reason);
+      onReconnectExhausted: (reason, rpcEpoch) => {
+        void this.handleRpcDropped(reason, rpcEpoch);
       },
     });
     this.cliBackend = options.cliBackend ?? new CliBackend({
@@ -96,8 +102,10 @@ export class T3BackendManager {
     }
   }
 
-  private async handleRpcDropped(reason: string): Promise<void> {
+  private async handleRpcDropped(reason: string, rpcEpoch?: number): Promise<void> {
     if (this.activeBackend !== this.rpcBackend) return;
+    if (rpcEpoch !== undefined && typeof this.rpcBackend.getConnectionEpoch === 'function'
+      && this.rpcBackend.getConnectionEpoch() !== rpcEpoch) return;
     const generation = this.connectionGeneration;
     // RpcBackend has already cleaned up its exhausted transport. Calling
     // disconnect here could invalidate a newer connect() using the same instance.
@@ -274,13 +282,21 @@ export class T3BackendManager {
   }
 
   async refreshProviders(): Promise<ProviderDescriptor[]> {
-    const providers = await this.activeBackend.getProviders(true);
+    const generation = this.connectionGeneration;
+    const backend = this.activeBackend;
+    const providers = await backend.getProviders(true);
+    this.assertCurrentGeneration(generation);
+    if (this.activeBackend !== backend) throw new LifecycleSupersededError();
     this.store.setProviders(providers);
     return providers;
   }
 
   async refreshThreads(): Promise<CliThread[]> {
-    const threads = await this.activeBackend.listThreads('');
+    const generation = this.connectionGeneration;
+    const backend = this.activeBackend;
+    const threads = await backend.listThreads('');
+    this.assertCurrentGeneration(generation);
+    if (this.activeBackend !== backend) throw new LifecycleSupersededError();
     this.store.setThreads(threads);
     return threads;
   }
@@ -390,6 +406,7 @@ export class T3BackendManager {
     if (!pending) {
       throw new Error('未找到需要重试的待确认发送记录。');
     }
+    const pendingToken = pending.token;
     if (this.activeBackend !== this.rpcBackend || this.activeBackend.mode !== 'rpc') {
       throw new Error('当前处于 CLI 降级模式，禁止通过 CLI 重放未确认的 RPC 消息；请先恢复 RPC 连接。');
     }
@@ -404,7 +421,10 @@ export class T3BackendManager {
           : 'thread-only';
       }
       if (status === 'committed') {
-        this.store.clearPendingDispatch(commandId);
+        const currentPending = this.store.getSnapshot().pendingDispatches.get(commandId);
+        if (pendingToken && (!currentPending?.token || !isCurrentRequest(currentPending.token, pendingToken))) throw new LifecycleSupersededError();
+        if (pendingToken) this.store.clearPendingDispatchIfCurrent(pendingToken);
+        else this.store.clearPendingDispatch(commandId);
         await this.refreshThreads().catch(() => undefined);
         return { threadId: pending.threadId, deduplicated: true };
       }
@@ -416,6 +436,8 @@ export class T3BackendManager {
     if (this.activeBackend !== this.rpcBackend || this.activeBackend.mode !== 'rpc') {
       throw new Error('等待校验期间 RPC 连接已断开，已阻止降级重发。');
     }
+    const currentPending = this.store.getSnapshot().pendingDispatches.get(commandId);
+    if (pendingToken && (!currentPending?.token || !isCurrentRequest(currentPending.token, pendingToken))) throw new LifecycleSupersededError();
 
     const replayThreadId = status === 'missing' ? undefined : pending.threadId;
     const res = await this.executeSend(

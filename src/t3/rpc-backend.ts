@@ -60,7 +60,7 @@ export interface RpcBackendOptions {
   randomFn?: () => number;
   setTimeoutFn?: (fn: () => void, ms: number) => number;
   clearTimeoutFn?: (id: number) => void;
-  onReconnectExhausted?: (reason: string) => void;
+  onReconnectExhausted?: (reason: string, connectEpoch: number) => void;
 }
 
 interface ThreadSubscriptionState {
@@ -157,6 +157,10 @@ export class RpcBackend implements T3Backend {
     this.randomFn = options.randomFn ?? Math.random;
     this.setTimer = options.setTimeoutFn ?? ((fn, ms) => window.setTimeout(fn, ms));
     this.clearTimer = options.clearTimeoutFn ?? (id => window.clearTimeout(id));
+  }
+
+  getConnectionEpoch(): number {
+    return this.connectEpoch;
   }
 
   private getCliContext(): { cliPath?: string; t3Home?: string } {
@@ -724,7 +728,7 @@ export class RpcBackend implements T3Backend {
       this.reconnectTimer = undefined;
     }
     if (attempt >= MAX_RECONNECT_ATTEMPTS) {
-      this.options.onReconnectExhausted?.(`与${this.serverLabel()} T3 Code 服务断线且重连次数已达上限。`);
+      this.options.onReconnectExhausted?.(`与${this.serverLabel()} T3 Code 服务断线且重连次数已达上限。`, this.connectEpoch);
       return;
     }
     const baseMs = Math.min(1000 * (2 ** attempt), 30_000);

@@ -787,6 +787,7 @@ describe('RpcBackend', () => {
       activeSocket!.close();
       await vi.runAllTimersAsync();
       expect(exhausted).toHaveBeenCalledTimes(1);
+      expect(exhausted).toHaveBeenCalledWith(expect.any(String), expect.any(Number));
     } finally {
       vi.useRealTimers();
     }

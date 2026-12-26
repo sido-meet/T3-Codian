@@ -5,7 +5,8 @@
 - **状态**：已完成第一阶段实现与本地测试，分支为 `refactor/112-session-lifecycle`，尚未创建 PR，合并由用户执行。
 - **实现**：新增纯函数 lifecycle generation、request token 和请求状态转移模型；`T3BackendManager` 现在会拒绝过期连接完成结果并使 `dispose()` 失效所有未完成连接；`T3Store` 会忽略旧 token 对 pending dispatch 的覆盖和终态清理。
 - **设计记录**：[ADR-0011](adr/0011-session-lifecycle-state-machine.md)、[设计文档](superpowers/specs/2026-12-26-session-lifecycle-design.md)、[实施计划](superpowers/plans/2026-12-26-session-lifecycle-state-machine.md)。
-- **验证**：新增 lifecycle、并发连接和旧 dispatch 完成回归测试。当前 `npm test` 已通过（44 个测试文件、576 条测试）。完整 lint、typecheck、coverage、build、secret scan 和独立审查仍待本阶段交付前执行。
+- **验证**：新增 lifecycle、并发连接、stale pairing、旧 dispatch 完成、刷新结果和未确认重试竞态回归测试。当前 `npm test` 已通过（44 个测试文件、579 条测试），`npm run test:coverage` 全局语句覆盖率 88.99%，`npm run build` 生成 `main.js` 290,152 bytes，`npm run scan:secrets` 0 violations。`npm run lint:obsidian` 仍只有 `src/settings-tab.ts:6` 的既有 settings search warning。
+- **审查修复**：独立审查指出并已修复旧 RPC transport exhaustion 回调、刷新 providers/threads 的旧 backend 写入，以及 `retryPendingDispatch()` 在核查期间被同 command 替换的 TOCTOU 竞态。旧回调现在携带并校验 RPC transport epoch，pending 重试使用原 request token。
 - **待办**：完成完整门禁，独立审查后再决定是否推送和创建 PR。第二阶段再迁移错误分类、审批恢复和草稿/上下文切换。
 
 # 2026-12-26 — 后续交互与可访问性优化（Issue #101–#110）
