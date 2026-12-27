@@ -318,6 +318,8 @@ export default class ObsidianT3CodeView extends ItemView {
   private bannerLinkEl!: HTMLAnchorElement;
   private remoteProjectEl!: HTMLSelectElement;
   private remoteProjectSelectionSeq = 0;
+  private remoteProjectSwitching = false;
+  private remoteProjectSwitchingId?: string;
 
   private replyPaletteEl!: HTMLElement;
   private replySearchEl!: HTMLInputElement;
@@ -815,15 +817,22 @@ export default class ObsidianT3CodeView extends ItemView {
       const id = this.remoteProjectEl.value;
       if (!id) return;
       const selectionSeq = ++this.remoteProjectSelectionSeq;
+      this.remoteProjectSwitching = true;
+      this.remoteProjectSwitchingId = id;
       this.resetForRemoteProjectSelection();
+      this.refreshControls();
       void this.ensureManager().selectRemoteProject(id).then(() => {
         if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+        this.remoteProjectSwitching = false;
+        this.remoteProjectSwitchingId = undefined;
         this.actionError = undefined;
         this.ready = true;
         this.workspaceValidated = true;
         this.refreshControls();
       }).catch(error => {
         if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+        this.remoteProjectSwitching = false;
+        this.remoteProjectSwitchingId = undefined;
         this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '远程项目选择失败。'));
       });
     };
@@ -1557,6 +1566,8 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private resetForBackend(resetTabs: boolean, replaceWithSnapshot = false, startCheck = true): void {
     this.remoteProjectSelectionSeq++;
+    this.remoteProjectSwitching = false;
+    this.remoteProjectSwitchingId = undefined;
     this.backendRevision++;
     this.ready = false;
     this.workspaceValidated = false;
@@ -4761,7 +4772,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.remoteProjectEl.hidden = !remote;
     if (!remote) return;
     const projects = this.storeState.remoteProjects;
-    const selected = this.storeState.selectedRemoteProjectId ?? '';
+    const selected = this.remoteProjectSwitchingId ?? this.storeState.selectedRemoteProjectId ?? '';
     this.remoteProjectEl.empty();
     this.remoteProjectEl.createEl('option', {
       text: projects.length ? '选择远程项目…' : '未发现可用远程项目',
@@ -4774,7 +4785,11 @@ export default class ObsidianT3CodeView extends ItemView {
       });
     }
     this.remoteProjectEl.value = selected;
-    this.remoteProjectEl.disabled = projects.length === 0 || this.storeState.connectionPhase !== 'connected-rpc';
+    this.remoteProjectEl.disabled = this.remoteProjectSwitching
+      || projects.length === 0
+      || this.storeState.connectionPhase !== 'connected-rpc';
+    this.remoteProjectEl.setAttribute('aria-busy', String(this.remoteProjectSwitching));
+    this.remoteProjectEl.title = this.remoteProjectSwitching ? '正在切换远程项目…' : '选择远程 T3 项目';
   }
 
   private renderMessages(messages: Message[]): void {

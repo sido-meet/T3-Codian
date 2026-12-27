@@ -600,6 +600,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       disconnect: vi.fn(async () => undefined),
       getProviders: vi.fn(async () => []),
       listThreads: vi.fn(async () => rpcMocks.listThreads([]) as unknown as CliThread[]),
+      selectRemoteProject: vi.fn(async () => undefined),
       openThread: vi.fn(async (threadId: string, onEvent: (event: BackendEvent) => void) => {
         const raw = await rpcMocks.readThread([threadId]);
         if (raw && typeof raw === 'object') {
@@ -688,6 +689,39 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(send.title).toContain('选择远程 T3 项目');
     const selector = root.querySelector('.t3c-remote-project') as unknown as HTMLSelectElement;
     expect(selector.hidden).toBe(false);
+    await view.onClose();
+  });
+
+  it('shows a busy state and disables repeated remote project changes while switching', async () => {
+    let resolveSelection!: () => void;
+    const selection = new Promise<void>(resolve => { resolveSelection = resolve; });
+    const { view, root, defaultRpc } = setupView({ serverUrl: 'https://remote.example.test' });
+    (defaultRpc.selectRemoteProject as unknown as ReturnType<typeof vi.fn>).mockReturnValue(selection);
+    await view.onOpen();
+    await waitReady(view);
+
+    const manager = (view as unknown as { ensureManager: () => T3BackendManager }).ensureManager();
+    manager.store.setRemoteProjects([
+      { id: 'remote-a', title: '项目 A', workspaceRoot: '/srv/a' },
+      { id: 'remote-b', title: '项目 B', workspaceRoot: '/srv/b' },
+    ]);
+    (view as unknown as { refreshControls: () => void }).refreshControls();
+
+    const selector = root.querySelector('.t3c-remote-project') as unknown as FakeElement;
+    selector.value = 'remote-b';
+    selector.dispatchEvent(new FakeEvent('change'));
+    await flush();
+
+    expect(selector.disabled).toBe(true);
+    expect(selector.value).toBe('remote-b');
+    expect(selector.getAttribute('aria-busy')).toBe('true');
+    expect(selector.title).toContain('正在切换');
+    expect((defaultRpc.selectRemoteProject as unknown as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith('remote-b');
+
+    resolveSelection();
+    await flush();
+    expect(selector.disabled).toBe(false);
+    expect(selector.getAttribute('aria-busy')).toBe('false');
     await view.onClose();
   });
 
