@@ -2,20 +2,18 @@ import { randomUUID } from 'node:crypto';
 import type { Settings } from '../settings';
 import { redactSensitiveText, T3AuthManager } from './auth';
 import {
-  CLI_BACKEND_CAPABILITIES,
   type ApprovalResponseInput,
   type BackendCapabilities,
   type BackendEvent,
   type BackendModelSelection,
   type OlderSettledPage,
   type ProviderDescriptor,
+  type RemoteProjectDescriptor,
   type SendMessageInput,
-  type T3Backend,
 } from './backend';
 import type { CliThread } from './cli';
-import { CliBackend } from './cli-backend';
 import { discoverLocalServer } from './discovery';
-import { isLoopbackOrigin, isRemoteServerUrl, validateServerOrigin } from './remote';
+import { isLoopbackOrigin, isRemoteServerUrl } from './remote';
 import { RpcBackend, UncertainWriteError } from './rpc-backend';
 import { T3Store } from './store';
 import {
@@ -26,11 +24,10 @@ import {
   LifecycleSupersededError,
 } from './lifecycle';
 
-const RPC_RETRY_REQUIRED = '当前处于 CLI 降级模式，禁止通过 CLI 重放未确认的 RPC 消息；请先恢复 RPC 连接。';
+const RPC_RETRY_REQUIRED = '当前未连接 T3 Code RPC 服务，无法重放未确认的消息。请先恢复 RPC 连接。';
 
 export type BackendManagerSettings = Pick<Settings, 'cliPath' | 'provider' | 'model' | 'modelPresets'> & {
   serverUrl?: string;
-  backendPreference?: 'auto' | 'cli';
 };
 
 export interface BackendManagerOptions {
@@ -38,26 +35,23 @@ export interface BackendManagerOptions {
   store?: T3Store;
   auth?: T3AuthManager;
   rpcBackend?: RpcBackend;
-  cliBackend?: CliBackend;
   discoverFn?: typeof discoverLocalServer;
   randomId?: () => string;
   now?: () => number;
 }
 
 /**
- * Coordinates RPC First + CLI Fallback lifecycle for the current Obsidian Vault
- * and idempotent pending-write tracking across reconnects.
+ * Coordinates the RPC lifecycle for the current Obsidian Vault and idempotent
+ * pending-write tracking across reconnects.
  */
 export class T3BackendManager {
   readonly store: T3Store;
   private readonly auth: T3AuthManager;
   private readonly rpcBackend: RpcBackend;
-  private readonly cliBackend: CliBackend;
   private readonly discoverFn: typeof discoverLocalServer;
   private readonly randomId: () => string;
   private readonly now: () => number;
 
-  private activeBackend: T3Backend;
   private vaultPath = '';
   private resolvedServerRoot?: string;
   private connectionGeneration = 0;
@@ -76,22 +70,15 @@ export class T3BackendManager {
       auth: this.auth,
       store: this.store,
       randomId: this.randomId,
-      onReconnectExhausted: (reason, rpcEpoch) => {
-        void this.handleRpcDropped(reason, rpcEpoch);
-      },
     });
-    this.cliBackend = options.cliBackend ?? new CliBackend({
-      getSettings: () => this.options.getSettings(),
-    });
-    this.activeBackend = this.cliBackend;
   }
 
-  get activeMode(): 'rpc' | 'cli' {
-    return this.activeBackend.mode;
+  get activeMode(): 'rpc' {
+    return this.rpcBackend.mode;
   }
 
   getResolvedWorkspaceRoot(): string | undefined {
-    if (this.activeBackend === this.rpcBackend && this.resolvedServerRoot) {
+    if (this.resolvedServerRoot && this.store.getSnapshot().connectionPhase === 'connected-rpc') {
       // A local project may move or lose its match without a new manager connection.
       if (!this.rpcBackend.getConnectionIdentity) return this.resolvedServerRoot;
       const current = this.rpcBackend.getConnectionIdentity();
@@ -108,61 +95,13 @@ export class T3BackendManager {
     return this.connectionGeneration;
   }
 
-  private assertCurrentGeneration(generation: number, backend = this.activeBackend): void {
-    if (!isCurrentGeneration(this.connectionGeneration, generation) || backend !== this.activeBackend) {
+  private assertCurrentGeneration(generation: number): void {
+    if (!isCurrentGeneration(this.connectionGeneration, generation)) {
       throw new LifecycleSupersededError();
     }
   }
 
-  private async handleRpcDropped(reason: string, rpcEpoch?: number): Promise<void> {
-    if (this.activeBackend !== this.rpcBackend) return;
-    if (rpcEpoch !== undefined && typeof this.rpcBackend.getConnectionEpoch === 'function'
-      && this.rpcBackend.getConnectionEpoch() !== rpcEpoch) return;
-    const generation = this.connectionGeneration;
-    // RpcBackend has already cleaned up its exhausted transport. Calling
-    // disconnect here could invalidate a newer connect() using the same instance.
-    if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
-    if (this.isRemoteServer()) {
-      // Remote servers authenticated with a one-time pairing code; local CLI
-      // fallback is neither possible nor meaningful for another machine.
-      this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
-      return;
-    }
-    try {
-      await this.cliBackend.connect(this.vaultPath, '');
-      if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
-      this.activeBackend = this.cliBackend;
-      this.store.setOlderSettled(undefined);
-      this.store.setConnection('fallback-cli', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
-      const [providers, threads] = await Promise.all([
-        this.cliBackend.getProviders(),
-        this.cliBackend.listThreads(''),
-      ]);
-      if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
-      this.store.setProviders(providers);
-      this.store.setThreads(threads);
-    } catch {
-      if (!isCurrentGeneration(this.connectionGeneration, generation)) return;
-      this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, redactSensitiveText(reason));
-    }
-  }
-
-  private isRemoteServer(): boolean {
-    const raw = this.options.getSettings().serverUrl?.trim();
-    if (!raw) return false;
-    if (isRemoteServerUrl(raw)) return true;
-    try {
-      // A valid loopback origin keeps the local CLI fallback; anything else
-      // (invalid URL, plain-http remote, credentials, path) must not fall back.
-      validateServerOrigin(raw);
-      return false;
-    } catch {
-      return true;
-    }
-  }
-
   private async connectRpc(remote: boolean, generation: number): Promise<BackendCapabilities> {
-    this.subscriptionGeneration = generation;
     const caps = await this.rpcBackend.connect(this.vaultPath, '');
     this.assertCurrentGeneration(generation);
     const serverRoot = typeof this.rpcBackend.getResolvedProjectWorkspaceRoot === 'function'
@@ -170,8 +109,6 @@ export class T3BackendManager {
       : undefined;
     // A remote workspace root lives on another machine; never use it for local Skills paths.
     this.resolvedServerRoot = remote ? undefined : serverRoot || this.vaultPath;
-    this.activeBackend = this.rpcBackend;
-    this.store.setConnection('connected-rpc', caps);
     const [providers, threads] = await Promise.all([
       this.rpcBackend.getProviders(false),
       this.rpcBackend.listThreads(''),
@@ -179,6 +116,7 @@ export class T3BackendManager {
     this.assertCurrentGeneration(generation);
     this.store.setProviders(providers);
     this.store.setThreads(threads);
+    this.store.setConnection('connected-rpc', caps);
     return caps;
   }
 
@@ -189,24 +127,7 @@ export class T3BackendManager {
     this.resolvedServerRoot = undefined;
 
     this.store.setConnection('connecting');
-    const settings = this.options.getSettings();
-    const remote = this.isRemoteServer();
-
-    if (settings.backendPreference === 'cli') {
-      // A prior RPC connection (including an unfinished handshake) can publish
-      // shell updates directly to the store, independently of activeBackend.
-      if (this.activeBackend === this.rpcBackend || this.rpcBackend.getConnectionEpoch?.()) {
-        await this.rpcBackend.disconnect().catch(() => undefined);
-        this.assertCurrentGeneration(generation);
-      }
-      if (remote) {
-        const msg = '远程 T3 Code 服务必须使用 RPC 模式，请将「后端连接模式」改为「RPC 优先 + CLI 降级」。';
-        this.activeBackend = this.rpcBackend;
-        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
-        throw new Error(msg);
-      }
-      return this.connectCliOnly(undefined, generation);
-    }
+    const remote = isRemoteServerUrl(this.options.getSettings().serverUrl);
 
     try {
       return await this.connectRpc(remote, generation);
@@ -215,12 +136,8 @@ export class T3BackendManager {
       await this.rpcBackend.disconnect().catch(() => undefined);
       this.assertCurrentGeneration(generation);
       const rpcReason = redactSensitiveText(rpcErr instanceof Error ? rpcErr.message : '无法连接本地 T3 Code RPC 服务。');
-      if (remote) {
-        this.activeBackend = this.rpcBackend;
-        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, rpcReason);
-        throw new Error(rpcReason, { cause: rpcErr });
-      }
-      return this.connectCliOnly(rpcReason, generation);
+      this.store.setConnection('disconnected', undefined, rpcReason);
+      throw new Error(rpcReason, { cause: rpcErr });
     }
   }
 
@@ -228,42 +145,13 @@ export class T3BackendManager {
     return this.connectWithGeneration(vaultPath, this.beginConnectionGeneration());
   }
 
-  private async connectCliOnly(fallbackReason: string | undefined, generation: number): Promise<BackendCapabilities> {
-    try {
-      const caps = await this.cliBackend.connect(this.vaultPath, '');
-      this.assertCurrentGeneration(generation);
-      this.activeBackend = this.cliBackend;
-      this.store.setOlderSettled(undefined);
-      this.store.setConnection('fallback-cli', caps, fallbackReason);
-      const [providers, threads] = await Promise.all([
-        this.cliBackend.getProviders(),
-        this.cliBackend.listThreads(''),
-      ]);
-      this.assertCurrentGeneration(generation);
-      this.store.setProviders(providers);
-      this.store.setThreads(threads);
-      return caps;
-    } catch (cliErr) {
-      this.assertCurrentGeneration(generation);
-      const cliReason = redactSensitiveText(cliErr instanceof Error ? cliErr.message : 'T3 CLI 不可用。');
-      const combined = fallbackReason ? `${fallbackReason} CLI 降级同样不可用：${cliReason}` : cliReason;
-      this.activeBackend = this.cliBackend;
-      this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, combined);
-      throw new Error(combined, { cause: cliErr });
-    }
-  }
-
   async retryRpc(): Promise<BackendCapabilities> {
     return this.connect(this.vaultPath);
   }
 
-  async pairWithCode(pairingCode: string, pairingOrigin?: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+  async pairWithCode(pairingCode: string, pairingOrigin?: string): Promise<{ mode: 'rpc' }> {
     const settings = this.options.getSettings();
     const originOverride = pairingOrigin?.trim() || undefined;
-    const remote = originOverride ? !isLoopbackOrigin(originOverride) : this.isRemoteServer();
-    if (settings.backendPreference === 'cli' && !remote) {
-      throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
-    }
     const generation = this.beginConnectionGeneration();
     const server = await this.discoverFn({
       serverUrl: originOverride ?? (settings.serverUrl?.trim() || undefined),
@@ -281,72 +169,62 @@ export class T3BackendManager {
       // the normal connect/check flow, so never connect against the stale setting.
       return { mode: 'rpc' };
     }
-    if (!isLoopbackOrigin(server.origin)) {
-      try {
-        await this.connectRpc(true, generation);
-      } catch (error) {
-        this.assertCurrentGeneration(generation);
-        await this.rpcBackend.disconnect().catch(() => undefined);
-        this.assertCurrentGeneration(generation);
-        const msg = redactSensitiveText(error instanceof Error ? error.message : '无法连接远程 T3 Code 服务。');
-        this.activeBackend = this.rpcBackend;
-        this.store.setConnection('disconnected', { ...CLI_BACKEND_CAPABILITIES }, msg);
-        throw new Error(msg, { cause: error });
-      }
-      return { mode: 'rpc' };
-    }
     await this.connectWithGeneration(this.vaultPath, generation);
-    const snap = this.store.getSnapshot();
-    return {
-      mode: this.activeMode,
-      ...(this.activeMode === 'cli' && snap.connectionError ? { fallbackReason: snap.connectionError } : {}),
-    };
+    return { mode: 'rpc' };
   }
 
   async refreshProviders(): Promise<ProviderDescriptor[]> {
     const generation = this.connectionGeneration;
-    const backend = this.activeBackend;
-    // RPC captures its own epoch and transport attempt at method entry.
-    const providers = await backend.getProviders(true);
-    this.assertCurrentGeneration(generation, backend);
+    const providers = await this.rpcBackend.getProviders(true);
+    this.assertCurrentGeneration(generation);
     this.store.setProviders(providers);
     return providers;
   }
 
   async refreshThreads(): Promise<CliThread[]> {
     const generation = this.connectionGeneration;
-    const backend = this.activeBackend;
-    const threads = await backend.listThreads('');
-    this.assertCurrentGeneration(generation, backend);
+    const threads = await this.rpcBackend.listThreads('');
+    this.assertCurrentGeneration(generation);
     this.store.setThreads(threads);
     return threads;
   }
 
-  async loadOlderThreads(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage> {
-    const backend = this.activeBackend;
+  getRemoteProjects(): RemoteProjectDescriptor[] {
+    return this.store.getSnapshot().remoteProjects;
+  }
+
+  getSelectedRemoteProjectId(): string | undefined {
+    return this.store.getSnapshot().selectedRemoteProjectId;
+  }
+
+  async selectRemoteProject(projectId: string): Promise<void> {
     const generation = this.connectionGeneration;
-    if (!backend.loadOlderThreads || this.store.getSnapshot().capabilities.supportsOlderSettled !== true) {
+    await this.rpcBackend.selectRemoteProject(projectId);
+    this.assertCurrentGeneration(generation);
+    const threads = await this.rpcBackend.listThreads(projectId);
+    this.assertCurrentGeneration(generation);
+    this.store.setThreads(threads);
+  }
+
+  async loadOlderThreads(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage> {
+    const generation = this.connectionGeneration;
+    if (this.store.getSnapshot().capabilities.supportsOlderSettled !== true) {
       throw new Error('当前连接不支持加载更早会话。');
     }
-    const page = await backend.loadOlderThreads(input);
-    this.assertCurrentGeneration(generation, backend);
+    const page = await this.rpcBackend.loadOlderThreads(input);
+    this.assertCurrentGeneration(generation);
     return page;
   }
 
   async openThread(threadId: string, onEvent?: (event: BackendEvent) => void): Promise<{ unsubscribe: () => void }> {
-    const backend = this.activeBackend;
     const generation = this.subscriptionGeneration;
-    return backend.openThread(threadId, event => {
-      if (!isCurrentGeneration(this.subscriptionGeneration, generation) || this.activeBackend !== backend) return;
-      if (event.type === 'thread.detail' && backend.mode !== 'rpc') {
-        this.store.setThreadDetail(threadId, event.detail);
-      }
+    return this.rpcBackend.openThread(threadId, event => {
+      if (!isCurrentGeneration(this.subscriptionGeneration, generation)) return;
       onEvent?.(event);
     });
   }
 
   private async executeSend(
-    targetBackend: T3Backend,
     input: SendMessageInput & { knownRuntimeMode?: string },
     flags: { createdNewThread: boolean },
   ): Promise<{ threadId: string; runId?: string; sequence?: number }> {
@@ -359,9 +237,7 @@ export class T3BackendManager {
     const effectiveRuntimeMode = existingThread
       ? (storeThread?.runtimeMode ?? input.knownRuntimeMode)
       : (input.runtimeMode ?? input.knownRuntimeMode);
-    const backendIdentity = targetBackend === this.rpcBackend
-      ? this.rpcBackend.getConnectionIdentity?.()
-      : undefined;
+    const backendIdentity = this.rpcBackend.getConnectionIdentity?.();
 
     this.store.upsertPendingDispatch({
       commandId: input.commandId,
@@ -370,6 +246,7 @@ export class T3BackendManager {
       createdNewThread: flags.createdNewThread,
       projectId: input.projectId.trim() || backendIdentity?.projectId || '',
       text: input.text,
+      title: input.title,
       runtimeMode: effectiveRuntimeMode,
       modelSelection: input.modelSelection,
       interactionMode: input.interactionMode,
@@ -381,7 +258,7 @@ export class T3BackendManager {
     });
 
     try {
-      const result = await targetBackend.sendMessage(input);
+      const result = await this.rpcBackend.sendMessage(input);
       this.store.clearPendingDispatchIfCurrent(requestToken);
       return result;
     } catch (error) {
@@ -410,11 +287,10 @@ export class T3BackendManager {
     const commandId = input.commandId ?? this.randomId();
     const messageId = input.messageId ?? this.randomId();
     const priorPending = this.store.getSnapshot().pendingDispatches.get(commandId);
-    if (priorPending?.status === 'uncertain' && this.activeBackend !== this.rpcBackend) {
-      throw new Error(RPC_RETRY_REQUIRED);
+    if (priorPending?.status === 'uncertain') {
+      throw new Error('这条消息的发送状态待确认，请通过重试核对原消息。');
     }
     return this.executeSend(
-      this.activeBackend,
       { ...input, commandId, messageId },
       { createdNewThread: priorPending?.createdNewThread ?? !input.threadId },
     );
@@ -422,7 +298,7 @@ export class T3BackendManager {
 
   /**
    * Re-checks whether an uncertain RPC write already committed on the server before replaying
-   * with the exact same `commandId` and `messageId`. NEVER replays an uncertain RPC write on CLI.
+   * with the exact same `commandId` and `messageId`.
    */
   async retryPendingDispatch(commandId: string): Promise<{ threadId: string; deduplicated: boolean }> {
     const pending = this.store.getSnapshot().pendingDispatches.get(commandId);
@@ -431,10 +307,8 @@ export class T3BackendManager {
     }
     if (pending.status === 'sending') throw new Error('消息仍在发送中，请等待发送结果。');
     const generation = this.connectionGeneration;
-    if (this.activeBackend !== this.rpcBackend) {
-      throw new Error(RPC_RETRY_REQUIRED);
-    }
     const assertIdentity = () => {
+      if (this.store.getSnapshot().connectionPhase !== 'connected-rpc') throw new Error(RPC_RETRY_REQUIRED);
       const current = this.rpcBackend.getConnectionIdentity();
       if (!current?.projectId || current.projectId !== pending.projectId
         || current.origin !== pending.backendOrigin || current.environmentId !== pending.backendEnvironmentId) {
@@ -454,9 +328,6 @@ export class T3BackendManager {
       this.assertCurrentGeneration(generation);
       // Every replacement has a distinct store entry, even when a retry reuses both IDs.
       if (this.store.getSnapshot().pendingDispatches.get(commandId) !== pending) throw new LifecycleSupersededError();
-      if (this.activeBackend !== this.rpcBackend) {
-        throw new Error('等待校验期间 RPC 连接已断开，已阻止降级重发。');
-      }
       assertIdentity();
       if (status === 'committed') {
         if (pending.token) this.store.clearPendingDispatchIfCurrent(pending.token);
@@ -471,13 +342,13 @@ export class T3BackendManager {
 
     const replayThreadId = status === 'missing' ? undefined : pending.threadId;
     const res = await this.executeSend(
-      this.rpcBackend,
       {
         projectId: pending.projectId,
         threadId: replayThreadId,
         commandId: pending.commandId,
         messageId: pending.messageId,
         text: pending.text,
+        title: pending.title,
         ...(pending.modelSelection ? { modelSelection: pending.modelSelection } : {}),
         ...(pending.runtimeMode ? { runtimeMode: pending.runtimeMode, knownRuntimeMode: pending.runtimeMode } : {}),
         ...(pending.interactionMode ? { interactionMode: pending.interactionMode } : {}),
@@ -488,31 +359,30 @@ export class T3BackendManager {
   }
 
   async stopThread(threadId: string, activeRunId?: string): Promise<void> {
-    await this.activeBackend.stopThread(threadId, this.randomId(), activeRunId);
+    await this.rpcBackend.stopThread(threadId, this.randomId(), activeRunId);
   }
 
   async setModelSelection(threadId: string, selection: BackendModelSelection): Promise<void> {
-    await this.activeBackend.setModelSelection(threadId, this.randomId(), selection);
+    await this.rpcBackend.setModelSelection(threadId, this.randomId(), selection);
   }
 
   async setRuntimeMode(threadId: string, runtimeMode: string): Promise<void> {
-    await this.activeBackend.setRuntimeMode(threadId, this.randomId(), runtimeMode);
+    await this.rpcBackend.setRuntimeMode(threadId, this.randomId(), runtimeMode);
   }
 
   async setInteractionMode(threadId: string, mode: 'default' | 'plan'): Promise<void> {
-    await this.activeBackend.setInteractionMode(threadId, this.randomId(), mode);
+    await this.rpcBackend.setInteractionMode(threadId, this.randomId(), mode);
   }
 
   async setThreadTag(threadId: string, tag: string, tagged: boolean): Promise<void> {
-    const backend = this.activeBackend;
-    if (!backend.setThreadTag) {
+    if (!this.rpcBackend.setThreadTag) {
       throw new Error('当前连接不支持同步 T3 会话标签；本地笔记绑定仍可用。');
     }
-    await backend.setThreadTag(threadId, this.randomId(), tag, tagged);
+    await this.rpcBackend.setThreadTag(threadId, this.randomId(), tag, tagged);
   }
 
   async respondRuntimeRequest(input: Omit<ApprovalResponseInput, 'commandId'> & { commandId?: string }): Promise<void> {
-    await this.activeBackend.respondRuntimeRequest({
+    await this.rpcBackend.respondRuntimeRequest({
       ...input,
       commandId: input.commandId ?? this.randomId(),
     });
@@ -524,9 +394,6 @@ export class T3BackendManager {
     this.resolvedServerRoot = undefined;
     // Reset our own state before asynchronous cleanup can overlap a new connect().
     this.store.reset(true);
-    await Promise.allSettled([
-      this.rpcBackend.disconnect(),
-      this.cliBackend.disconnect(),
-    ]);
+    await this.rpcBackend.disconnect().catch(() => undefined);
   }
 }

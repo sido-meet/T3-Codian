@@ -3,7 +3,10 @@ import { Transcript } from '../src/t3/transcript';
 
 it('replaces streamed text by message ID and finishes only the matching run', () => {
   const transcript = new Transcript();
-  transcript.receive({ kind: 'snapshot', projection: { messages: [], runs: [] } });
+  transcript.receive({ kind: 'snapshot', projection: {
+    messages: [],
+    runs: [{ id: 'seed-run', userMessageId: 'seed-message', status: 'completed' }],
+  } });
   const event = (type: string, payload: unknown) => transcript.receive({ kind: 'event', event: { type, payload } });
   event('run.created', { id: 'r', userMessageId: 'q', status: 'running' });
   event('turn-item.updated', { type: 'assistant_message', messageId: 'a', text: 'Hel', runId: 'r' });
@@ -11,6 +14,8 @@ it('replaces streamed text by message ID and finishes only the matching run', ()
   event('run.updated', { id: 'old', userMessageId: 'previous', status: 'completed' });
   expect(transcript.messages).toEqual([{ id: 'a', role: 'assistant', text: 'Hello', streaming: true }]);
   expect(transcript.activeRun?.id).toBe('r');
+  expect(transcript.hasRunFor('q')).toBe(true);
+  expect(transcript.hasRunFor('missing')).toBe(false);
   event('run.updated', { id: 'r', userMessageId: 'q', status: 'completed' });
   expect(transcript.activeRun).toBeUndefined();
   expect(transcript.messages[0]?.streaming).toBe(false);

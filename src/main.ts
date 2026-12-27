@@ -3,7 +3,7 @@ import type { App, PluginManifest, WorkspaceLeaf } from 'obsidian';
 import { normalizeSettings } from './settings';
 import type { Settings } from './settings';
 import { SettingsTab } from './settings-tab';
-import { isLoopbackOrigin, parsePairingInput } from './t3/remote';
+import { parsePairingInput } from './t3/remote';
 import ObsidianT3CodeView, { VIEW_TYPE_OBSIDIAN_T3_CODE } from './ui/ObsidianT3CodeView';
 import { EditAuditModal } from './ui/edit-audit-modal';
 import { PLUGIN_ICON_ID, registerPluginIcon } from './ui/icons';
@@ -73,8 +73,7 @@ export default class ObsidianT3CodePlugin extends Plugin {
     const write = this.saving.then(async () => {
       const settings = normalizeSettings({ ...this.settings, ...patch });
       const changedBackend = settings.cliPath !== this.settings.cliPath
-        || settings.serverUrl !== this.settings.serverUrl
-        || settings.backendPreference !== this.settings.backendPreference;
+        || settings.serverUrl !== this.settings.serverUrl;
       const changedModels = settings.provider !== this.settings.provider || settings.model !== this.settings.model ||
         settings.modelPresets !== this.settings.modelPresets;
       const views = this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
@@ -194,7 +193,7 @@ export default class ObsidianT3CodePlugin extends Plugin {
       .find((candidate): candidate is ObsidianT3CodeView => candidate instanceof ObsidianT3CodeView);
   }
 
-  async pairWithCode(input: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+  async pairWithCode(input: string): Promise<{ mode: 'rpc' }> {
     const view = this.findChatView();
     if (!view) {
       throw new Error('请先在右侧栏打开 T3-Codian 面板后再执行配对连接。');
@@ -205,17 +204,15 @@ export default class ObsidianT3CodePlugin extends Plugin {
 
   /**
    * Persists the server origin extracted from a pairing URL without resetting
-   * the chat view; remote origins also switch the backend preference to RPC.
+   * the chat view.
    */
   async adoptPairedServer(origin: string): Promise<void> {
     const serverUrl = origin.trim();
-    const remote = !isLoopbackOrigin(serverUrl);
     const next = normalizeSettings({
       ...this.settings,
       serverUrl,
-      backendPreference: remote ? 'auto' : this.settings.backendPreference,
     });
-    if (next.serverUrl === this.settings.serverUrl && next.backendPreference === this.settings.backendPreference) return;
+    if (next.serverUrl === this.settings.serverUrl) return;
     const write = this.saving.then(async () => {
       await this.persistData(next);
       this.settings = next;

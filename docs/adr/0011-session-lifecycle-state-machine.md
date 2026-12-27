@@ -2,7 +2,7 @@
 
 ## 状态
 
-Proposed
+Accepted
 
 ## 日期
 
@@ -10,7 +10,7 @@ Proposed
 
 ## 背景
 
-插件同时支持 RPC 优先和 CLI 降级。`T3BackendManager`、`RpcBackend`、`T3Store` 与侧栏视图分别持有连接、线程订阅、运行请求和草稿相关状态。现有代码已经通过多个 epoch、revision 和 pending dispatch 处理局部竞态，但管理器级别的并发连接仍缺少统一的过期判定，状态规则也难以作为独立契约测试。
+插件的唯一聊天后端是 RPC。`T3BackendManager`、`RpcBackend`、`T3Store` 与侧栏视图分别持有连接、线程订阅、运行请求和草稿相关状态。现有代码已经通过多个 epoch、revision 和 pending dispatch 处理局部竞态，但管理器级别的并发连接仍缺少统一的过期判定，状态规则也难以作为独立契约测试。
 
 ## 决策
 
@@ -20,7 +20,7 @@ Proposed
 - 每次运行操作拥有稳定的 request token，并校验 token 是否仍属于当前生命周期
 - 过期异步结果不得写入当前 backend、store 或 pending 状态
 - 先保护 `T3BackendManager` 的连接和请求边界，再迁移错误分类、审批恢复和草稿切换
-- 不改变 T3 Code 协议、RPC/CLI 选择策略、Vault 安全边界和现有 UI 布局
+- 不改变 T3 Code 协议、RPC-only 通信边界、Vault 安全边界和现有 UI 布局
 
 ## 影响
 

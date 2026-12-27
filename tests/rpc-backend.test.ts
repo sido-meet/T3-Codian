@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
-import { CLI_BACKEND_CAPABILITIES } from '../src/t3/backend';
 import { T3BackendManager } from '../src/t3/backend-manager';
-import type { CliBackend } from '../src/t3/cli-backend';
 import { RpcBackend, UncertainWriteError, type RpcBackendOptions, type RpcSocketLike } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
 import { LifecycleSupersededError } from '../src/t3/lifecycle';
@@ -289,10 +287,6 @@ describe('RpcBackend', () => {
         origin: 'http://127.0.0.1:3773', environmentId: 'env-1',
         serverVersion: '0.1.13', orchestrationProtocolVersion: 2, capabilities: {},
       }),
-      cliBackend: {
-        mode: 'cli', connect: async () => CLI_BACKEND_CAPABILITIES, disconnect: async () => undefined,
-        getProviders: async () => [], listThreads: async () => [],
-      } as unknown as CliBackend,
     });
     await manager.connect('E:\\Repo');
     const original = auth.getCachedSession();
@@ -652,7 +646,7 @@ describe('RpcBackend', () => {
 
   it('counts sockets that close during configuration toward the reconnect limit', async () => {
     const exhausted = vi.fn();
-    const { backend, sockets } = createHarness({
+    const { backend, sockets, store } = createHarness({
       onReconnectExhausted: exhausted,
       socketResponder: (socket, frame, index) => {
         if (frame.tag !== 'server.getConfig') return;
@@ -667,6 +661,7 @@ describe('RpcBackend', () => {
       await vi.advanceTimersByTimeAsync(32_000);
       expect(sockets).toHaveLength(6);
       expect(exhausted).toHaveBeenCalledOnce();
+      expect(store.getSnapshot()).toMatchObject({ connectionPhase: 'disconnected', threads: [], providers: [] });
     } finally {
       await backend.disconnect();
       vi.useRealTimers();
@@ -719,36 +714,6 @@ describe('RpcBackend', () => {
     expect(store.getSnapshot().threads).toEqual([]);
     expect(backend.getResolvedProjectWorkspaceRoot()).toBeUndefined();
     await backend.disconnect();
-  });
-
-  it('detaches the RPC shell when the manager switches to CLI-only mode', async () => {
-    const { backend, sockets, store } = createHarness();
-    let preference: 'auto' | 'cli' = 'auto';
-    const manager = new T3BackendManager({
-      getSettings: () => ({
-        cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '', backendPreference: preference,
-      }),
-      rpcBackend: backend, store,
-      cliBackend: {
-        mode: 'cli',
-        connect: async () => CLI_BACKEND_CAPABILITIES,
-        disconnect: async () => undefined,
-        getProviders: async () => [],
-        listThreads: async () => [],
-      } as unknown as CliBackend,
-    });
-    await manager.connect('E:\\Repo');
-    const socket = sockets[0];
-    const shell = socket.sent.find(f => f.tag === 'orchestration.subscribeShell')!;
-    expect(shell).toBeDefined();
-    preference = 'cli';
-    await manager.connect('/new');
-    socket.receive({ _tag: 'Chunk', requestId: shell.id, values: [
-      { kind: 'thread.updated', thread: { id: 'late', title: 'From RPC', projectId: 'proj-1', status: 'idle' } },
-    ] });
-    expect(store.getSnapshot().threads).toEqual([]);
-    expect(socket.closed).toBe(true);
-    await manager.dispose();
   });
 
   it('preserves remote workspace handling when an older local discovery finishes late', async () => {
@@ -894,6 +859,45 @@ describe('RpcBackend', () => {
     await expect(first).rejects.toThrow();
     expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/new');
     expect((await backend.listThreads('')).map(t => t.threadId)).toEqual(['thread-2']);
+    await backend.disconnect();
+  });
+
+  it('requires explicit remote project selection and clears the previous project projection', async () => {
+    const origin = 'https://remote.example.test';
+    const { backend, store, auth } = createHarness({
+      origin,
+      serverUrl: origin,
+      shellHttp: () => ({
+        snapshotSequence: 20,
+        projects: [
+          { id: 'remote-a', title: 'Alpha', workspaceRoot: '/srv/alpha' },
+          { id: 'remote-b', title: 'Beta', workspaceRoot: '/srv/beta' },
+        ],
+        threads: [
+          { id: 'thread-a', projectId: 'remote-a', title: 'Alpha thread', status: 'idle' },
+          { id: 'thread-b', projectId: 'remote-b', title: 'Beta thread', status: 'idle' },
+        ],
+      }),
+    });
+
+    await auth.pairWithCode({ origin, environmentId: 'env-1', pairingCode: 'remote-code' });
+    await backend.connect('C:\\Vault', '');
+    expect(backend.getRemoteProjects().map(project => project.id)).toEqual(['remote-a', 'remote-b']);
+    expect(backend.getConnectionIdentity()?.projectId).toBeUndefined();
+    await expect(backend.sendMessage({ projectId: '', commandId: 'before-select', messageId: 'before-select-msg', text: 'blocked' }))
+      .rejects.toThrow('未匹配到当前知识库项目');
+
+    store.setThreadDetail('thread-a', {
+      thread: { threadId: 'thread-a', projectId: 'remote-a', title: 'Alpha thread', status: 'idle' },
+      messages: [], turnItems: [], runtimeRequests: [], contextUsage: { status: 'unknown' },
+      runIds: [], lastSequence: 1, synchronized: true,
+    });
+    await backend.selectRemoteProject('remote-b');
+
+    expect(backend.getConnectionIdentity()?.projectId).toBe('remote-b');
+    expect(store.getSnapshot().selectedRemoteProjectId).toBe('remote-b');
+    expect(store.getSnapshot().threads.map(thread => thread.threadId)).toEqual(['thread-b']);
+    expect(store.getSnapshot().activeThreadDetails.has('thread-a')).toBe(false);
     await backend.disconnect();
   });
 
@@ -1126,6 +1130,49 @@ describe('RpcBackend', () => {
     sub.unsubscribe();
     await harness.backend.disconnect();
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
+  });
+
+  it('checks live synchronized requests and thread ownership before approving after reconnect', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', () => undefined);
+    const respond = () => backend.respondRuntimeRequest({
+      commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+    });
+    function emit(...values: unknown[]) {
+      const socket = sockets.at(-1)!;
+      const request = socket.sent.find(f => f.tag === 'orchestration.subscribeThread')!;
+      socket.receive({ _tag: 'Chunk', requestId: request.id, values });
+    }
+    const snapshot = (sequence: number, projectId: string, status: string) => ({
+      kind: 'snapshot', snapshotSequence: sequence, projection: {
+        thread: { id: 'th-1', status: 'waiting', projectId },
+        runtimeRequests: [{ id: 'req', status, kind: 'command' }],
+      },
+    });
+    const sync = { kind: 'synchronized' };
+    emit(snapshot(1, 'proj-1', 'pending'), sync);
+    expect(store.getSnapshot().activeThreadDetails.get('th-1')?.synchronized).toBe(true);
+    vi.useFakeTimers();
+    try {
+      sockets[0].close();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(sockets).toHaveLength(2);
+      await expect(respond()).rejects.toThrow('审批');
+      emit(snapshot(2, 'proj-1', 'resolved'), sync);
+      await expect(respond()).rejects.toThrow('审批');
+      emit(snapshot(3, 'other', 'pending'), sync);
+      await expect(respond()).rejects.toThrow('审批');
+      emit(snapshot(4, 'proj-1', 'pending'));
+      await expect(respond()).rejects.toThrow('审批');
+      emit(sync);
+      await respond();
+      sub.unsubscribe();
+      expect(sockets[1].sent.filter(f => f.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await backend.disconnect();
+    }
   });
 
   it('keeps remote servers RPC-only: pairing auth, no local cwd, explicit projectId required', async () => {
@@ -1523,7 +1570,7 @@ describe('RpcBackend', () => {
 
     // Strict feedback guard: omit feedback when supportsFeedback is false or decision !== 'decline'
     harness.store.setThreadDetail('th-1', {
-      thread: { threadId: 'th-1', title: 'T', status: 'waiting' },
+      thread: { threadId: 'th-1', projectId: 'proj-1', title: 'T', status: 'waiting' },
       messages: [],
       turnItems: [],
       runtimeRequests: [

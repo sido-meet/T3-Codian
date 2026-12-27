@@ -19,8 +19,13 @@ describe('MVP input boundaries', () => {
         modelPresets: '',
         includeNote: true,
         serverUrl: '',
-        backendPreference: 'auto',
       });
+  });
+
+  it('drops the removed backend preference during settings migration', () => {
+    const normalized = normalizeSettings({ backendPreference: 'cli', modelPresets: 'codex | old-model' });
+    expect(normalized).not.toHaveProperty('backendPreference');
+    expect(normalized.modelPresets).toBe('codex | old-model');
   });
   it('includes the selection ahead of the full note', () => {
     const parsed = parseContextEnvelope(composePrompt('Summarize', {
@@ -76,6 +81,5 @@ it('preserves active legacy data.json fields while dropping deprecated workspace
     modelPresets: '',
     includeNote: true,
     serverUrl: '',
-    backendPreference: 'auto',
   });
 });

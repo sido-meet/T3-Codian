@@ -1,3 +1,5 @@
+> **Superseded by [ADR-0012](0012-t3-codian-rpc-only-bridge.md) on 2026-12-27.** This document records the historical hybrid design and is not the current runtime contract.
+
 # ADR-0003: RPC First + CLI Fallback 混合后端架构与统一状态层设计
 
 ## 状态 (Status)

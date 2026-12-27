@@ -66,12 +66,12 @@ export interface StatusBanner {
  * (e.g. Vault high-risk switch prompts) are never routed to settings.
  */
 const CONFIGURATION_ERROR_PATTERNS: readonly RegExp[] = [
-  // T3 server address / backend mode
+  // T3 server address
   /T3 服务地址(?:不是有效的 URL|必须是 http\(s\) URL|只能包含 origin)/,
-  /远程 T3 Code 服务必须使用 HTTPS|远程 T3 Code (?:服务|地址)必须使用 RPC 模式|无法通过配对切换至 RPC 实时模式/,
+  /远程 T3 Code 服务必须使用 HTTPS/,
   // Remote pairing / auth configuration
   /需要一次性配对码授权|未找到可用的 T3 CLI|配对码兑换失败|配对码或配对 URL|^请(?:先)?输入(?:一次性)?配对码|^配对(?:链接| URL)/,
-  // CLI path / Windows .cmd launcher
+  // CLI path / Windows .cmd launcher used for local discovery and auth
   /请检查插件设置中的 CLI 路径|Windows 批处理不支持的字符|指定的 T3 \.cmd 启动器不存在|无法启动 T3 CLI 进行鉴权/,
   /T3 CLI 启动器|未识别的 T3 \.cmd 启动器结构|未通过 T3 \.cmd 启动器|T3 \.cmd (?:环境变量|运行模式|执行模板|可执行路径|环境路径)/,
 ];
@@ -80,7 +80,6 @@ const CONFIGURATION_ERROR_PATTERNS: readonly RegExp[] = [
 export function isConfigurationErrorMessage(message?: string): boolean {
   if (!message) return false;
   // Negative-first: protocol/version incompatibility needs a T3 Code upgrade, not plugin settings.
-  // Combined fallback errors (`<rpcReason> CLI 降级同样不可用：<cliReason>`) must not route to settings.
   if (/不支持 Orchestrator 协议 v2|版本与运行时文件不匹配/.test(message)) return false;
   return CONFIGURATION_ERROR_PATTERNS.some(pattern => pattern.test(message));
 }
@@ -111,7 +110,7 @@ export function resolveLayoutMode(width: number): LayoutMode {
   return 'single';
 }
 
-/** Parse a `key=value` CLI model option into display label and 1–4 signal bars. */
+/** Parse a `key=value` model option into display label and 1–4 signal bars. */
 export function parseEffortLabel(option?: string): EffortInfo | undefined {
   if (!option) return undefined;
   const separator = option.indexOf('=');
@@ -515,7 +514,6 @@ export function resolveStatusBanner(input: {
   checking: boolean;
   error?: string;
   threadError?: string;
-  fallbackReason?: string;
   connectionPhase?: ConnectionPhase;
   supportsApprovals?: boolean;
   hasUncertainDispatch?: boolean;
@@ -549,7 +547,7 @@ export function resolveStatusBanner(input: {
     return {
       tone: 'error',
       message: input.error,
-      showRetry: false,
+      showRetry: input.connectionPhase === 'disconnected',
       ...(isConfigurationErrorMessage(input.error) ? { showSettings: true } : {}),
     };
   }
@@ -575,14 +573,6 @@ export function resolveStatusBanner(input: {
       message: '任务失败，请在 T3 Code 中查看详情',
       showRetry: false,
       ...(input.safeLink ? { link: input.safeLink } : {}),
-    };
-  }
-  if (input.connectionPhase === 'fallback-cli' && input.fallbackReason) {
-    return {
-      tone: 'warning',
-      message: `CLI 降级模式：${input.fallbackReason}`,
-      showRetry: true,
-      ...(isConfigurationErrorMessage(input.fallbackReason) ? { showSettings: true } : {}),
     };
   }
   return null;

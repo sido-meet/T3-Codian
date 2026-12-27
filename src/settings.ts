@@ -2,8 +2,6 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ModelSelection } from './t3/cli';
 
-export type BackendPreference = 'auto' | 'cli';
-
 export interface Settings {
   cliPath: string;
   provider: string;
@@ -11,7 +9,6 @@ export interface Settings {
   modelPresets: string;
   includeNote: boolean;
   serverUrl: string;
-  backendPreference: BackendPreference;
 }
 
 const defaultCliPath = process.platform === 'win32' ? join(homedir(), '.t3', 'bin', 't3.cmd') : 't3';
@@ -25,7 +22,6 @@ export function normalizeSettings(value: unknown): Settings {
     modelPresets: typeof saved?.modelPresets === 'string' ? saved.modelPresets : '',
     includeNote: saved?.includeNote !== false,
     serverUrl: typeof saved?.serverUrl === 'string' ? saved.serverUrl.trim() : '',
-    backendPreference: saved?.backendPreference === 'cli' ? 'cli' : 'auto',
   };
 }
 

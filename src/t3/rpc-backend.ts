@@ -11,6 +11,7 @@ import type {
   OlderSettledInfo,
   OlderSettledPage,
   ProviderDescriptor,
+  RemoteProjectDescriptor,
   SendMessageInput,
   T3Backend,
   ThreadDetail,
@@ -142,7 +143,7 @@ function isTransportFailure(error: unknown): boolean {
 }
 
 /**
- * Primary RPC First backend talking directly to the local T3 Code server over
+ * Bridge to an existing T3 Code server over
  * WebSocket Effect RPC + HTTP v2 with bounded incremental reconnect recovery.
  */
 export class RpcBackend implements T3Backend {
@@ -171,7 +172,7 @@ export class RpcBackend implements T3Backend {
   private shellSequence = 0;
   private fullShellSequence = -1;
   private shellLoaded = false;
-  private readonly shellProjects = new Map<string, ShellRevision & { workspaceRoot: string }>();
+  private readonly shellProjects = new Map<string, ShellRevision & { workspaceRoot: string; title: string }>();
   private readonly shellThreads = new Map<string, CliThread>();
   private displayedThreads: CliThread[] = [];
   // An ID with a revision but no thread is a deletion tombstone.
@@ -206,8 +207,33 @@ export class RpcBackend implements T3Backend {
     return {
       origin: this.server.origin,
       environmentId: this.server.environmentId,
-      projectId: this.resolvedProjectId,
+      ...(this.remote && !this.resolvedProjectId ? {} : { projectId: this.resolvedProjectId }),
     };
+  }
+
+  getRemoteProjects(): RemoteProjectDescriptor[] {
+    if (!this.remote) return [];
+    return [...this.shellProjects.entries()].map(([id, project]) => ({
+      id,
+      title: project.title,
+      workspaceRoot: project.workspaceRoot,
+    }));
+  }
+
+  async selectRemoteProject(projectId: string): Promise<void> {
+    if (!this.remote) throw new Error('本机连接不需要选择远程项目。');
+    const id = projectId.trim();
+    if (!this.shellProjects.has(id)) throw new Error('远程项目不存在或已不可用，请刷新项目列表。');
+    if (id === this.resolvedProjectId) {
+      this.options.store?.setRemoteProjects(this.getRemoteProjects(), id);
+      return;
+    }
+    // A project switch changes the remote execution context. Do not let old
+    // thread streams, approval details, or history cursors leak into it.
+    this.clearProjectProjection();
+    this.requestedProjectId = id;
+    await this.resolveSnapshotAndSync(this.connectEpoch, this.transportAttemptGeneration, false);
+    if (this.resolvedProjectId !== id) throw new Error('远程项目选择未生效，请重新连接。');
   }
 
   private assertEpoch(epoch: number): void {
@@ -422,10 +448,28 @@ export class RpcBackend implements T3Backend {
     this.olderSettledInfo = undefined;
   }
 
-  private updateProject(id: string, workspaceRoot: string, sequence: number, source: 'live' | 'snapshot'): boolean {
+  private clearProjectProjection(): void {
+    for (const sub of this.threadSubs.values()) {
+      sub.resyncGen++;
+      sub.streamHandle?.unsubscribe();
+    }
+    this.threadSubs.clear();
+    this.pendingCreateThreads.clear();
+    this.displayedThreads = [];
+    this.olderSettledInfo = undefined;
+    this.publishedCursor = undefined;
+    const store = this.options.store;
+    if (!store) return;
+    for (const id of store.getSnapshot().activeThreadDetails.keys()) store.removeThreadDetail(id);
+    store.setThreads([]);
+    store.setOlderSettled(undefined);
+    store.setRemoteProjects(this.getRemoteProjects());
+  }
+
+  private updateProject(id: string, workspaceRoot: string, sequence: number, source: 'live' | 'snapshot', title = id): boolean {
     const previous = this.shellProjects.get(id);
     if (previous && (sequence < previous.sequence || (sequence === previous.sequence && source === 'snapshot'))) return false;
-    this.shellProjects.set(id, { workspaceRoot, sequence, source });
+    this.shellProjects.set(id, { workspaceRoot, title, sequence, source });
     return true;
   }
 
@@ -466,7 +510,7 @@ export class RpcBackend implements T3Backend {
         this.olderSettledInfo = undefined;
       }
     }
-    for (const p of parsed.projects) this.updateProject(p.id, p.workspaceRoot, snapshotSequence, 'snapshot');
+    for (const p of parsed.projects) this.updateProject(p.id, p.workspaceRoot, snapshotSequence, 'snapshot', p.title);
     this.mergeThreads(parsed, 'snapshot');
     this.shellSequence = Math.max(this.shellSequence, snapshotSequence);
     if (olderSettled && olderSettled.asOfSequence > (this.olderSettledInfo?.asOfSequence ?? -1)) {
@@ -503,6 +547,7 @@ export class RpcBackend implements T3Backend {
       }
     }
     this.resolvedProjectId = id;
+    if (this.remote) this.options.store?.setRemoteProjects(this.getRemoteProjects(), id || undefined);
     this.syncOlderSettledToStore();
     this.syncThreadsToStore();
   }
@@ -564,7 +609,8 @@ export class RpcBackend implements T3Backend {
       this.syncThreadsToStore();
     } else if (kind === 'project.updated') {
       const p = record(item.project);
-      if (typeof p.id === 'string' && typeof p.workspaceRoot === 'string' && this.updateProject(p.id, p.workspaceRoot, sequence, 'live')) {
+      if (typeof p.id === 'string' && typeof p.workspaceRoot === 'string'
+        && this.updateProject(p.id, p.workspaceRoot, sequence, 'live', typeof p.title === 'string' ? p.title : p.id)) {
         void this.resolveSnapshotAndSync(expectedEpoch, expectedAttempt, false).catch(() => undefined);
       }
     }
@@ -806,6 +852,14 @@ export class RpcBackend implements T3Backend {
     return attempt;
   }
 
+  private markThreadDetailsUnsynchronized(): void {
+    const store = this.options.store;
+    if (!store) return;
+    for (const [threadId, detail] of store.getSnapshot().activeThreadDetails) {
+      if (detail.synchronized) store.setThreadDetail(threadId, { ...detail, synchronized: false });
+    }
+  }
+
   private scheduleReconnect(attempt = 0): void {
     if (this.intentionalClose || !this.server) return;
     if (this.reconnectTimer) {
@@ -813,7 +867,12 @@ export class RpcBackend implements T3Backend {
       this.reconnectTimer = undefined;
     }
     if (attempt >= MAX_RECONNECT_ATTEMPTS) {
-      this.options.onReconnectExhausted?.(`与${this.serverLabel()} T3 Code 服务断线且重连次数已达上限。`, this.connectEpoch);
+      const epoch = this.connectEpoch;
+      const reason = `与${this.serverLabel()} T3 Code 服务断线且重连次数已达上限。`;
+      this.threadSubs.clear();
+      this.displayedThreads = [];
+      this.options.store?.setConnection('disconnected', undefined, reason);
+      this.options.onReconnectExhausted?.(reason, epoch);
       return;
     }
     const baseMs = Math.min(1000 * (2 ** attempt), 30_000);
@@ -870,6 +929,7 @@ export class RpcBackend implements T3Backend {
     void rpc.disconnected.then(() => {
       if (this.rpc !== rpc || this.intentionalClose) return;
       this.resetTransport();
+      this.markThreadDetailsUnsynchronized();
       this.options.store?.setConnection('reconnecting', this.capabilities, '连接中断，正在重连...');
       this.scheduleReconnect(0);
     });
@@ -1269,8 +1329,16 @@ export class RpcBackend implements T3Backend {
   }
 
   async respondRuntimeRequest(input: ApprovalResponseInput): Promise<void> {
-    const cachedReq = this.options.store?.getSnapshot().activeThreadDetails.get(input.threadId)?.runtimeRequests
-      .find(r => r.id === input.requestId);
+    const detail = this.options.store?.getSnapshot().activeThreadDetails.get(input.threadId);
+    const cachedReq = detail?.runtimeRequests.find(r => r.id === input.requestId);
+    if (
+      !detail?.synchronized
+      || !cachedReq
+      || cachedReq.status !== 'pending'
+      || detail.thread.projectId !== this.resolvedProjectId
+    ) {
+      throw new Error('审批请求已过期或尚未完成同步，请等待会话恢复后重试。');
+    }
     const trimmedFeedback = input.feedback?.trim();
     const allowFeedback = Boolean(trimmedFeedback && cachedReq?.supportsFeedback === true && input.decision === 'decline');
     await this.dispatchCommand({

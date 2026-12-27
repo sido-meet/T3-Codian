@@ -1,14 +1,13 @@
 import type { CliThread } from './cli';
 import type { Message } from './transcript';
 
-export type BackendMode = 'rpc' | 'cli';
+export type BackendMode = 'rpc';
 
 export type ConnectionPhase =
   | 'idle'
   | 'connecting'
   | 'connected-rpc'
   | 'reconnecting'
-  | 'fallback-cli'
   | 'disconnected';
 
 export interface BackendCapabilities {
@@ -26,8 +25,8 @@ export interface BackendCapabilities {
   supportsOlderSettled?: boolean;
 }
 
-export const CLI_BACKEND_CAPABILITIES: BackendCapabilities = {
-  mode: 'cli',
+export const DISCONNECTED_RPC_CAPABILITIES: BackendCapabilities = {
+  mode: 'rpc',
   supportsLiveCatalog: false,
   supportsProviderRefresh: false,
   supportsStreaming: false,
@@ -99,6 +98,12 @@ export interface ProviderDescriptor {
   toolsExposed?: boolean;
   mcpExposed?: boolean;
   quota: AccountQuotaSnapshot;
+}
+
+export interface RemoteProjectDescriptor {
+  id: string;
+  title: string;
+  workspaceRoot: string;
 }
 
 export interface ProviderSkillDescriptor {

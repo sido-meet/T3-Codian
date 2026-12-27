@@ -1,10 +1,12 @@
 # Obsidian T3 Code 产品需求文档 (PRD)
 
 > **项目名称**：Obsidian T3 Code
-> **文档版本**：v1.0.0 (MVP 阶段定义)  
-> **状态**：评审中 (Under Review)  
+> **文档版本**：v1.1.0（RPC-only Bridge）
+> **状态**：已确认（Accepted）
 > **维护责任人**：Obsidian T3 Code 团队（产品经理 & 技术负责人）
-> **基线日期**：2026-11-18
+> **基线日期**：2026-12-27
+
+> **当前产品契约**：T3-Codian 是 T3 Code 的 Obsidian Bridge。插件只连接已经运行的 T3 Code Server，不启动、安装、更新或内嵌独立 Server，也不实现 Agent Runtime。HTTP 发现和 WebSocket RPC 是唯一的聊天、会话、审批、停止、模型与状态通道。`t3` CLI 只用于本机服务发现和短期鉴权命令。
 
 ---
 
@@ -57,8 +59,8 @@ Obsidian 作为以“本地优先（Local-First）”、“双向链接”和 Ma
 
 | 功能模块 | 用户价值 | 使用场景 | 技术依赖 | 开发难度 | 验收标准 (Acceptance Criteria) |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **F-01: 插件生命周期与配置** | 插件在 Obsidian 中稳定加载并支持配置服务连接地址。 | 初次安装配置 | Obsidian Plugin API, `LocalStorage` | 低 | 1. 在 Obsidian 社区插件列表无错误加载；<br>2. 设置页可保存 T3 服务地址（默认 `http://127.0.0.1:3425`）；<br>3. 重启 Obsidian 后配置不丢失。 |
-| **F-02: T3 Code 状态探测与连接** | 自动发现本地 T3 Code 服务端并建立 WebSocket 通信。 | 启动与运行时保活 | 原生 `fetch`, `WebSocket`, `/.well-known/t3/environment` | 中 | 1. 成功获取 `environmentId` 与协议版本 2；<br>2. 建立 WebSocket 长连接，支持心跳探测与网络断开提示；<br>3. T3 服务未开启时，展示友好指引卡片而非白屏崩溃。 |
+| **F-01: 插件生命周期与配置** | 插件在 Obsidian 中稳定加载并支持配置 RPC 服务地址。 | 初次安装配置 | Obsidian Plugin API, Plugin data | 低 | 1. 在 Obsidian 社区插件列表无错误加载；<br>2. 设置页可保存 T3 服务地址；<br>3. 重启 Obsidian 后配置不丢失；<br>4. 配对凭据不写入配置、Vault 或日志。 |
+| **F-02: T3 Code 状态探测与连接** | 自动发现或配对已运行的 T3 Code Server，并建立 WebSocket RPC。 | 启动与运行时保活 | 原生 `fetch`, `WebSocket`, `/.well-known/t3/environment` | 中 | 1. 成功获取 `environmentId` 与协议版本 2；<br>2. 建立 WebSocket 长连接，支持心跳、断线清理和显式重试；<br>3. T3 服务未开启时保持 `disconnected`，展示指引卡片而非白屏崩溃；<br>4. 不启动或管理任何 T3 Server 进程。 |
 | **F-03: 侧边栏 Agent 聊天视图** | 提供原生主题适配的侧边栏交互窗口。 | 日常对话与交互 | Obsidian `ItemView`, Markdown 渲染器 | 中 | 1. 点击 Ribbon 图标或命令面板可打开侧边栏视图；<br>2. 完美适配 Obsidian 当前主题（亮色/暗色变量）；<br>3. 包含消息输入框、发送按钮、清空/新建按钮。 |
 | **F-04: 基于 Codex 的流式对话** | 与 ChatGPT 授权的 Codex 顺畅交流，流式输出回答。 | 发起提问与推理 | T3 Orchestrator V2 (`orchestration.dispatchCommand`, `message.dispatch`) | 中 | 1. 发送 Prompt 后秒级出现流式 Token；<br>2. 支持中途“停止生成（Stop）”；<br>3. 完整支持 Markdown 代码块语法高亮。 |
 | **F-05: 活动笔记与选区上下文注入** | 提问时自动附加当前编辑笔记的信息。 | 针对笔记内容提问 | Obsidian `Workspace`, `Editor.getSelection()` | 低 | 1. 勾选“包含当前笔记”时，自动将笔记标题与文本组装入 Prompt；<br>2. 存在选中文本时，优先将选中片段作为上下文引用高亮展示。 |
@@ -97,7 +99,7 @@ Obsidian 作为以“本地优先（Local-First）”、“双向链接”和 Ma
    - 插件初始化加载时间 `<= 50ms`，UI 交互绝对不得阻塞 Obsidian 主线程。
 3. **跨平台与环境鲁棒性**：
    - Windows 11 作为首选一等公民平台测试验证，路径分隔符完美兼容。
-   - 遇到网络波动或 T3 Code 重启时，能够自动重试与优雅降级。
+    - 遇到网络波动或 T3 Code 重启时，能够清理过期投影、保留草稿和待确认写入，并通过 RPC 重试恢复；不会切换到 CLI 聊天。
 
 ---
 
@@ -114,7 +116,7 @@ Obsidian 作为以“本地优先（Local-First）”、“双向链接”和 Ma
 - **原因**：T3 Server 是一个重型 Effect-TS 运行时。在 Obsidian 插件内部管理其生命周期会带来僵尸进程、Windows 端口冲突和不可控的内存膨胀。通过标准 HTTP/WS 连接到现有 T3 实例是业内验证最优雅的方案。
 
 ### 决策 3：服务未启动的优雅阻断
-- **结论**：当检测到 `127.0.0.1:<port>` 未就绪时，侧边栏显示“服务未连接”引导卡片，提供“一键重试”与“如何打开 T3 Code”的图文说明，阻断后续发送动作，防止抛出不可控异常。
+- **结论**：当检测到配置的 T3 Server 未就绪时，侧边栏保持 `disconnected`，显示“服务未连接”引导卡片与重试动作，阻断后续发送动作，防止抛出不可控异常。插件不切换到 CLI 聊天，也不负责启动服务。
 
 ### 决策 4：插件内部不自理 Skills 与 MCP
 - **结论**：**全部委托给 T3 Code 后端**。

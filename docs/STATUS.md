@@ -1,5 +1,16 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-27 — RPC-only Bridge 一次性重构（当前工作）
+
+- **状态**：生产代码与文档重构已完成，最终门禁和独立复审正在进行。当前分支为 `refactor/rpc-only-bridge`，工作区尚未提交。
+- **产品定位**：T3-Codian 是 T3 Code 的 Obsidian Bridge。T3 Code 是唯一 Agent 后端，RPC 是唯一聊天、会话、审批、停止、模型和状态通道。插件不启动、安装、更新或管理独立 T3 Server。
+- **代码收敛**：`BackendMode` 只保留 `rpc`；移除 CLI backend、CLI-only 设置、RPC 失败自动降级、`fallback-cli` 阶段，以及未被生产引用的 `src/t3/connection.ts`、`src/t3/session.ts` 和旧测试。CLI 仍仅用于本机发现和短期鉴权。
+- **生命周期与安全**：RPC 失败保持 `disconnected`，清理 live providers/threads 投影并保留草稿与待确认写入。待确认写入只能在同一 RPC identity 下查询和幂等重放。远程凭据只在内存中，重载后需重新配对。
+- **远程项目选择**：远程连接只展示服务 shell 返回的未删除、未归档项目，必须在侧栏显式选择项目后才能恢复历史或发送消息。切换项目会清理旧线程订阅、审批详情和历史游标，不把本机 Vault 路径或 cwd 发给远端。
+- **文档同步**：新增并采用 [ADR-0012](adr/0012-t3-codian-rpc-only-bridge.md)，重写 [架构说明](ARCHITECTURE.md)，同步 [PRD](PRD.md)、双语 README、ADR 索引和本状态文档。旧 CLI fallback ADR 保留为历史记录并标记为 Superseded。
+- **验收标准**：`typecheck`、`lint`、`lint:obsidian`、全量 Vitest、生产 build、secret scan、`git diff --check` 全部通过；独立只读 Code Review 无 blocker 或未处理的高风险发现；不修改真实 Obsidian Vault；不合并 PR。
+- **说明**：下面较早条目记录历史分支和历史架构，不能作为当前 RPC-only 实现的能力声明。
+
 # 2026-12-27 — 会话生命周期第一阶段第二轮复审（Issue #112）
 
 - [PR #113](https://github.com/sido-meet/T3-Codian/pull/113) 沿用 `refactor/112-session-lifecycle` 分支。`28f3f86` 的三个远程检查已通过，本轮修复已通过独立复审，推送后需重新验证。
@@ -594,7 +605,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 安全修复后 run-2（`minimax-run-2.json`）：23938 ms；`commandSource=turn-item:nativeItemRef`；accept 18 ms；kv Turn1 15054/128=0.85% → Turn2 18423/15104=81.98%；tool providerTurn 16939/16843=99.43%，聚合 33783/17033=50.42%；清理 5/5。
   - 口径：`ttftSource=stream` 但全部 `streamed=false` → `ttftMs` 为 dispatch→首个非空 `assistant_message` 事件（≈响应到达延迟，非 token 级 TTFT）；`cachedInputTokens` 为提示缓存命中 token（计入 inputTokens），非内部 KV cache 直接测量；`providerTurn.tokenUsage`（最后响应）与 `turnTokenUsage`（整轮累计）分开记录。
 - **测试与文档**：新增 `tests/t3-eval.test.ts` 112 条（白名单/关联 fail-closed/脱敏/比率/参数/CLI 离线模式，私有临时目录断言零副作用）；`EVALUATION.md` 第 7 轮章节（含复跑一致性）；研究报告 34–44、46–50；plan `2026-12-20-r7-minimax-eval.md`；BACKLOG 新增 BL-063～BL-069；DECISIONS D-010；LESSONS L-024～L-026。
-- **独立复核**：20 子 Agent（Wave A 9 研究/审计 → Wave B 4 实现/文档 → Wave C 7 Reviewer/QA/事实/清理/指标/UX/发布）。Reviewer 首轮 approve-with-fixes（高危：校验前剥离 `\ncwd` 可绕过；中危：approval 无关联时启发式回退）→ 修复（nativeItemRef 强关联 fail-closed、sessionVerified 计入 ok、waitCode 保留、project UUID 提前记录、动态配额、摘要图例/streamed、help 扩充等）→ 复核 approve-with-fixes（仅文档，已修）；QA 首轮 pass-with-gaps（H1：48 报告含 session UUID）→ 脱敏/重建报告 38/47 → 复核 **pass-with-gaps**（无提交阻断，最终扫描干净）；事实核查/指标复算/清理/UX/发布卫生均关闭阻断。
+- **独立复核**：20 子 Agent（Wave A 9 研究/审计 → Wave B 4 实现/文档 → Wave C 7 Reviewer/QA/事实/清理/指标/UX/发布）。Reviewer 首轮 approve-with-fixes（高危：校验前剥离 `cwd` 可绕过；中危：approval 无关联时启发式回退）→ 修复（nativeItemRef 强关联 fail-closed、sessionVerified 计入 ok、waitCode 保留、project UUID 提前记录、动态配额、摘要图例/streamed、help 扩充等）→ 复核 approve-with-fixes（仅文档，已修）；QA 首轮 pass-with-gaps（H1：48 报告含 session UUID）→ 脱敏/重建报告 38/47 → 复核 **pass-with-gaps**（无提交阻断，最终扫描干净）；事实核查/指标复算/清理/UX/发布卫生均关闭阻断。
 - **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 481 用例全过**，**87.39% Stmts / 80.48% Branch / 90.07% Funcs / 87.39% Lines**；build + verify-bundle `main.js` **282,801 B**（< 294,912 B，余量 12,111 B / 4.11%），version 0.3.2，0 运行时依赖；`--self-test` 106 passed。
 - **下一步**：BL-066 用量 UI（提示缓存命中率 + 整轮聚合，承接本轮评测）或 BL-004 配置错误横幅「打开设置」（25.33）/ BL-006 Plan 入口（20.00）/ BL-012 标题祖先链（19.00）；BL-056 稳定版协议实测；PR #82 合并权归用户；应用内 Browse 安装与隔离 Obsidian 实测留待后续。
 

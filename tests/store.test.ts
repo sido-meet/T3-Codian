@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CLI_BACKEND_CAPABILITIES, type ThreadDetail } from '../src/t3/backend';
+import { DISCONNECTED_RPC_CAPABILITIES, type ThreadDetail } from '../src/t3/backend';
 import { createRequestToken } from '../src/t3/lifecycle';
 import { T3Store } from '../src/t3/store';
 
@@ -17,15 +17,37 @@ function makeDetail(threadId: string): ThreadDetail {
 }
 
 describe('T3Store', () => {
-  it('initializes with idle CLI defaults and notifies subscribers on updates until unsubscribed', () => {
+  it('clears stale projections atomically on disconnect and keeps pending writes', () => {
+    const store = new T3Store();
+    store.setConnection('connected-rpc', { ...DISCONNECTED_RPC_CAPABILITIES, supportsStreaming: true });
+    store.setThreads([makeDetail('old').thread]);
+    store.setThreadDetail('old', makeDetail('old'));
+    store.setOlderSettled({ before: 'old', asOfSequence: 5, count: 1 });
+    store.upsertPendingDispatch({
+      commandId: 'cmd', messageId: 'msg', projectId: 'p', text: 'once', status: 'uncertain', createdAt: 1,
+    });
+    store.setConnection('reconnecting');
+    expect(store.getSnapshot().threads).toHaveLength(1);
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.setConnection('disconnected', undefined, 'offline');
+    expect(listener).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()).toMatchObject({
+      connectionPhase: 'disconnected', connectionError: 'offline', capabilities: DISCONNECTED_RPC_CAPABILITIES,
+      threads: [], activeThreadDetails: new Map(), olderSettled: undefined,
+    });
+    expect(store.getSnapshot().pendingDispatches.get('cmd')?.status).toBe('uncertain');
+  });
+
+  it('initializes with idle RPC defaults and notifies subscribers on updates until unsubscribed', () => {
     const store = new T3Store();
     expect(store.getSnapshot().connectionPhase).toBe('idle');
-    expect(store.getSnapshot().capabilities).toEqual(CLI_BACKEND_CAPABILITIES);
+    expect(store.getSnapshot().capabilities).toEqual(DISCONNECTED_RPC_CAPABILITIES);
 
     const listener = vi.fn();
     const unsub = store.subscribe(listener);
 
-    store.setConnection('connected-rpc', { ...CLI_BACKEND_CAPABILITIES, mode: 'rpc', supportsStreaming: true });
+    store.setConnection('connected-rpc', { ...DISCONNECTED_RPC_CAPABILITIES, mode: 'rpc', supportsStreaming: true });
     expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
     expect(store.getSnapshot().capabilities.supportsStreaming).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);

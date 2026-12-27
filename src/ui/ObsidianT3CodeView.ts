@@ -38,7 +38,7 @@ import {
 import { configuredModels } from '../settings';
 import { redactSensitiveText } from '../t3/auth';
 import {
-  CLI_BACKEND_CAPABILITIES,
+  DISCONNECTED_RPC_CAPABILITIES,
   type BackendModelSelection,
   type ContextUsageSnapshot,
   type RuntimeRequestItem,
@@ -264,8 +264,9 @@ export default class ObsidianT3CodeView extends ItemView {
   private storeUnsub?: () => void;
   private storeState: T3StoreState = {
     connectionPhase: 'idle',
-    capabilities: { ...CLI_BACKEND_CAPABILITIES },
+    capabilities: { ...DISCONNECTED_RPC_CAPABILITIES },
     providers: [],
+    remoteProjects: [],
     threads: [],
     activeThreadDetails: new Map(),
     pendingDispatches: new Map(),
@@ -315,6 +316,8 @@ export default class ObsidianT3CodeView extends ItemView {
   private bannerRetryBtn!: HTMLButtonElement;
   private bannerSettingsBtn!: HTMLButtonElement;
   private bannerLinkEl!: HTMLAnchorElement;
+  private remoteProjectEl!: HTMLSelectElement;
+  private remoteProjectSelectionSeq = 0;
 
   private replyPaletteEl!: HTMLElement;
   private replySearchEl!: HTMLInputElement;
@@ -522,42 +525,56 @@ export default class ObsidianT3CodeView extends ItemView {
     this.togglePopover('history');
   }
 
-  async pairWithCode(code: string, pairingOrigin?: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+  async pairWithCode(code: string, pairingOrigin?: string): Promise<{ mode: 'rpc' }> {
     const remotePairing = pairingOrigin
       ? !isLoopbackOrigin(pairingOrigin)
       : isRemoteServerUrl(this.plugin.settings.serverUrl);
-    if (this.plugin.settings.backendPreference === 'cli' && !remotePairing) {
-      throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
-    }
     const manager = this.ensureManager();
-    const paired = await manager.pairWithCode(code, pairingOrigin);
-    if (pairingOrigin && (pairingOrigin !== this.plugin.settings.serverUrl || (remotePairing && this.plugin.settings.backendPreference === 'cli'))) {
+    if (pairingOrigin && pairingOrigin !== this.plugin.settings.serverUrl) {
       const adopt = (this.plugin as { adoptPairedServer?: (origin: string) => Promise<void> }).adoptPairedServer;
       if (typeof adopt === 'function') {
         await adopt.call(this.plugin, pairingOrigin);
       } else {
         this.plugin.settings.serverUrl = pairingOrigin;
-        if (remotePairing) this.plugin.settings.backendPreference = 'auto';
       }
     }
+    await manager.pairWithCode(code, pairingOrigin);
     if (pairingOrigin || remotePairing) {
       // Never report success based on a previous local connection.
+      await this.flushSessionSnapshot();
+      this.resetForBackend(true, true, false);
+      for (const tab of this.tabs) {
+        tab.threadId = undefined;
+        tab.thread = undefined;
+        tab.messages = [];
+        tab.turnItems = [];
+        tab.runtimeRequests = [];
+        tab.activeRunId = undefined;
+        tab.contextUsage = undefined;
+        tab.threadError = undefined;
+      }
+      this.syncActiveTabUI();
+      this.approvalAreaEl.empty();
+      this.approvalAreaEl.hidden = true;
       this.workspaceValidated = false;
       this.ready = false;
     }
     this.actionError = undefined;
-    await this.check(true);
-    const snap = manager.store.getSnapshot();
-    const fallbackReason = this.actionError ?? paired.fallbackReason
-      ?? (manager.activeMode === 'cli' || remotePairing ? snap.connectionError : undefined);
-    if (remotePairing && !(this.ready && manager.activeMode === 'rpc' && snap.connectionPhase === 'connected-rpc')) {
-      throw new Error(fallbackReason ?? '无法连接远程 T3 Code 服务，请检查地址、同 tailnet 连通与配对状态。');
+    if (pairingOrigin || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') {
+      await this.check(true);
     }
-    const mode = this.ready && manager.activeMode === 'rpc' ? 'rpc' : 'cli';
-    return {
-      mode,
-      ...(mode === 'cli' && fallbackReason ? { fallbackReason } : {}),
-    };
+    const snap = manager.store.getSnapshot();
+    if (pairingOrigin) {
+      this.approvalAreaEl.empty();
+      this.approvalAreaEl.hidden = true;
+    }
+    const fallbackReason = this.actionError ?? snap.connectionError;
+    if (!(this.ready && manager.activeMode === 'rpc' && snap.connectionPhase === 'connected-rpc')) {
+      throw new Error(fallbackReason ?? (remotePairing
+        ? '无法连接远程 T3 Code 服务，请检查地址、同 tailnet 连通与配对状态。'
+        : '配对成功但未能建立 T3 Code RPC 连接，请稍后重试。'));
+    }
+    return { mode: 'rpc' };
   }
 
   private handleStoreUpdate(state: T3StoreState): void {
@@ -569,17 +586,23 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     this.storeState = state;
     this.cachedThreads = state.threads;
-    if (state.connectionPhase === 'connected-rpc' || state.connectionPhase === 'fallback-cli') {
+    if (state.connectionPhase === 'connected-rpc') {
       this.threadsLoaded = true;
       if (this.workspaceValidated) this.ready = true;
-    } else if (state.connectionPhase === 'disconnected' || state.connectionPhase === 'reconnecting') {
+    } else {
       this.ready = false;
-      if (state.connectionPhase === 'disconnected') {
+      if (state.connectionPhase === 'disconnected' || state.connectionPhase === 'reconnecting') {
+        this.threadsLoaded = false;
         for (const tab of this.tabs) {
+          this.abortTab(tab);
+          tab.runtimeRequests = [];
+          tab.activeRunId = undefined;
+          tab.contextUsage = undefined;
           if (!tab.submitting) {
             tab.busy = false;
             tab.runStartedAt = undefined;
           }
+          if (tab === this.activeTab && this.visible) this.renderApprovalCards(tab);
         }
       }
     }
@@ -786,6 +809,24 @@ export default class ObsidianT3CodeView extends ItemView {
     this.bannerSettingsBtn.setAttribute('title', '打开 T3-Codian 插件设置');
     this.bannerSettingsBtn.hidden = true;
     this.bannerLinkEl = bannerActions.createEl('a', { text: '在 T3 Code 中打开 ↗', attr: { target: '_blank', rel: 'noopener noreferrer' } });
+    this.remoteProjectEl = area.createEl('select', { cls: 't3c-remote-project', attr: { 'aria-label': '选择远程 T3 项目' } });
+    this.remoteProjectEl.hidden = true;
+    this.remoteProjectEl.onchange = () => {
+      const id = this.remoteProjectEl.value;
+      if (!id) return;
+      const selectionSeq = ++this.remoteProjectSelectionSeq;
+      this.resetForRemoteProjectSelection();
+      void this.ensureManager().selectRemoteProject(id).then(() => {
+        if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+        this.actionError = undefined;
+        this.ready = true;
+        this.workspaceValidated = true;
+        this.refreshControls();
+      }).catch(error => {
+        if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+        this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '远程项目选择失败。'));
+      });
+    };
 
     this.draftHintEl = area.createDiv({ cls: 't3c-draft-hint', attr: { role: 'status' } });
     this.draftHintEl.hidden = true;
@@ -1477,7 +1518,45 @@ export default class ObsidianT3CodeView extends ItemView {
     this.resetForBackend(true, projectChanged);
   }
 
-  private resetForBackend(resetTabs: boolean, replaceWithSnapshot = false): void {
+  private remoteProjectSelectionRequired(): boolean {
+    return isRemoteServerUrl(this.plugin.settings.serverUrl)
+      && !this.storeState.selectedRemoteProjectId;
+  }
+
+  private resetForRemoteProjectSelection(): void {
+    this.backendRevision++;
+    this.cachedThreads = [];
+    this.threadsLoaded = true;
+    this.olderRequest = undefined;
+    this.olderError = undefined;
+    this.lastSessionListSig = undefined;
+    this.expandedTurnItems.clear();
+    for (const tab of this.tabs) {
+      this.abortTab(tab);
+      tab.threadId = undefined;
+      tab.thread = undefined;
+      tab.messages = [];
+      tab.turnItems = [];
+      tab.runtimeRequests = [];
+      tab.contextUsage = undefined;
+      tab.activeRunId = undefined;
+      tab.threadError = undefined;
+      tab.restoreNotice = undefined;
+      tab.restoredThreadId = undefined;
+      tab.busy = false;
+      tab.checking = false;
+      tab.submitting = false;
+      tab.unread = false;
+      tab.runStartedAt = undefined;
+      tab.lastElapsedMs = undefined;
+      tab.pendingFeedback.clear();
+      tab.selectionRevision++;
+    }
+    this.syncActiveTabUI();
+  }
+
+  private resetForBackend(resetTabs: boolean, replaceWithSnapshot = false, startCheck = true): void {
+    this.remoteProjectSelectionSeq++;
     this.backendRevision++;
     this.ready = false;
     this.workspaceValidated = false;
@@ -1548,7 +1627,7 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     this.lastProjectStorageKey = this.currentSessionKey();
     this.syncActiveTabUI();
-    void this.check();
+    if (startCheck) void this.check();
   }
 
   modelsChanged(): void {
@@ -2273,7 +2352,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async switchThread(thread?: CliThread, keepDraft = false): Promise<void> {
     const tab = this.activeTab;
-    if (!this.ready || tab.submitting || tab.checking || (thread && thread.threadId === tab.threadId)) return;
+    if (!this.ready || this.remoteProjectSelectionRequired() || tab.submitting || tab.checking || (thread && thread.threadId === tab.threadId)) return;
     const rev = this.backendRevision;
     const currentDraft = this.draftEl.value;
     const currentNotes = [...tab.notes];
@@ -2447,7 +2526,7 @@ export default class ObsidianT3CodeView extends ItemView {
     if (tab.threadId && !caps.supportsMidThreadModelSwitch) {
       const locked = panel.createDiv({ cls: 't3c-mp-locked' });
       locked.createEl('strong', { text: '当前会话模型已固定' });
-      locked.createEl('p', { text: '本机 CLI 在创建会话时设置 Agent 与模型，暂不支持在已有会话中切换。' });
+      locked.createEl('p', { text: '当前 T3 Code RPC 会话不支持在已有会话中切换模型；可以保留草稿并新开会话。' });
       const btn = this.button(locked, '带着草稿新开会话', async () => {
         await this.switchThread(undefined, true);
         if (!this.activeTab.threadId) {
@@ -2693,10 +2772,10 @@ export default class ObsidianT3CodeView extends ItemView {
     const ctxHead = ctxBlock.createDiv({ cls: 't3c-usage-section' });
     ctxHead.createSpan({ text: '上下文窗口（当前会话）' });
     if (!caps.supportsContextUsage) {
-      ctxHead.createSpan({ cls: 't3c-muted-inline', text: 'CLI 暂未提供数据' });
+      ctxHead.createSpan({ cls: 't3c-muted-inline', text: '当前 RPC 服务暂未提供数据' });
       ctxBlock.createDiv({
         cls: 't3c-muted-note',
-        text: '当前连接模式不返回上下文窗口用量；切换到 RPC 模式后会在每次回复后更新。',
+        text: '当前 RPC 服务未返回上下文窗口用量；收到服务端的下一条回复后可能自动出现。',
       });
       addActions(ctxBlock);
     } else {
@@ -2970,7 +3049,7 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
-  private async check(force = false): Promise<void> {
+  private async check(force = false, keepChecking = false): Promise<void> {
     const tab = this.activeTab;
     if (!force && (tab.checking || tab.submitting || (this.ready && tab.busy))) return;
     const rev = this.backendRevision;
@@ -2991,22 +3070,25 @@ export default class ObsidianT3CodeView extends ItemView {
       this.actionError = undefined;
       this.cachedThreads = manager.store.getSnapshot().threads;
       this.threadsLoaded = true;
-      this.pruneMissingRestoredThreads();
+      const projectSelected = !this.remoteProjectSelectionRequired();
+      if (projectSelected) this.pruneMissingRestoredThreads();
       this.scheduleSessionSnapshot();
       this.renderSessionLists();
-      for (const candidate of this.tabs) {
-        if (!candidate.threadId && !candidate.submitting) {
-          candidate.busy = false;
-          candidate.runStartedAt = undefined;
+      if (projectSelected) {
+        for (const candidate of this.tabs) {
+          if (!candidate.threadId && !candidate.submitting) {
+            candidate.busy = false;
+            candidate.runStartedAt = undefined;
+          }
         }
-      }
-      for (const [target, expectedSelRev] of tabRevisions) {
-        if (!target.threadId || this.isStaleTab(target, rev, expectedSelRev)) continue;
-        try {
-          await this.attachThreadStream(target, target.threadId, rev, expectedSelRev);
-        } catch (error) {
-          if (!this.isStaleTab(target, rev, expectedSelRev)) {
-            target.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+        for (const [target, expectedSelRev] of tabRevisions) {
+          if (!target.threadId || this.isStaleTab(target, rev, expectedSelRev)) continue;
+          try {
+            await this.attachThreadStream(target, target.threadId, rev, expectedSelRev);
+          } catch (error) {
+            if (!this.isStaleTab(target, rev, expectedSelRev)) {
+              target.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+            }
           }
         }
       }
@@ -3022,7 +3104,7 @@ export default class ObsidianT3CodeView extends ItemView {
       }
       this.actionError = redactSensitiveText(error instanceof Error ? error.message : '无法检查 T3 连接。');
     } finally {
-      if (rev === this.backendRevision) {
+      if (!keepChecking && rev === this.backendRevision) {
         tab.checking = false;
         if (this.visible) this.refreshControls();
       }
@@ -3031,6 +3113,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async retryFromBanner(): Promise<void> {
     const tab = this.activeTab;
+    if (tab.checking) return;
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
     if (tab.uncertainCommandId) {
@@ -3039,14 +3122,11 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.checking = true;
       this.refreshControls();
       try {
-        if (manager.activeMode !== 'rpc' && this.plugin.settings.backendPreference !== 'cli') {
-          await manager.retryRpc();
+        if (!this.ready || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') {
+          await this.check(true, true);
         }
         if (this.isStaleTab(tab, rev, selectionRevision)) return;
-        if (manager.activeMode !== 'rpc') {
-          this.actionError = undefined;
-          return;
-        }
+        if (!this.ready || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') return;
         const res = await manager.retryPendingDispatch(cmdId);
         if (this.isStaleTab(tab, rev, selectionRevision)) return;
         const originalDraft = tab.uncertainDraft;
@@ -3063,6 +3143,9 @@ export default class ObsidianT3CodeView extends ItemView {
         }
         tab.notes = tab.notes.filter(note => !originalNotes.includes(note));
         if (tab === this.activeTab) this.renderAttachments();
+        tab.contextDirty = true;
+        this.scheduleSessionSnapshot();
+        this.scheduleContextRefresh();
         this.actionError = undefined;
         await this.attachThreadStream(tab, res.threadId, rev, selectionRevision);
         void manager.refreshThreads().catch(() => undefined);
@@ -4073,9 +4156,11 @@ export default class ObsidianT3CodeView extends ItemView {
     const tab = this.activeTab;
     const draft = this.draftEl.value;
     const notes = tab.notes;
-    if (!this.ready || tab.busy || tab.checking || !draft.trim()) return;
+    if (!this.ready || this.remoteProjectSelectionRequired() || tab.busy || tab.checking || tab.uncertainCommandId || !draft.trim()) return;
+    const rev = this.backendRevision;
+    const selectionRevision = tab.selectionRevision;
     const pack = await this.rebuildContextPack(tab);
-    if (!pack) return;
+    if (!pack || this.isStaleTab(tab, rev, selectionRevision) || !this.ready || tab.busy || tab.checking || tab.uncertainCommandId) return;
     if (pack.unavailableCount > 0) {
       this.setActionError(`本轮有 ${pack.unavailableCount} 条上下文无法读取（可能已删除、重命名或读取失败）。请移除条目后再发送。`);
       return;
@@ -4085,8 +4170,6 @@ export default class ObsidianT3CodeView extends ItemView {
       return;
     }
     const wireText = serializeContextPack(pack);
-    const rev = this.backendRevision;
-    const selectionRevision = tab.selectionRevision;
     this.actionError = undefined;
     tab.restoreNotice = undefined;
     tab.busy = true;
@@ -4177,7 +4260,6 @@ export default class ObsidianT3CodeView extends ItemView {
         tab.uncertainNotes = [...notes];
         this.actionError = undefined;
       } else {
-        if (manager.activeMode === 'cli') this.ready = false;
         this.actionError = redactSensitiveText(error instanceof Error ? error.message : 'T3 请求失败。');
       }
       this.refreshControls();
@@ -4246,7 +4328,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private renderApprovalCards(tab: SidebarTab): void {
     const caps = this.storeState.capabilities;
-    const pending = caps.supportsApprovals
+    const pending = caps.supportsApprovals && this.storeState.connectionPhase === 'connected-rpc' && tab.threadId
       ? tab.runtimeRequests.filter(req => req.status === 'pending')
       : [];
     const sig = pending.map(r => [
@@ -4301,6 +4383,20 @@ export default class ObsidianT3CodeView extends ItemView {
       const respond = async (decision: 'accept' | 'acceptForSession' | 'decline') => {
         const responseKey = `${req.threadId}:${req.id}`;
         if (this.pendingApprovalResponses.has(responseKey)) return;
+        const liveDetail = this.storeState.activeThreadDetails.get(tab.threadId ?? '');
+        const liveRequest = liveDetail?.runtimeRequests.find(item => item.id === req.id && item.threadId === req.threadId);
+        if (
+          this.storeState.connectionPhase !== 'connected-rpc'
+          || !liveDetail?.synchronized
+          || liveDetail.thread.threadId !== req.threadId
+          || !liveRequest
+          || liveRequest.status !== 'pending'
+          || this.isStaleTab(tab, rev, selectionRevision)
+        ) {
+          this.approvalAreaEl.empty();
+          this.approvalAreaEl.hidden = true;
+          return;
+        }
         this.pendingApprovalResponses.add(responseKey);
         actions.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach(element => { element.disabled = true; });
         const feedback = decision === 'decline' && req.supportsFeedback
@@ -4483,9 +4579,6 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!this.visible) return;
     const tab = this.activeTab;
     const safeLink = this.safeThreadLink(tab.thread);
-    const fallbackReason = this.storeState.connectionPhase === 'fallback-cli'
-      ? this.storeState.connectionError
-      : undefined;
     const displayError = this.storeState.connectionPhase === 'reconnecting'
       ? (this.storeState.connectionError ?? this.actionError)
       : (this.actionError ?? (this.storeState.connectionPhase === 'disconnected' ? this.storeState.connectionError : undefined));
@@ -4494,7 +4587,6 @@ export default class ObsidianT3CodeView extends ItemView {
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',
       error: displayError,
       threadError: tab.threadError,
-      fallbackReason,
       connectionPhase: this.storeState.connectionPhase,
       supportsApprovals: this.storeState.capabilities.supportsApprovals,
       hasUncertainDispatch: Boolean(tab.uncertainCommandId),
@@ -4522,14 +4614,17 @@ export default class ObsidianT3CodeView extends ItemView {
     const contextOverflow = (tab.contextPack?.omittedCount ?? 0) > 0;
     const contextUnavailable = (tab.contextPack?.unavailableCount ?? 0) > 0;
     const contextBlocked = contextOverflow || contextUnavailable;
+    const projectBlocked = this.remoteProjectSelectionRequired();
     this.stopBtn.hidden = !canStop;
     this.stopBtn.disabled = !canStop;
     this.sendBtn.hidden = !hasDraft || canStop;
-    this.sendBtn.disabled = !this.ready || tab.busy || tab.checking || !hasDraft || contextBlocked;
+    this.sendBtn.disabled = !this.ready || projectBlocked || tab.busy || tab.checking || Boolean(tab.uncertainCommandId) || !hasDraft || contextBlocked;
     this.sendBtn.title = contextUnavailable
       ? '本轮上下文有无法读取的条目，请先移除后再发送。'
       : contextOverflow
         ? '本轮上下文超出预算，请点击用量半圆管理引用。'
+        : projectBlocked
+          ? '请先选择远程 T3 项目。'
         : '发送';
     this.draftEl.readOnly = tab.submitting;
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
@@ -4550,6 +4645,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private newSessionBlockedReason(tab = this.activeTab): string | undefined {
     if (this.storeState.connectionPhase === 'connecting' || (!this.ready && tab.checking)) return '正在连接 T3 Code…';
     if (!this.ready) return '本地 T3 Code 未连接，暂时无法新建会话';
+    if (this.remoteProjectSelectionRequired()) return '请先选择远程 T3 项目';
     if (tab.submitting) return '正在发送消息，请稍候';
     if (tab.checking) return '正在读取会话，请稍候';
     return undefined;
@@ -4597,6 +4693,10 @@ export default class ObsidianT3CodeView extends ItemView {
   private refreshControls(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
+    if (!tab.threadId) {
+      this.approvalAreaEl.empty();
+      this.approvalAreaEl.hidden = true;
+    }
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
     const path = vaultPath;
@@ -4652,6 +4752,29 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshNoteFooter();
     this.refreshUsageGauge();
     this.renderSessionLists();
+    this.renderRemoteProjectSelector();
+  }
+
+  private renderRemoteProjectSelector(): void {
+    if (!this.remoteProjectEl) return;
+    const remote = isRemoteServerUrl(this.plugin.settings.serverUrl);
+    this.remoteProjectEl.hidden = !remote;
+    if (!remote) return;
+    const projects = this.storeState.remoteProjects;
+    const selected = this.storeState.selectedRemoteProjectId ?? '';
+    this.remoteProjectEl.empty();
+    this.remoteProjectEl.createEl('option', {
+      text: projects.length ? '选择远程项目…' : '未发现可用远程项目',
+      value: '',
+    });
+    for (const project of projects) {
+      this.remoteProjectEl.createEl('option', {
+        text: project.title + ' · ' + project.workspaceRoot,
+        value: project.id,
+      });
+    }
+    this.remoteProjectEl.value = selected;
+    this.remoteProjectEl.disabled = projects.length === 0 || this.storeState.connectionPhase !== 'connected-rpc';
   }
 
   private renderMessages(messages: Message[]): void {

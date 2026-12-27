@@ -404,13 +404,9 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      connectionPhase: 'fallback-cli',
-      fallbackReason: 'RPC 离线',
-    })).toEqual({
-      tone: 'warning',
-      message: 'CLI 降级模式：RPC 离线',
-      showRetry: true,
-    });
+      connectionPhase: 'disconnected',
+      error: 'RPC 离线',
+    })).toEqual({ tone: 'error', message: 'RPC 离线', showRetry: true });
     expect(resolveStatusBanner({
       ready: false,
       checking: false,
@@ -484,9 +480,8 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
     'T3 服务地址必须是 http(s) URL。',
     'T3 服务地址只能包含 origin（不能含用户名、密码、路径、查询或片段）。',
     '远程 T3 Code 服务必须使用 HTTPS（不支持明文 HTTP）。',
-    '远程 T3 Code 服务必须使用 RPC 模式。',
-    '远程 T3 Code 地址必须使用 RPC 模式，请将「后端连接模式」设为「RPC 优先 + CLI 降级」。',
-    '无法通过配对切换至 RPC 实时模式。',
+    'T3 服务地址不是有效的 URL。',
+    '远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。',
     // Remote pairing / auth configuration
     '远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。',
     '未找到可用的 T3 CLI，无法自动签发短期会话；请在设置中使用配对码授权。',
@@ -566,7 +561,7 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
   });
 
   it('adds showSettings to the !ready error banner only for config errors', () => {
-    const configMessage = '远程 T3 Code 服务必须使用 RPC 模式，请将「后端连接模式」改为「RPC 优先 + CLI 降级」。';
+    const configMessage = 'T3 服务地址不是有效的 URL。';
     expect(resolveStatusBanner({
       ready: false,
       checking: false,
@@ -655,26 +650,26 @@ describe('sidebar-model configuration error classifier and settings action (BL-0
     });
   });
 
-  it('adds showSettings to fallback-cli warnings classified from the raw fallback reason', () => {
+  it('adds showSettings to disconnected warnings classified from the raw error', () => {
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      connectionPhase: 'fallback-cli',
-      fallbackReason: 'T3 服务地址不是有效的 URL。',
+      connectionPhase: 'disconnected',
+      error: 'T3 服务地址不是有效的 URL。',
     })).toEqual({
-      tone: 'warning',
-      message: 'CLI 降级模式：T3 服务地址不是有效的 URL。',
+      tone: 'error',
+      message: 'T3 服务地址不是有效的 URL。',
       showRetry: true,
       showSettings: true,
     });
     expect(resolveStatusBanner({
       ready: true,
       checking: false,
-      connectionPhase: 'fallback-cli',
-      fallbackReason: 'RPC 离线',
+      connectionPhase: 'disconnected',
+      error: 'RPC 离线',
     })).toEqual({
-      tone: 'warning',
-      message: 'CLI 降级模式：RPC 离线',
+      tone: 'error',
+      message: 'RPC 离线',
       showRetry: true,
     });
   });
