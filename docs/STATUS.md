@@ -1,5 +1,15 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-28 — UX-004 会话来源视觉区分
+
+- **状态**：已完成实现与定向验证，当前分支 `fix/ux-004-session-origin-clarity`，尚未提交、推送或创建 PR。
+- **问题与证据**：恢复快照中的历史会话、新会话草稿和从历史列表切入的现有会话都使用同一组标签结构，用户只能依赖标题和 `aria-current` 判断来源，恢复状态在通知消失后没有持续的视觉标识。新增红测先在缺少 `data-tab-origin` 时失败，再在实现后通过。
+- **实现**：为侧栏标签增加独立 `sessionOrigin` 状态，区分 `new`、`restored` 和 `existing`。恢复快照、历史切换、发送创建线程、后端重置和远程配对重置都会更新该状态。标签增加 `data-tab-origin`、来源文本和来源感知的无障碍名称，保留现有新会话标题和 `aria-current` 契约。
+- **测试**：新增 `labels new, restored and existing session origins in tab badges` 回归测试，覆盖恢复标签、新会话标签、历史切换后的现有会话以及新会话发送后转为现有会话。
+- **验证**：40 个测试文件、656 个测试全部通过，覆盖率为 89.75% statements / 82.72% branches。`npm run typecheck`、严格 lint、生产 build、secret scan（0 violations）、生产依赖审计（0 vulnerabilities）和 `git diff --check` 均通过。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。
+- **独立复审**：只读复审结论为 Go，未发现 blocker、major 或实质性 minor。审查确认来源状态转场、无障碍名称、缓存签名失效和现有标签契约均保持正确。关闭按钮继续只包含会话标题，避免重复来源信息。
+- **待办**：已具备提交和创建 stacked PR 条件，合并仍由用户执行。
+
 # 2026-12-27 — 交互与使用体验审计启动
 
 - **审计路线图**：新增 [交互与使用体验审计路线图](ux-audit/2026-12-27-experience-roadmap.md)，按连接、项目、会话、Composer、Context Pack、权限、审批、Obsidian 布局和稳定性等领域累计记录可复现 issue。

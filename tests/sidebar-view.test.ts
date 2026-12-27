@@ -2423,6 +2423,55 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => (defaultRpc.sendMessage as ReturnType<typeof vi.fn>).mock.calls.length === 1);
     await waitUntil(() => draft.value === '');
     expect(notice.hidden).toBe(true);
+    expect(root.querySelector('.t3c-tab-badge')?.getAttribute('data-tab-origin')).toBe('existing');
+    await view.onClose();
+  });
+
+  it('labels new, restored and existing session origins in tab badges', async () => {
+    const restoredThread = makeThread({ threadId: 'th-restored', title: '恢复会话' });
+    const existingThread = makeThread({ threadId: 'th-existing', title: '历史会话' });
+    rpcMocks.listThreads.mockResolvedValue([restoredThread, existingThread]);
+    rpcMocks.readThread.mockImplementation(async args => {
+      const threadId = String(args.at(-1));
+      const thread = threadId === existingThread.threadId ? existingThread : restoredThread;
+      return { thread, messages: [] };
+    });
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 300,
+      activeIndex: 1,
+      tabs: [
+        { threadId: restoredThread.threadId, draft: '恢复草稿', notePaths: [] },
+        { draft: '新会话草稿', notePaths: [] },
+      ],
+    }]]);
+    const { view, root } = setupView({}, undefined, snapshots);
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const badges = root.querySelectorAll('.t3c-tab-badge');
+    expect(badges).toHaveLength(2);
+    expect(badges[0]!.getAttribute('data-tab-origin')).toBe('restored');
+    expect(badges[1]!.getAttribute('data-tab-origin')).toBe('new');
+    expect(badges[0]!.textContent).toContain('已恢复');
+    expect(badges[1]!.textContent).toContain('新会话');
+
+    badges[0]!.querySelector('.t3c-tab-badge-select')!.click();
+    await flush();
+    expect(root.querySelectorAll('.t3c-tab-badge')[0]!.querySelector('.t3c-tab-badge-select')
+      ?.getAttribute('aria-label')).toContain('已恢复');
+
+    root.querySelector('[aria-label="会话历史"]')!.click();
+    await waitUntil(() => root.querySelector('.t3c-history-popover')!.querySelectorAll('.t3c-session-row').length >= 2);
+    const historyRow = root.querySelector('.t3c-history-popover')!.querySelectorAll('.t3c-session-row')
+      .find(row => row.textContent.includes('历史会话'))!;
+    historyRow.click();
+    await waitUntil(() => (view as unknown as { activeTab: { threadId?: string } }).activeTab.threadId === existingThread.threadId);
+    expect(root.querySelectorAll('.t3c-tab-badge')[0]!.getAttribute('data-tab-origin')).toBe('existing');
+    expect(root.querySelectorAll('.t3c-tab-badge')[0]!.textContent).toContain('会话');
     await view.onClose();
   });
 

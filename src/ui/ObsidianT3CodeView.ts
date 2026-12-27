@@ -165,6 +165,7 @@ interface SidebarTab {
   ignoredSelection?: string;
   contextMode: ContextMode;
   contextOrigin: 'global-default' | 'restored' | 'manual';
+  sessionOrigin: 'new' | 'restored' | 'existing';
   relationDepth: 1 | 2;
   excludedContextPaths: Set<string>;
   contextPack?: ContextPack;
@@ -411,6 +412,7 @@ export default class ObsidianT3CodeView extends ItemView {
     includeCurrentNote?: boolean;
     contextMode?: ContextMode;
     contextOrigin?: SidebarTab['contextOrigin'];
+    sessionOrigin?: SidebarTab['sessionOrigin'];
     relationDepth?: 1 | 2;
     knowledgeBinding?: SidebarTab['knowledgeBinding'];
   }): SidebarTab {
@@ -428,6 +430,7 @@ export default class ObsidianT3CodeView extends ItemView {
       contextMode: seed?.contextMode ?? (this.plugin.settings.includeNote ? 'active' : 'explicit'),
       contextOrigin: seed?.contextOrigin
         ?? (seed?.contextMode !== undefined || seed?.includeCurrentNote !== undefined ? 'restored' : 'global-default'),
+      sessionOrigin: seed?.sessionOrigin ?? 'new',
       relationDepth: seed?.relationDepth ?? 1,
       excludedContextPaths: new Set(),
       contextBuildSeq: 0,
@@ -553,6 +556,7 @@ export default class ObsidianT3CodeView extends ItemView {
       for (const tab of this.tabs) {
         tab.threadId = undefined;
         tab.thread = undefined;
+        tab.sessionOrigin = 'new';
         tab.messages = [];
         tab.turnItems = [];
         tab.runtimeRequests = [];
@@ -1572,6 +1576,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.abortTab(tab);
       tab.threadId = undefined;
       tab.thread = undefined;
+      tab.sessionOrigin = 'new';
       tab.messages = [];
       tab.turnItems = [];
       tab.runtimeRequests = [];
@@ -1632,6 +1637,7 @@ export default class ObsidianT3CodeView extends ItemView {
         tab.submitting = false;
         tab.threadId = undefined;
         tab.thread = undefined;
+        tab.sessionOrigin = 'new';
         tab.messages = [];
         tab.turnItems = [];
         tab.runtimeRequests = [];
@@ -2451,6 +2457,7 @@ export default class ObsidianT3CodeView extends ItemView {
     tab.restoreNotice = undefined;
     tab.thread = thread;
     tab.threadId = thread?.threadId;
+    tab.sessionOrigin = thread ? 'existing' : 'new';
     tab.knowledgeBinding = { mode: 'none' };
     tab.contextDirty = true;
     tab.contextPack = undefined;
@@ -2977,6 +2984,7 @@ export default class ObsidianT3CodeView extends ItemView {
         draft: saved.draft,
         selection: saved.selection,
         contextOrigin: 'restored',
+        sessionOrigin: saved.threadId ? 'restored' : 'new',
         ...(saved.includeCurrentNote !== undefined ? { includeCurrentNote: saved.includeCurrentNote } : {}),
         ...(saved.contextMode ? { contextMode: saved.contextMode } : {}),
         ...(saved.relationDepth ? { relationDepth: saved.relationDepth } : {}),
@@ -3086,6 +3094,7 @@ export default class ObsidianT3CodeView extends ItemView {
       if (this.cachedThreads.some(thread => thread.threadId === restoredId)) continue;
       tab.threadId = undefined;
       tab.thread = undefined;
+      tab.sessionOrigin = 'new';
       tab.restoreNotice = '上次恢复的会话已不存在，已保留草稿；发送消息将创建新会话。';
     }
   }
@@ -4253,6 +4262,7 @@ export default class ObsidianT3CodeView extends ItemView {
         onThreadReady: async createdThreadId => {
           if (this.isStaleTab(tab, rev, selectionRevision)) return;
           tab.threadId = createdThreadId;
+          tab.sessionOrigin = 'existing';
           this.refreshControls();
           void this.linkKnowledgeSessionForTab(tab, createdThreadId, draft).catch(error => {
             this.setActionError(error instanceof Error ? error.message : '知识会话绑定保存失败。');
@@ -4274,6 +4284,7 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.uncertainNotes = undefined;
       const threadChanged = tab.threadId !== result.threadId;
       tab.threadId = result.threadId;
+      tab.sessionOrigin = 'existing';
       if (tab.draft === draft) {
         tab.draft = '';
         if (tab === this.activeTab) this.draftEl.value = '';
@@ -4517,11 +4528,19 @@ export default class ObsidianT3CodeView extends ItemView {
     return raw;
   }
 
+  private tabSessionOrigin(tab: SidebarTab): { kind: SidebarTab['sessionOrigin']; label: string } {
+    switch (tab.sessionOrigin) {
+      case 'restored': return { kind: 'restored', label: '已恢复' };
+      case 'existing': return { kind: 'existing', label: '会话' };
+      default: return { kind: 'new', label: '新会话' };
+    }
+  }
+
   private renderTabBadges(): void {
     const sig = [
       this.activeTabId,
       String(this.tabs.length),
-      ...this.tabs.map(t => `${t.id}:${t.badgeNumber}:${t.threadId ?? ''}:${t.thread?.title ?? ''}:${resolveTabBadgeStatus({ status: t.thread?.status, pendingRequestCount: t.thread?.pendingRequestCount, unread: t.unread })}`),
+      ...this.tabs.map(t => `${t.id}:${t.badgeNumber}:${t.threadId ?? ''}:${t.thread?.title ?? ''}:${t.sessionOrigin}:${resolveTabBadgeStatus({ status: t.thread?.status, pendingRequestCount: t.thread?.pendingRequestCount, unread: t.unread })}`),
     ].join('\u0000');
     if (this.lastTabBadgesSig === sig) return;
     this.lastTabBadgesSig = sig;
@@ -4530,6 +4549,8 @@ export default class ObsidianT3CodeView extends ItemView {
     for (const tab of this.tabs) {
       const isCurrent = tab.id === this.activeTabId;
       const title = this.tabDisplayTitle(tab);
+      const origin = this.tabSessionOrigin(tab);
+      const originSuffix = origin.kind === 'new' ? '' : ` · ${origin.label}`;
       const badge = this.tabBadgesEl.createDiv({
         cls: 't3c-tab-badge',
         attr: {
@@ -4538,6 +4559,7 @@ export default class ObsidianT3CodeView extends ItemView {
             pendingRequestCount: tab.thread?.pendingRequestCount,
             unread: tab.unread,
           }),
+          'data-tab-origin': origin.kind,
         },
       });
       const selectBtn = badge.createEl('button', {
@@ -4545,8 +4567,8 @@ export default class ObsidianT3CodeView extends ItemView {
         attr: {
           type: 'button',
           'aria-current': String(isCurrent),
-          'aria-label': isCurrent ? `当前标签：${title}` : `切换到：${title}`,
-          title: isCurrent ? title : `切换到：${title}`,
+          'aria-label': isCurrent ? `当前标签：${title}${originSuffix}` : `切换到：${title}${originSuffix}`,
+          title: isCurrent ? `${title}${originSuffix}` : `切换到：${title}${originSuffix}`,
         },
       });
       if (isCurrent) {
@@ -4554,6 +4576,9 @@ export default class ObsidianT3CodeView extends ItemView {
         selectBtn.createSpan({ cls: 't3c-tab-badge-title', text: truncateMiddleText(title, 18) });
       } else {
         selectBtn.createSpan({ cls: 't3c-tab-badge-short', text: truncateMiddleText(title, 5) });
+      }
+      if (origin.kind !== 'new') {
+        selectBtn.createSpan({ cls: 't3c-tab-origin', text: origin.label });
       }
       if (this.tabs.length > 1) {
         const closeBtn = badge.createEl('button', {

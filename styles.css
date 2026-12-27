@@ -336,6 +336,15 @@
   max-width: 76px;
   font-size: 11px;
 }
+.t3c-tab-origin {
+  flex: 0 0 auto;
+  margin-left: 3px;
+  color: var(--text-faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.t3c-tab-badge[data-tab-origin="restored"] .t3c-tab-origin { color: var(--text-accent); }
+.t3c-tab-badge[data-tab-origin="existing"] .t3c-tab-origin { color: var(--text-muted); }
 .obsidian-t3-code .t3c-tab-badge-close {
   appearance: none;
   display: inline-flex;
