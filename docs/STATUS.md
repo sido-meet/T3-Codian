@@ -1,13 +1,25 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-27 — 会话生命周期第一阶段第二轮复审（Issue #112）
+
+- [PR #113](https://github.com/sido-meet/T3-Codian/pull/113) 沿用 `refactor/112-session-lifecycle` 分支。`28f3f86` 的三个远程检查已通过，本轮修复已通过独立复审，推送后需重新验证。
+- 侧栏新会话省略项目 ID 时，管理器保存 RPC 解析出的实际项目。重试在核查前后确认服务、环境和项目，项目未知或发生切换时保留待确认记录。创建线程后若连接或项目改变，停止后续派发。
+- 完整快照按项目与会话分别合并，较新的无关事件不会阻止项目重新匹配。解析期间继续显示上次确认的列表，本地 Skills 路径跟随已确认的本地项目。历史分页、计数和侧栏加载状态只跟随当前连接、项目与游标。
+- 同序号完整快照会替换旧快照记录，保留实时编辑、删除和已加载的历史页。新版快照移除历史页后，分页会从新游标开始，避免因计数序号较新而跳过会话。
+- 凭据签发仅在同一服务和环境内共用。旧 401 与迟到的 HTTP 正文不能覆盖新配对。清除凭据后停止后续配对校验。配对失败保留有效凭据和 CLI 轮询，初始化中断也计入最多五次自动重连。
+- 显式切换 RPC 连接时清理旧订阅与会话详情，避免向新环境自动发送旧线程 ID。原连接内的自动重连仍按序号续传。旧的取消操作不能关闭新连接中同名线程的订阅。
+- 本地 lint 与类型检查通过。完整测试和覆盖率复跑均为 44 个文件、670 个用例全部通过，语句覆盖率 89.57%，分支覆盖率 82.87%。另以种子 112 打乱执行鉴权、管理器、RPC 共 121 条用例，全部通过。生产包 `main.js` 为 293,599 字节，低于 294,912 字节上限。密钥扫描 0 违规，生产依赖审计 0 漏洞。Obsidian lint 仅报告 `src/settings-tab.ts:6` 已有的设置搜索警告。
+- 最终独立复审确认同序号快照、项目目录与历史页恢复的修复有效，未发现阻塞或重大回归。审查者复跑 69 个 RPC 用例、类型检查和差异检查均通过。
+- 待办为本轮提交的远程 Windows 和 Ubuntu 验证。用户负责合并。错误分类、审批恢复及草稿与上下文的控制器迁移留在 [#112](https://github.com/sido-meet/T3-Codian/issues/112) 后续阶段。
+
 # 2026-12-26 — 连接与会话生命周期竞态复审（Issue #112）
 
-- **状态**：已完成第一阶段复审修复，工作区位于 `refactor/112-session-lifecycle`，对应 [PR #113](https://github.com/sido-meet/T3-Codian/pull/113)，尚未推送本轮未提交改动，合并由用户执行。
+- 第一轮复审修复已随 `28f3f86` 推送至 [PR #113](https://github.com/sido-meet/T3-Codian/pull/113)。
 - **修复**：保留已确认 `thread.create` 的待确认线程 ID并绑定服务 origin、environment 和 project 身份；服务切换后拒绝旧消息核查或重放；为自动重连引入独立 transport attempt generation，旧 shell/provider/subscription 回调不能写入新连接；为鉴权续签引入 session operation generation，旧 HTTP 401 续签不能覆盖新配对凭据；历史分页按 shell sequence 维护实时更新和删除 tombstone，旧分页不能覆盖 `thread.updated` 或复活 `thread.removed`。
 - **回归测试**：新增 `tests/auth.test.ts`、`tests/backend-manager.test.ts` 和 `tests/rpc-backend.test.ts` 的稳定竞态用例，覆盖同服务重试、服务身份不匹配、并发重连、鉴权续签和历史分页实时事件；`tests/lifecycle.test.ts` 继续验证请求终态幂等性。
 - **本地验证**：`npm run typecheck`、`npm run lint`、`npm test`、`npm run test:coverage`、`npm run build`、`npm run scan:secrets` 和 `npm audit --omit=dev --audit-level=high` 均通过。当前全量测试为 44 个文件、610 条测试，语句覆盖率 89.26%，`main.js` 为 294,884 bytes，低于 294,912 bytes 体积门禁；`npm run lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有 settings search warning。
 - **独立复审**：独立只读审查已完成，未发现 blocker 或 major；审查者复跑 `npm run typecheck`、`npm test -- --run`（44 个文件、610 条测试）和 `git diff --check` 均通过。
-- **待办**：提交 Conventional Commit 并推送 PR #113，随后等待远程 CI，不执行合并。
+- 该提交的 Windows、Ubuntu 和密钥扫描检查均通过。
 
 # 2026-12-26 — 连接与会话生命周期第一阶段（Issue #112）
 

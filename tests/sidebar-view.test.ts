@@ -508,6 +508,10 @@ async function waitReady(view: ObsidianT3CodeView): Promise<void> {
   await waitUntil(() => state.ready && !state.activeTab.checking);
 }
 
+function getConnectionIdentity() {
+  return { origin: 'http://127.0.0.1:3773', environmentId: 'env-1', projectId: 'proj-1' };
+}
+
 function makeThread(overrides: Partial<CliThread> = {}): CliThread {
   return {
     threadId: 'th-1',
@@ -1214,6 +1218,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       setInteractionMode: vi.fn(async () => undefined),
       respondRuntimeRequest: respondMock,
       hasMessageOnServer: hasMessageOnServerMock,
+      getConnectionIdentity,
       getPendingThreadIdForCommand: vi.fn(() => 'th-rpc'),
     } as unknown as RpcBackend;
 
@@ -1366,6 +1371,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
         return { threadId: 'th-a' };
       }),
       inspectPendingWrite: vi.fn(async () => 'committed' as const),
+      getConnectionIdentity,
       hasMessageOnServer: vi.fn(async () => true),
       getPendingThreadIdForCommand: vi.fn(() => undefined),
     } as unknown as RpcBackend;
@@ -1875,6 +1881,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
         return { threadId: input.threadId ?? 'th-draft', sequence: 2 };
       }),
       inspectPendingWrite: vi.fn(async () => inspectResult),
+      getConnectionIdentity,
       hasMessageOnServer: vi.fn(async () => inspectResult === 'committed'),
       getPendingThreadIdForCommand: vi.fn(() => 'th-draft'),
     } as unknown as RpcBackend;
@@ -2236,6 +2243,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
   it('reports real active mode from view.pairWithCode in auto vs cli-only modes (#19)', async () => {
     const store = new T3Store();
     const auth = {
+      cancelPendingPairing: vi.fn(),
       pairWithCode: vi.fn(async () => ({ token: 'tok-mem', environmentId: 'env-1', origin: 'http://127.0.0.1:3773', issuedByCli: false })),
     } as unknown as T3AuthManager;
     let rpcReachable = false;
@@ -2355,6 +2363,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
         throw new Error('Invalid workspace root');
       }),
       inspectPendingWrite: vi.fn(async () => 'thread-only' as const),
+      getConnectionIdentity,
       getPendingThreadIdForCommand: vi.fn(() => 'th-l3'),
     } as unknown as RpcBackend;
 
@@ -3139,6 +3148,56 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const wideText = h.root.querySelector('.t3c-wide-list')!.querySelectorAll('.t3c-session-row').map(r => r.textContent).join('|');
     expect(wideText).toContain('后到会话');
     expect(wideText).toContain('宽栏新会话');
+    await h.view.onClose();
+  });
+
+  it('does not show an obsolete history failure on a replacement cursor', async () => {
+    let fail!: (reason: Error) => void;
+    const h = createRpcHarness({
+      threads: [makeThread({ threadId: 'old', title: 'Previous' })],
+      loadOlderThreads: () => new Promise((_, reject) => { fail = reject; }),
+    });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    h.store.setOlderSettled({ before: '2026-12-07T00:00:00Z', asOfSequence: 100, count: 2 });
+    h.root.querySelector('.t3c-load-older-btn')!.click();
+    await waitUntil(() => Boolean(fail));
+    h.store.setThreads([makeThread({ threadId: 'current', title: 'Current' })]);
+    h.store.setOlderSettled({ before: '2026-12-08T00:00:00Z', asOfSequence: 200, count: 3 });
+    fail(new Error('Previous project failed'));
+    await flush();
+    expect(h.root.querySelector('.t3c-older-error')?.textContent).toBeUndefined();
+    expect(h.root.querySelector('.t3c-load-older-btn')!.textContent).toContain('还有 3 条');
+    expect(h.root.querySelector('.t3c-wide-list')!.textContent).toContain('Current');
+    await h.view.onClose();
+  });
+
+  it('lets the replacement cursor load immediately and ignores the previous request finishing', async () => {
+    const failures: Array<(reason: Error) => void> = [];
+    const h = createRpcHarness({
+      threads: [makeThread()],
+      loadOlderThreads: () => new Promise((_, reject) => { failures.push(reject); }),
+    });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    FakeResizeObserver.instances.at(-1)!.trigger(700);
+    const button = () => h.root.querySelector('.t3c-load-older-btn')!;
+    h.store.setOlderSettled({ before: '2026-12-07T00:00:00Z', asOfSequence: 100, count: 2 });
+    button().click();
+    await waitUntil(() => failures.length === 1);
+    h.store.setOlderSettled({ before: '2026-12-08T00:00:00Z', asOfSequence: 200, count: 3 });
+    expect(button().disabled).toBe(false);
+    button().click();
+    await waitUntil(() => failures.length === 2);
+    failures[0](new Error('Obsolete'));
+    await flush();
+    expect(button().disabled).toBe(true);
+    expect(h.root.querySelector('.t3c-older-error')?.textContent).toBeUndefined();
+    failures[1](new Error('Current request failed'));
+    await waitUntil(() => h.root.querySelector('.t3c-older-error') !== null);
+    expect(h.root.querySelector('.t3c-older-error')!.textContent).toContain('Current request failed');
+    expect(button().disabled).toBe(false);
     await h.view.onClose();
   });
 

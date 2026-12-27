@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { cliInvocation } from './cli';
 import { parseT3CmdLauncher } from './discovery';
+import { LifecycleSupersededError } from './lifecycle';
 import { isLoopbackOrigin, validateServerOrigin } from './remote';
 import { record, redactSensitiveText } from './rpc';
 export { redactSensitiveText };
@@ -129,10 +130,10 @@ function defaultRunCli(
  */
 export class T3AuthManager {
   private session?: AuthSession;
-  private inflight?: Promise<AuthSession>;
-  private inflightGeneration = 0;
+  #inflight?: { operation: number; origin: string; environmentId: string; work: Promise<AuthSession> };
   private lastFailureAt?: number;
-  private sessionOperationGeneration = 0;
+  #operation = 0;
+  #pairing?: number;
 
   constructor(private readonly deps: AuthDeps = {}) {}
 
@@ -146,6 +147,14 @@ export class T3AuthManager {
 
   getCachedSession(): Readonly<AuthSession> | undefined {
     return this.session;
+  }
+
+  get sessionRevision(): number {
+    return this.#operation;
+  }
+
+  cancelPendingPairing(): void {
+    if (this.#pairing === this.#operation) this.#operation++;
   }
 
   private isUsable(session: AuthSession, origin: string, environmentId: string): boolean {
@@ -195,13 +204,17 @@ export class T3AuthManager {
     t3Home?: string;
   }, operation: number): Promise<AuthSession> {
     const origin = validateServerOrigin(options.origin);
+    const pending = this.#inflight;
+    if (pending?.operation === operation) {
+      if (pending.origin === origin && pending.environmentId === options.environmentId) return pending.work;
+      operation = ++this.#operation;
+    }
     if (this.session && this.isUsable(this.session, origin, options.environmentId)) {
       return this.session;
     }
     if (!isLoopbackOrigin(origin)) {
       throw new Error('远程 T3 Code 服务需要一次性配对码授权：请在设置中粘贴配对码或配对 URL 后点击「配对连接」。');
     }
-    if (this.inflight && this.inflightGeneration === operation) return this.inflight;
     if (this.lastFailureAt !== undefined && this.now() - this.lastFailureAt < FAILURE_COOLDOWN_MS) {
       throw new Error('短期会话签发冷却中，请稍后重试。');
     }
@@ -240,21 +253,25 @@ export class T3AuthManager {
         expiresAt,
         issuedByCli: true,
       };
-      if (operation === this.sessionOperationGeneration) {
-        this.session = next;
-        this.lastFailureAt = undefined;
+      if (operation !== this.#operation) {
+        if (sessionId) void this.revokeCliSession(cliPath, sessionId, options.t3Home);
+        throw new LifecycleSupersededError();
       }
-      return this.session ?? next;
+      this.session = next;
+      this.lastFailureAt = undefined;
+      return next;
     })().catch(error => {
-      if (operation !== this.sessionOperationGeneration && this.session) return this.session;
+      if (operation !== this.#operation) {
+        if (this.session && this.isUsable(this.session, origin, options.environmentId)) return this.session;
+        throw new LifecycleSupersededError();
+      }
       this.lastFailureAt = this.now();
       throw new Error(redactSensitiveText(error instanceof Error ? error.message : 'T3 自动鉴权失败。'));
     }).finally(() => {
-      if (this.inflightGeneration === operation) this.inflight = undefined;
+      if (this.#inflight?.operation === operation) this.#inflight = undefined;
     });
 
-    this.inflight = work;
-    this.inflightGeneration = operation;
+    this.#inflight = { operation, origin, environmentId: options.environmentId, work };
     return work;
   }
 
@@ -264,7 +281,8 @@ export class T3AuthManager {
     cliPath?: string;
     t3Home?: string;
   }): Promise<AuthSession> {
-    return this.ensureSessionForOperation(options, this.sessionOperationGeneration);
+    if (this.#pairing === this.#operation) throw new LifecycleSupersededError();
+    return this.ensureSessionForOperation(options, this.#operation);
   }
 
   /** Exchanges a user-supplied one-time pairing code via `POST /oauth/token` and keeps the token strictly in memory. */
@@ -273,10 +291,11 @@ export class T3AuthManager {
     environmentId: string;
     pairingCode: string;
   }): Promise<AuthSession> {
-    const operation = ++this.sessionOperationGeneration;
     const origin = validateServerOrigin(options.origin);
     const code = options.pairingCode.trim();
     if (!code) throw new Error('请输入配对码。');
+    const operation = ++this.#operation;
+    this.#pairing = operation;
 
     const body = new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -300,6 +319,7 @@ export class T3AuthManager {
         throw new Error(`配对码兑换失败（HTTP ${res.status}）：配对码无效、已过期或已被使用。请重新在 T3 Code 生成配对码。`);
       }
       const reply = record(await res.json());
+      if (operation !== this.#operation) throw new LifecycleSupersededError();
       if (reply.token_type !== 'Bearer' || typeof reply.access_token !== 'string' || !reply.access_token) {
         throw new Error('T3 Code 未返回有效的 Bearer 访问凭据。');
       }
@@ -312,13 +332,15 @@ export class T3AuthManager {
         expiresAt: verified.expiresAt ?? (ttlMs ? this.now() + ttlMs : undefined),
         issuedByCli: false,
       };
-      if (operation === this.sessionOperationGeneration) {
-        this.session = next;
-        this.lastFailureAt = undefined;
-      }
-      return this.session ?? next;
+      if (operation !== this.#operation) throw new LifecycleSupersededError();
+      this.session = next;
+      this.lastFailureAt = undefined;
+      return next;
     } catch (error) {
+      if (operation !== this.#operation) throw new LifecycleSupersededError();
       throw new Error(redactSensitiveText(error instanceof Error ? error.message : '配对码兑换失败。'), { cause: error });
+    } finally {
+      if (this.#pairing === operation) this.#pairing = undefined;
     }
   }
 
@@ -328,7 +350,8 @@ export class T3AuthManager {
     cliPath?: string;
     t3Home?: string;
   }): Promise<AuthSession> {
-    const operation = ++this.sessionOperationGeneration;
+    if (this.#pairing === this.#operation) throw new LifecycleSupersededError();
+    const operation = ++this.#operation;
     const prev = this.session;
     this.session = undefined;
     if (prev?.issuedByCli && prev.sessionId && options.cliPath) {
@@ -338,7 +361,7 @@ export class T3AuthManager {
   }
 
   async revokeAndClear(cliPath?: string, t3Home?: string): Promise<void> {
-    this.sessionOperationGeneration++;
+    this.#operation++;
     const prev = this.session;
     this.session = undefined;
     if (prev?.issuedByCli && prev.sessionId && cliPath) {

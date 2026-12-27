@@ -24,6 +24,7 @@ function createRaceHarness(remote = false) {
   const origin = remote ? 'https://t3.example.test' : 'http://127.0.0.1:3773';
   const rpc = {
     mode: 'rpc',
+    getConnectionIdentity: vi.fn<RpcBackend['getConnectionIdentity']>(() => ({ origin, environmentId: 'env', projectId: 'p' })),
     connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const })),
     disconnect: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     getProviders: vi.fn(async () => []),
@@ -46,14 +47,14 @@ function createRaceHarness(remote = false) {
     discoverFn: async () => ({
       origin, environmentId: 'env', serverVersion: '0.1.13', orchestrationProtocolVersion: 2, capabilities: {},
     }),
-    auth: { pairWithCode: vi.fn(async () => undefined) } as unknown as T3AuthManager,
+    auth: { cancelPendingPairing: vi.fn(), pairWithCode: vi.fn(async () => undefined) } as unknown as T3AuthManager,
   });
   return { manager, rpc, cli, store: manager.store };
 }
 
 describe('T3BackendManager', () => {
   it('refuses to inspect or replay an uncertain RPC write after the service identity changes', async () => {
-    let identity = { origin: 'https://service-a.example.test', environmentId: 'env-a' };
+    let identity = { origin: 'https://service-a.example.test', environmentId: 'env-a', projectId: 'project-a' };
     const inspect = vi.fn<RpcBackend['inspectPendingWrite']>().mockResolvedValue('missing');
     const send = vi.fn<RpcBackend['sendMessage']>().mockRejectedValueOnce(new UncertainWriteError('lost acknowledgement'));
     const rpc = {
@@ -83,11 +84,42 @@ describe('T3BackendManager', () => {
     await expect(manager.sendMessage({ projectId: 'project-a', commandId: 'cmd-a', messageId: 'msg-a', text: 'once' }))
       .rejects.toBeInstanceOf(UncertainWriteError);
 
-    identity = { origin: 'https://service-b.example.test', environmentId: 'env-b' };
+    identity = { origin: 'https://service-b.example.test', environmentId: 'env-b', projectId: 'project-a' };
     await manager.retryRpc();
     await expect(manager.retryPendingDispatch('cmd-a')).rejects.toThrow('服务身份');
     expect(inspect).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledOnce();
+    await manager.dispose();
+  });
+
+  it.each([undefined, '', 'other'])('blocks inspection when the current RPC project is %s', async projectId => {
+    const { manager, rpc, store } = createRaceHarness();
+    await manager.connect('/repo');
+    rpc.sendMessage.mockRejectedValueOnce(new UncertainWriteError('lost acknowledgement'));
+    await expect(manager.sendMessage({ projectId: 'p', threadId: 'th', commandId: 'cmd', text: 'once' }))
+      .rejects.toBeInstanceOf(UncertainWriteError);
+    rpc.getConnectionIdentity.mockReturnValue({ origin: 'http://127.0.0.1:3773', environmentId: 'env', projectId });
+    rpc.inspectPendingWrite.mockResolvedValue('missing');
+    await expect(manager.retryPendingDispatch('cmd')).rejects.toThrow('服务身份');
+    expect(rpc.inspectPendingWrite).not.toHaveBeenCalled();
+    expect(store.getSnapshot().pendingDispatches.get('cmd')?.status).toBe('uncertain');
+    await manager.dispose();
+  });
+
+  it.each(['committed', 'thread-only', 'missing'] as const)('ignores %s if the project changes during inspection', async status => {
+    const { manager, rpc, store } = createRaceHarness();
+    await manager.connect('/repo');
+    rpc.sendMessage.mockRejectedValueOnce(new UncertainWriteError('lost acknowledgement'));
+    await expect(manager.sendMessage({ projectId: 'p', threadId: 'th', commandId: 'cmd', text: 'once' }))
+      .rejects.toBeInstanceOf(UncertainWriteError);
+    const pending = store.getSnapshot().pendingDispatches.get('cmd');
+    rpc.inspectPendingWrite.mockImplementationOnce(async () => {
+      rpc.getConnectionIdentity.mockReturnValue({ origin: 'http://127.0.0.1:3773', environmentId: 'env', projectId: 'other' });
+      return status;
+    });
+    await expect(manager.retryPendingDispatch('cmd')).rejects.toThrow('服务身份');
+    expect(store.getSnapshot().pendingDispatches.get('cmd')).toBe(pending);
+    expect(rpc.sendMessage).toHaveBeenCalledOnce();
     await manager.dispose();
   });
 
@@ -336,6 +368,96 @@ describe('T3BackendManager', () => {
     await expect(refresh).rejects.toBeInstanceOf(LifecycleSupersededError);
   });
 
+  it('rejects an older settled page after the manager switches connections', async () => {
+    let resolvePage!: (page: { snapshotSequence: number; threads: []; counts: [] }) => void;
+    const rpcBackend = {
+      mode: 'rpc',
+      connect: vi.fn(async () => ({ ...CLI_BACKEND_CAPABILITIES, mode: 'rpc' as const, supportsOlderSettled: true })),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+      loadOlderThreads: vi.fn(() => new Promise(resolve => { resolvePage = resolve; })),
+    } as unknown as RpcBackend;
+    const cliBackend = {
+      mode: 'cli',
+      connect: vi.fn(async () => CLI_BACKEND_CAPABILITIES),
+      disconnect: vi.fn(async () => undefined),
+      getProviders: vi.fn(async () => []),
+      listThreads: vi.fn(async () => []),
+    } as unknown as CliBackend;
+    const mgr = new T3BackendManager({ getSettings: () => makeSettings(), rpcBackend, cliBackend });
+
+    await mgr.connect('E:\\Vault');
+    const loading = mgr.loadOlderThreads({ before: '2026-12-01T00:00:00Z' });
+    await vi.waitFor(() => expect(resolvePage).toBeDefined());
+    await mgr.connect('E:\\Vault-2');
+    resolvePage({ snapshotSequence: 1, threads: [], counts: [] });
+
+    await expect(loading).rejects.toBeInstanceOf(LifecycleSupersededError);
+  });
+
+  it.each(['discovery', 'exchange', 'success'] as const)('keeps CLI polling until pairing replaces the connection (%s)', async stage => {
+    vi.useFakeTimers();
+    const { rpc } = createRaceHarness();
+    rpc.connect.mockRejectedValueOnce(new Error('unavailable'));
+    let reads = 0;
+    const cliBackend = new CliBackend({
+      getSettings: makeSettings,
+      pollIntervalMs: 100,
+      createRunner: () => async args => {
+        if (args[1] !== 'show') return [];
+        return {
+          thread: { threadId: 'th', title: 'Task', status: ++reads === 1 ? 'running' : 'completed' },
+          messages: [],
+        };
+      },
+    });
+    const manager = new T3BackendManager({
+      getSettings: makeSettings,
+      rpcBackend: rpc as unknown as RpcBackend,
+      cliBackend,
+      discoverFn: async () => {
+        if (stage === 'discovery') throw new Error('discovery failed');
+        return {
+          origin: 'http://127.0.0.1:3773', environmentId: 'env', serverVersion: '0.1.13',
+          orchestrationProtocolVersion: 2, capabilities: {},
+        };
+      },
+      auth: new T3AuthManager({
+        fetcher: async input => {
+          if (stage === 'exchange') return new Response(null, { status: 400 });
+          return Response.json(String(input).endsWith('/oauth/token')
+            ? { token_type: 'Bearer', access_token: 'fixture' }
+            : { authenticated: true });
+        },
+      }),
+    });
+    try {
+      await manager.connect('/repo');
+      const statuses: string[] = [];
+      await manager.openThread('th', event => {
+        if (event.type === 'thread.detail') statuses.push(event.detail.thread.status);
+      });
+      expect(statuses).toEqual(['running']);
+      const pairing = manager.pairWithCode('code');
+      if (stage === 'success') await expect(pairing).resolves.toEqual({ mode: 'rpc' });
+      else await expect(pairing).rejects.toThrow(stage === 'discovery' ? 'discovery failed' : '配对码兑换失败');
+      await vi.advanceTimersByTimeAsync(100);
+      if (stage === 'success') {
+        expect(statuses).toEqual(['running']);
+        expect(manager.activeMode).toBe('rpc');
+      } else {
+        expect(reads).toBe(2);
+        expect(statuses).toEqual(['running', 'completed']);
+        expect(manager.store.getSnapshot().activeThreadDetails.get('th')?.thread.status).toBe('completed');
+        expect(manager.activeMode).toBe('cli');
+      }
+    } finally {
+      await manager.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('drops stale CLI thread detail events after a new connection starts', async () => {
     let cliListener!: (event: BackendEvent) => void;
     const rpcBackend = {
@@ -400,6 +522,7 @@ describe('T3BackendManager', () => {
         return { threadId: 'thread-1' };
       }),
       inspectPendingWrite: vi.fn(() => new Promise(resolve => { resolveInspect = resolve; })),
+      getConnectionIdentity: () => ({ origin: 'http://127.0.0.1:3773', environmentId: 'env', projectId: 'proj-1' }),
       getPendingThreadIdForCommand: vi.fn(() => 'thread-1'),
     } as unknown as RpcBackend;
     const cliBackend = {
@@ -611,6 +734,7 @@ describe('T3BackendManager', () => {
         return { threadId: input.threadId ?? 'th-created' };
       }),
       hasMessageOnServer: vi.fn(async () => serverAlreadyHasMessage),
+      getConnectionIdentity: () => ({ origin: 'http://127.0.0.1:3773', environmentId: 'env', projectId: 'proj-1' }),
       getPendingThreadIdForCommand: vi.fn(() => 'th-created'),
     } as unknown as RpcBackend;
 
@@ -641,6 +765,7 @@ describe('T3BackendManager', () => {
       commandId: 'id-1',
       messageId: 'id-2',
       threadId: 'th-created',
+      projectId: 'proj-1',
       status: 'uncertain',
     });
 
@@ -699,6 +824,7 @@ describe('T3BackendManager', () => {
         return inspectStatus;
       }),
       getPendingThreadIdForCommand: vi.fn(() => 'th-lost'),
+      getConnectionIdentity: () => ({ origin: 'http://127.0.0.1:3773', environmentId: 'env', projectId: 'proj-1' }),
       getResolvedProjectWorkspaceRoot: vi.fn(() => 'E:\\RealVault'),
     } as unknown as RpcBackend;
 
@@ -738,6 +864,7 @@ describe('T3BackendManager', () => {
     expect(rpcSend).toHaveBeenLastCalledWith(expect.objectContaining({
       commandId: 'm-1',
       messageId: 'm-2',
+      projectId: 'proj-1',
       threadId: undefined,
       runtimeMode: 'approval-required',
     }));
@@ -764,6 +891,7 @@ describe('T3BackendManager', () => {
 
   it('pairs via memory-only OAuth token exchange and disposes sessions cleanly', async () => {
     const auth = {
+      cancelPendingPairing: vi.fn(),
       pairWithCode: vi.fn(async () => ({ token: 'p-1', environmentId: 'env-1', origin: 'http://127.0.0.1:3773', issuedByCli: false })),
     } as unknown as T3AuthManager;
     const rpcBackend = {
@@ -814,6 +942,7 @@ describe('T3BackendManager', () => {
       capabilities: Record<string, unknown>;
     }) => void;
     const auth = {
+      cancelPendingPairing: vi.fn(),
       pairWithCode: vi.fn(async () => ({
         token: 'pair-token',
         environmentId: 'env-1',
@@ -869,6 +998,7 @@ describe('T3BackendManager', () => {
   it('rejects pairWithCode in cli-only mode and reports fallback vs RPC accurately in auto mode (#19)', async () => {
     const store = new T3Store();
     const auth = {
+      cancelPendingPairing: vi.fn(),
       pairWithCode: vi.fn(async () => ({ token: 'mem-tok', environmentId: 'env-1', origin: 'http://127.0.0.1:3773', issuedByCli: false })),
     } as unknown as T3AuthManager;
     let rpcUp = false;
@@ -987,6 +1117,7 @@ describe('T3BackendManager', () => {
 
   it('accepts a pairing URL origin override without touching the local CLI', async () => {
     const auth = {
+      cancelPendingPairing: vi.fn(),
       pairWithCode: vi.fn(async () => ({
         token: 'p-remote',
         environmentId: 'env-r',

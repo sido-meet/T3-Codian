@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { redactSensitiveText, T3AuthManager } from '../src/t3/auth';
+import { LifecycleSupersededError } from '../src/t3/lifecycle';
 
 const VALID_CMD = [
   '@echo off',
@@ -19,6 +20,79 @@ const VALID_CMD = [
 ].join('\n');
 
 describe('auth', () => {
+  it.each(['environmentId', 'origin'] as const)('separates concurrent CLI issuance after changing %s', async field => {
+    const server = { origin: 'http://127.0.0.1:3773', environmentId: 'one', cliPath: '/usr/bin/t3' };
+    const other = { ...server, [field]: field === 'origin' ? 'http://127.0.0.1:3774' : 'two' };
+    let finish!: () => void;
+    const runCli = vi.fn<() => Promise<string>>()
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(JSON.stringify({ token: 'obsolete', sessionId: 'old' }));
+      }))
+      .mockResolvedValueOnce(JSON.stringify({ token: 'current', sessionId: 'new' }))
+      .mockResolvedValue('');
+    const auth = new T3AuthManager({ runCli, platform: 'linux', fetcher: async () => Response.json({ authenticated: true }) });
+    const old = expect(auth.ensureSession(server)).rejects.toBeInstanceOf(LifecycleSupersededError);
+    const latest = auth.ensureSession(other);
+    finish();
+    const session = await latest;
+    await old;
+    expect(session).toMatchObject({ origin: other.origin, environmentId: other.environmentId, sessionId: 'new' });
+    expect(auth.getCachedSession()).toBe(session);
+    expect(runCli).toHaveBeenCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', 'old'], undefined, 5000);
+  });
+
+  it.each(['exchange', 'verification'] as const)('discards pairing when cleared during %s', async stage => {
+    let finish!: () => void;
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const exchange = String(input).endsWith('/oauth/token');
+      if (exchange === (stage === 'exchange')) {
+        await new Promise<void>(resolve => { finish = resolve; });
+      }
+      return Response.json(exchange
+        ? { token_type: 'Bearer', access_token: 'fixture' }
+        : { authenticated: true });
+    });
+    const auth = new T3AuthManager({ fetcher });
+    const pairing = auth.pairWithCode({ origin: 'https://service.example.test', environmentId: 'env', pairingCode: 'code' });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await auth.revokeAndClear();
+    finish();
+    await expect(pairing).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(auth.getCachedSession()).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(stage === 'exchange' ? 1 : 2);
+  });
+
+  it('retains the verified session when a replacement pairing fails', async () => {
+    const server = { origin: 'https://service.example.test', environmentId: 'env' };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ token_type: 'Bearer', access_token: 'fixture' }))
+      .mockResolvedValueOnce(Response.json({ authenticated: true }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const auth = new T3AuthManager({ fetcher });
+    const original = await auth.pairWithCode({ ...server, pairingCode: 'valid' });
+    await expect(auth.pairWithCode({ ...server, pairingCode: 'expired' })).rejects.toThrow('403');
+    await expect(auth.ensureSession(server)).resolves.toBe(original);
+  });
+
+  it('does not start local issuance during an active pairing', async () => {
+    const server = { origin: 'http://127.0.0.1:3773', environmentId: 'env', cliPath: '/usr/bin/t3' };
+    const runCli = vi.fn(async () => JSON.stringify({ token: 'fixture' }));
+    let finish!: () => void;
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      if (!String(input).endsWith('/oauth/token')) return Response.json({ authenticated: true });
+      return new Promise(resolve => {
+        finish = () => resolve(Response.json({ token_type: 'Bearer', access_token: 'paired' }));
+      });
+    });
+    const auth = new T3AuthManager({ fetcher, runCli, platform: 'linux' });
+    const pairing = auth.pairWithCode({ ...server, pairingCode: 'valid' });
+    await expect(auth.ensureSession(server)).rejects.toThrow();
+    expect(runCli).not.toHaveBeenCalled();
+    finish();
+    const paired = await pairing;
+    await expect(auth.ensureSession(server)).resolves.toBe(paired);
+  });
+
   it('does not let an obsolete CLI renewal overwrite a newer pairing session', async () => {
     let finishCli!: () => void;
     let oauthCount = 0;

@@ -41,12 +41,12 @@ import {
   CLI_BACKEND_CAPABILITIES,
   type BackendModelSelection,
   type ContextUsageSnapshot,
-  type OlderSettledPage,
   type RuntimeRequestItem,
   type ThreadDetail,
   type TurnItemSummary,
 } from '../t3/backend';
 import { T3BackendManager } from '../t3/backend-manager';
+import { LifecycleSupersededError } from '../t3/lifecycle';
 import { resolveAccessibleWorkspacePath } from '../t3/workspace';
 import type { CliThread, ModelSelection } from '../t3/cli';
 import { isLoopbackOrigin, isRemoteServerUrl } from '../t3/remote';
@@ -248,7 +248,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private lastTabBadgesSig?: string;
   private lastSessionListSig?: string;
   private lastModelIconSig?: string;
-  private olderLoading = false;
+  private olderRequest?: symbol;
   private olderError?: string;
   private expandedTurnItems = new Set<string>();
   private mentionOpen = false;
@@ -563,6 +563,10 @@ export default class ObsidianT3CodeView extends ItemView {
   private handleStoreUpdate(state: T3StoreState): void {
     const providersChanged = this.storeState.providers !== state.providers
       || this.storeState.capabilities !== state.capabilities;
+    if (this.storeState.olderSettled !== state.olderSettled || this.storeState.connectionPhase !== state.connectionPhase) {
+      this.olderRequest = undefined;
+      this.olderError = undefined;
+    }
     this.storeState = state;
     this.cachedThreads = state.threads;
     if (state.connectionPhase === 'connected-rpc' || state.connectionPhase === 'fallback-cli') {
@@ -1484,7 +1488,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.lastSessionListSig = undefined;
     this.lastModelIconSig = undefined;
     this.lastSavedSnapshotSig = undefined;
-    this.olderLoading = false;
+    this.olderRequest = undefined;
     this.olderError = undefined;
     this.expandedTurnItems.clear();
     this.closeMention(false);
@@ -2071,6 +2075,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private renderSessionLists(): void {
     const activeTab = this.activeTab;
     const older = this.storeState.olderSettled;
+    const olderLoading = Boolean(this.olderRequest);
     const sig = [
       this.openPopover === 'history' ? '1' : '0',
       this.threadsLoaded ? '1' : '0',
@@ -2080,7 +2085,7 @@ export default class ObsidianT3CodeView extends ItemView {
       activeTab.submitting ? '1' : '0',
       activeTab.checking ? '1' : '0',
       older ? `${older.before}:${older.asOfSequence}:${older.count}` : '',
-      this.olderLoading ? '1' : '0',
+      olderLoading ? '1' : '0',
       this.olderError ?? '',
       ...this.cachedThreads.map(t => `${t.threadId}:${t.title}:${t.status}:${t.pendingRequestCount ?? 0}:${t.updatedAt ?? ''}:${t.settled ? 1 : 0}:${t.pinned ? 1 : 0}:${t.snoozed ? 1 : 0}:${t.archived ? 1 : 0}:${t.providerInstanceId ?? ''}:${t.model ?? ''}:${(t.tags ?? []).join(',')}`),
     ].join('\u0000');
@@ -2094,7 +2099,7 @@ export default class ObsidianT3CodeView extends ItemView {
       && this.groupMode === 'time'
       && !this.historyQuery.trim()
       && older !== undefined
-      && (remainingOlder > 0 || this.olderLoading || Boolean(this.olderError));
+      && (remainingOlder > 0 || olderLoading || Boolean(this.olderError));
     const renderInto = (container: HTMLElement) => {
       container.empty();
       if (!this.threadsLoaded) {
@@ -2164,7 +2169,7 @@ export default class ObsidianT3CodeView extends ItemView {
         }
         const loadBtn = this.button(
           olderArea,
-          this.olderLoading
+          olderLoading
             ? '正在加载更早会话…'
             : this.olderError
               ? '重试加载更早会话'
@@ -2172,7 +2177,7 @@ export default class ObsidianT3CodeView extends ItemView {
           () => this.loadOlderThreads(),
         );
         loadBtn.addClass('t3c-load-older-btn');
-        loadBtn.disabled = this.olderLoading;
+        loadBtn.disabled = olderLoading;
       }
     };
     if (this.openPopover === 'history') renderInto(this.historyListEl);
@@ -2181,26 +2186,23 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async loadOlderThreads(): Promise<void> {
     const info = this.storeState.olderSettled;
-    if (!info || this.olderLoading) return;
-    const rev = this.backendRevision;
-    this.olderLoading = true;
+    if (!info || this.olderRequest) return;
+    const request = Symbol();
+    this.olderRequest = request;
     this.olderError = undefined;
     this.renderSessionLists();
     try {
-      const page: OlderSettledPage = await this.ensureManager().loadOlderThreads({
+      await this.ensureManager().loadOlderThreads({
         before: info.before,
         limit: 20,
         ...(info.threadId ? { threadId: info.threadId } : {}),
       });
-      if (!this.visible || rev !== this.backendRevision) return;
-      void page;
-      this.cachedThreads = this.ensureManager().store.getSnapshot().threads;
     } catch (error) {
-      if (!this.visible || rev !== this.backendRevision) return;
+      if (!this.visible || this.olderRequest !== request || error instanceof LifecycleSupersededError) return;
       this.olderError = redactSensitiveText(error instanceof Error ? error.message : '加载更早会话失败。');
     } finally {
-      if (rev === this.backendRevision) {
-        this.olderLoading = false;
+      if (this.olderRequest === request) {
+        this.olderRequest = undefined;
         if (this.visible) this.renderSessionLists();
       }
     }
