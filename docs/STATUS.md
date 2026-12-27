@@ -5,6 +5,7 @@
 - **审计路线图**：新增 [交互与使用体验审计路线图](ux-audit/2026-12-27-experience-roadmap.md)，按连接、项目、会话、Composer、Context Pack、权限、审批、Obsidian 布局和稳定性等领域累计记录可复现 issue。
 - **UX-001**：远程项目切换缺少进行中反馈。已增加选择器忙碌状态、`aria-busy`、重复操作保护和连接代数失效清理，并新增侧栏回归测试。
 - **验证状态**：UX-001 已完成完整门禁和独立只读复审。40 个测试文件、652 个测试全部通过，覆盖率为 89.64% statements / 82.64% branches，生产包 `main.js` 为 286,098 bytes，secret scan 0 violations，生产依赖审计 0 vulnerabilities。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。复审未发现 blocker 或 major finding。由于当前改动在 `feat/ux-remote-project-switch-feedback`，尚未推送或创建 PR。
+- **UX-002**：远程项目切换失败缺少项目级恢复动作。已增加选择器下方的错误区域、失败项目标识和同项目重试按钮，错误文本净化，新增回归测试，并修复切回本机连接时远程错误区域残留的问题。当前分支 `fix/ux-002-remote-project-recovery`，已完成红测复现、修复后定向测试、侧栏回归测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding，待提交和 PR 验证。
 
 # 2026-12-27 — RPC-only Bridge 一次性重构（当前工作）
 

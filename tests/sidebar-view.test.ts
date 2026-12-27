@@ -725,6 +725,71 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('surfaces remote project switch failures with a local retry action', async () => {
+    const { view, root, defaultRpc } = setupView({ serverUrl: 'https://remote.example.test' });
+    (defaultRpc.selectRemoteProject as unknown as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error('远程项目选择失败：服务暂时不可用'))
+      .mockResolvedValue(undefined);
+    await view.onOpen();
+    await waitReady(view);
+
+    const manager = (view as unknown as { ensureManager: () => T3BackendManager }).ensureManager();
+    manager.store.setRemoteProjects([
+      { id: 'remote-a', title: '项目 A', workspaceRoot: '/srv/a' },
+      { id: 'remote-b', title: '项目 B', workspaceRoot: '/srv/b' },
+    ]);
+    (view as unknown as { refreshControls: () => void }).refreshControls();
+
+    const selector = root.querySelector('.t3c-remote-project') as unknown as FakeElement;
+    selector.value = 'remote-b';
+    selector.dispatchEvent(new FakeEvent('change'));
+    await flush();
+
+    const status = root.querySelector('.t3c-remote-project-status') as unknown as FakeElement;
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toContain('切换远程项目“项目 B”失败');
+    const retry = status.querySelector('button') as unknown as FakeElement;
+    expect(retry.hidden).toBe(false);
+    expect(selector.disabled).toBe(false);
+
+    retry.click();
+    await flush();
+    expect((defaultRpc.selectRemoteProject as unknown as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(2);
+    expect(status.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it('hides remote project recovery state after switching back to a local connection', async () => {
+    const { view, root, defaultRpc, settings } = setupView({ serverUrl: 'https://remote.example.test' });
+    (defaultRpc.selectRemoteProject as unknown as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error('远程项目选择失败'));
+    await view.onOpen();
+    await waitReady(view);
+
+    const manager = (view as unknown as { ensureManager: () => T3BackendManager }).ensureManager();
+    manager.store.setRemoteProjects([
+      { id: 'remote-a', title: '项目 A', workspaceRoot: '/srv/a' },
+      { id: 'remote-b', title: '项目 B', workspaceRoot: '/srv/b' },
+    ]);
+    (view as unknown as { refreshControls: () => void }).refreshControls();
+
+    const selector = root.querySelector('.t3c-remote-project') as unknown as FakeElement;
+    selector.value = 'remote-b';
+    selector.dispatchEvent(new FakeEvent('change'));
+    await flush();
+
+    const status = root.querySelector('.t3c-remote-project-status') as unknown as FakeElement;
+    expect(status.hidden).toBe(false);
+
+    settings.serverUrl = '';
+    view.backendChanged();
+    await waitReady(view);
+
+    expect(selector.hidden).toBe(true);
+    expect(status.hidden).toBe(true);
+    await view.onClose();
+  });
+
   it('surfaces anomaly banner on waiting/pending approval, failed run, unsafe link suppression, and Vault block', async () => {
     const waitingThread = makeThread({
       threadId: 'th-wait',

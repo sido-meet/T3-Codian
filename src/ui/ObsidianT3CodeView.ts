@@ -317,6 +317,11 @@ export default class ObsidianT3CodeView extends ItemView {
   private bannerSettingsBtn!: HTMLButtonElement;
   private bannerLinkEl!: HTMLAnchorElement;
   private remoteProjectEl!: HTMLSelectElement;
+  private remoteProjectErrorEl!: HTMLElement;
+  private remoteProjectErrorTextEl!: HTMLElement;
+  private remoteProjectRetryBtn!: HTMLButtonElement;
+  private remoteProjectErrorId?: string;
+  private remoteProjectErrorMessage?: string;
   private remoteProjectSelectionSeq = 0;
   private remoteProjectSwitching = false;
   private remoteProjectSwitchingId?: string;
@@ -816,26 +821,13 @@ export default class ObsidianT3CodeView extends ItemView {
     this.remoteProjectEl.onchange = () => {
       const id = this.remoteProjectEl.value;
       if (!id) return;
-      const selectionSeq = ++this.remoteProjectSelectionSeq;
-      this.remoteProjectSwitching = true;
-      this.remoteProjectSwitchingId = id;
-      this.resetForRemoteProjectSelection();
-      this.refreshControls();
-      void this.ensureManager().selectRemoteProject(id).then(() => {
-        if (selectionSeq !== this.remoteProjectSelectionSeq) return;
-        this.remoteProjectSwitching = false;
-        this.remoteProjectSwitchingId = undefined;
-        this.actionError = undefined;
-        this.ready = true;
-        this.workspaceValidated = true;
-        this.refreshControls();
-      }).catch(error => {
-        if (selectionSeq !== this.remoteProjectSelectionSeq) return;
-        this.remoteProjectSwitching = false;
-        this.remoteProjectSwitchingId = undefined;
-        this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '远程项目选择失败。'));
-      });
+      this.startRemoteProjectSelection(id);
     };
+    this.remoteProjectErrorEl = area.createDiv({ cls: 't3c-remote-project-status', attr: { role: 'alert' } });
+    this.remoteProjectErrorEl.hidden = true;
+    this.remoteProjectErrorTextEl = this.remoteProjectErrorEl.createSpan({ cls: 't3c-remote-project-status-text' });
+    this.remoteProjectRetryBtn = this.button(this.remoteProjectErrorEl, '重试', () => this.retryRemoteProjectSelection());
+    this.remoteProjectRetryBtn.addClass('t3c-remote-project-retry');
 
     this.draftHintEl = area.createDiv({ cls: 't3c-draft-hint', attr: { role: 'status' } });
     this.draftHintEl.hidden = true;
@@ -1520,6 +1512,42 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshControls();
   }
 
+  private startRemoteProjectSelection(id: string): void {
+    const selectionSeq = ++this.remoteProjectSelectionSeq;
+    this.remoteProjectErrorId = undefined;
+    this.remoteProjectErrorMessage = undefined;
+    this.remoteProjectSwitching = true;
+    this.remoteProjectSwitchingId = id;
+    this.actionError = undefined;
+    this.resetForRemoteProjectSelection();
+    this.refreshControls();
+    void this.ensureManager().selectRemoteProject(id).then(() => {
+      if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+      this.remoteProjectSwitching = false;
+      this.remoteProjectSwitchingId = undefined;
+      this.remoteProjectErrorId = undefined;
+      this.remoteProjectErrorMessage = undefined;
+      this.actionError = undefined;
+      this.ready = true;
+      this.workspaceValidated = true;
+      this.refreshControls();
+    }).catch(error => {
+      if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+      this.remoteProjectSwitching = false;
+      this.remoteProjectSwitchingId = undefined;
+      this.remoteProjectErrorId = id;
+      this.remoteProjectErrorMessage = redactSensitiveText(error instanceof Error ? error.message : '远程项目选择失败。');
+      this.actionError = undefined;
+      this.refreshControls();
+    });
+  }
+
+  private retryRemoteProjectSelection(): void {
+    const id = this.remoteProjectErrorId;
+    if (!id || this.remoteProjectSwitching) return;
+    this.startRemoteProjectSelection(id);
+  }
+
   backendChanged(): void {
     if (!this.visible) return;
     const nextKey = this.currentSessionKey();
@@ -1566,6 +1594,8 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private resetForBackend(resetTabs: boolean, replaceWithSnapshot = false, startCheck = true): void {
     this.remoteProjectSelectionSeq++;
+    this.remoteProjectErrorId = undefined;
+    this.remoteProjectErrorMessage = undefined;
     this.remoteProjectSwitching = false;
     this.remoteProjectSwitchingId = undefined;
     this.backendRevision++;
@@ -4770,7 +4800,10 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!this.remoteProjectEl) return;
     const remote = isRemoteServerUrl(this.plugin.settings.serverUrl);
     this.remoteProjectEl.hidden = !remote;
-    if (!remote) return;
+    if (!remote) {
+      if (this.remoteProjectErrorEl) this.remoteProjectErrorEl.hidden = true;
+      return;
+    }
     const projects = this.storeState.remoteProjects;
     const selected = this.remoteProjectSwitchingId ?? this.storeState.selectedRemoteProjectId ?? '';
     this.remoteProjectEl.empty();
@@ -4790,6 +4823,16 @@ export default class ObsidianT3CodeView extends ItemView {
       || this.storeState.connectionPhase !== 'connected-rpc';
     this.remoteProjectEl.setAttribute('aria-busy', String(this.remoteProjectSwitching));
     this.remoteProjectEl.title = this.remoteProjectSwitching ? '正在切换远程项目…' : '选择远程 T3 项目';
+    if (this.remoteProjectErrorEl) {
+      const errorId = this.remoteProjectErrorId;
+      this.remoteProjectErrorEl.hidden = !errorId || !this.remoteProjectErrorMessage;
+      if (errorId && this.remoteProjectErrorMessage) {
+        const project = projects.find(candidate => candidate.id === errorId);
+        const target = project?.title ?? errorId;
+        this.remoteProjectErrorTextEl.setText(`切换远程项目“${target}”失败：${this.remoteProjectErrorMessage}`);
+        this.remoteProjectRetryBtn.disabled = this.remoteProjectSwitching;
+      }
+    }
   }
 
   private renderMessages(messages: Message[]): void {
