@@ -1,22 +1,30 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-28 — UX-005 多标签键盘导航与当前标签定位
+
+- **进展**　已在 `fix/ux-005-tab-keyboard-navigation` 完成修复和本地验证。已按两轮审查意见补齐后台刷新、原生键盘激活和 Escape 冲突场景。独立只读复审结论为 Go，未发现 blocker 或 major，待提交和远程检查。
+- **交互**　左右方向键和 Home、End 切换会话。打开“全部标签”后先聚焦当前会话，上下方向键只移动焦点，Enter 选择，Escape 返回入口。后台刷新按标签 ID 恢复正在操作的按钮或列表行，保留输入框和其他面板的焦点。在当前标签按 Enter 或空格保留焦点及展开的工具详情，鼠标点击仍进入输入框。组合输入、修饰键和已处理的导航键由宿主继续处理。
+- **实机验证**　agent-browser 连接独立 Obsidian 1.16.2 进程，仅使用离线 `test-vault`。三个标签时，240 和 300 像素侧栏的当前标题从 0 像素恢复到 46 像素。420 像素侧栏也能完整显示标题和关闭按钮。已验证后台未读更新、插件重载、重新选择滚出视野的标签，以及切换到 680 像素宽屏布局时的焦点去向。
+- **自动验证**　新增 9 条侧栏回归测试。侧栏 84 条、全仓 40 个文件 665 条测试和覆盖率复跑全部通过。语句覆盖率 89.85%，分支覆盖率 83.01%。类型检查、严格 lint、构建、密钥扫描、生产依赖审计和差异检查均通过。生产包 290,944 字节，上限 294,912 字节。密钥扫描 0 违规，生产依赖 0 漏洞。Obsidian lint 仍有 `src/settings-tab.ts:6` 的既有设置搜索警告。
+- [实施计划](superpowers/plans/2026-12-28-ux-005-tab-keyboard-navigation.md) · [复现步骤与验收结果](ux-audit/2026-12-27-experience-roadmap.md)
+
 # 2026-12-28 — UX-004 会话来源视觉区分
 
-- **状态**：已完成实现与定向验证，当前分支 `fix/ux-004-session-origin-clarity`，尚未提交、推送或创建 PR。
+- **状态**：[PR #119](https://github.com/sido-meet/T3-Codian/pull/119) 的 `f687706` 已通过全部三项远程检查。
 - **问题与证据**：恢复快照中的历史会话、新会话草稿和从历史列表切入的现有会话都使用同一组标签结构，用户只能依赖标题和 `aria-current` 判断来源，恢复状态在通知消失后没有持续的视觉标识。新增红测先在缺少 `data-tab-origin` 时失败，再在实现后通过。
 - **实现**：为侧栏标签增加独立 `sessionOrigin` 状态，区分 `new`、`restored` 和 `existing`。恢复快照、历史切换、发送创建线程、后端重置和远程配对重置都会更新该状态。标签增加 `data-tab-origin`、来源文本和来源感知的无障碍名称，保留现有新会话标题和 `aria-current` 契约。
 - **测试**：新增 `labels new, restored and existing session origins in tab badges` 回归测试，覆盖恢复标签、新会话标签、历史切换后的现有会话以及新会话发送后转为现有会话。
 - **验证**：40 个测试文件、656 个测试全部通过，覆盖率为 89.75% statements / 82.72% branches。`npm run typecheck`、严格 lint、生产 build、secret scan（0 violations）、生产依赖审计（0 vulnerabilities）和 `git diff --check` 均通过。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。
 - **独立复审**：只读复审结论为 Go，未发现 blocker、major 或实质性 minor。审查确认来源状态转场、无障碍名称、缓存签名失效和现有标签契约均保持正确。关闭按钮继续只包含会话标题，避免重复来源信息。
-- **待办**：已具备提交和创建 stacked PR 条件，合并仍由用户执行。
+- **待办**：等待用户审核与合并。
 
 # 2026-12-27 — 交互与使用体验审计启动
 
 - **审计路线图**：新增 [交互与使用体验审计路线图](ux-audit/2026-12-27-experience-roadmap.md)，按连接、项目、会话、Composer、Context Pack、权限、审批、Obsidian 布局和稳定性等领域累计记录可复现 issue。
 - **UX-001**：远程项目切换缺少进行中反馈。已增加选择器忙碌状态、`aria-busy`、重复操作保护和连接代数失效清理，并新增侧栏回归测试。
-- **验证状态**：UX-001 已完成完整门禁和独立只读复审。40 个测试文件、652 个测试全部通过，覆盖率为 89.64% statements / 82.64% branches，生产包 `main.js` 为 286,098 bytes，secret scan 0 violations，生产依赖审计 0 vulnerabilities。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。复审未发现 blocker 或 major finding。由于当前改动在 `feat/ux-remote-project-switch-feedback`，尚未推送或创建 PR。
-- **UX-002**：远程项目切换失败缺少项目级恢复动作。已增加选择器下方的错误区域、失败项目标识和同项目重试按钮，错误文本净化，新增回归测试，并修复切回本机连接时远程错误区域残留的问题。当前分支 `fix/ux-002-remote-project-recovery`，已完成红测复现、修复后定向测试、侧栏回归测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding，待提交和 PR 验证。
-- **UX-003**：断线时发送按钮和远程项目选择器错误地把“选择项目”显示为首要原因，掩盖了连接恢复状态。已让连接阶段优先于项目选择状态，发送按钮和项目选择器在连接中、重连中和断开时显示一致的恢复提示，并新增断线回归测试。当前分支 `fix/ux-003-connection-state-layering`，已完成红测复现、修复后定向测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding，待提交和 PR 验证。
+- **验证状态**：UX-001 已完成完整门禁和独立只读复审。40 个测试文件、652 个测试全部通过，覆盖率为 89.64% statements / 82.64% branches，生产包 `main.js` 为 286,098 bytes，secret scan 0 violations，生产依赖审计 0 vulnerabilities。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。复审未发现 blocker 或 major finding。[PR #115](https://github.com/sido-meet/T3-Codian/pull/115) 的 `a6cdf60` 已通过三项远程检查。
+- **UX-002**：远程项目切换失败缺少项目级恢复动作。已增加选择器下方的错误区域、失败项目标识和同项目重试按钮，错误文本净化，新增回归测试，并修复切回本机连接时远程错误区域残留的问题。当前分支 `fix/ux-002-remote-project-recovery`，已完成红测复现、修复后定向测试、侧栏回归测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding。[PR #116](https://github.com/sido-meet/T3-Codian/pull/116) 的 `dd45887` 已通过三项远程检查。
+- **UX-003**：断线时发送按钮和远程项目选择器错误地把“选择项目”显示为首要原因，掩盖了连接恢复状态。已让连接阶段优先于项目选择状态，发送按钮和项目选择器在连接中、重连中和断开时显示一致的恢复提示，并新增断线回归测试。当前分支 `fix/ux-003-connection-state-layering`，已完成红测复现、修复后定向测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding。[PR #118](https://github.com/sido-meet/T3-Codian/pull/118) 的 `3505430` 已通过三项远程检查。
 
 # 2026-12-27 — RPC-only Bridge 一次性重构（当前工作）
 

@@ -116,6 +116,24 @@ function promptTitle(prompt: string): string {
   return Array.from(firstLine.replace(/\s+/g, ' ')).slice(0, 80).join('') || '新会话';
 }
 
+function isPlainNavigationKey(event: KeyboardEvent): boolean {
+  return !event.defaultPrevented && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+function tabNavigationIndex(event: KeyboardEvent, index: number, count: number, axis: 'horizontal' | 'vertical'): number | undefined {
+  if (!isPlainNavigationKey(event)) return;
+  if (index < 0 || index >= count) return;
+  let target: number;
+  if (event.key === 'Home') target = 0;
+  else if (event.key === 'End') target = count - 1;
+  else if (event.key === (axis === 'horizontal' ? 'ArrowRight' : 'ArrowDown')) target = (index + 1) % count;
+  else if (event.key === (axis === 'horizontal' ? 'ArrowLeft' : 'ArrowUp')) target = (index + count - 1) % count;
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+  return target;
+}
+
 function isMarkdownFile(file: unknown): file is TFile {
   if (!file || typeof file !== 'object') return false;
   const candidate = file as { extension?: unknown; path?: unknown };
@@ -1382,7 +1400,7 @@ export default class ObsidianT3CodeView extends ItemView {
           this.renderContextInspector();
           return;
         }
-        if (!this.openPopover) return;
+        if (!this.openPopover || (this.openPopover === 'tabs' && !isPlainNavigationKey(event))) return;
         event.preventDefault();
         event.stopPropagation();
         this.closePopovers(true);
@@ -1435,10 +1453,13 @@ export default class ObsidianT3CodeView extends ItemView {
     };
     if (RO) {
       this.resizeObserver = new RO(entries => {
-        const w = entries.at(-1)?.contentRect.width ?? root.getBoundingClientRect().width;
-        applyWidth(w);
+        const pane = entries.find(entry => entry.target === root);
+        if (pane) applyWidth(pane.contentRect.width);
+        else this.updateOverflowButton();
       });
       this.resizeObserver.observe(root);
+      // Obsidian can load plugin styles after the pane has reached its final size.
+      this.resizeObserver.observe(this.tabBadgesEl);
     }
     applyWidth(root.getBoundingClientRect().width);
   }
@@ -1723,7 +1744,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.scheduleSessionSnapshot();
   }
 
-  private activateTab(tabId: string): void {
+  private activateTab(tabId: string, focusComposer = true): void {
     const target = this.tabs.find(t => t.id === tabId);
     if (!target) return;
     const current = this.tabs.find(t => t.id === this.activeTabId);
@@ -1734,8 +1755,19 @@ export default class ObsidianT3CodeView extends ItemView {
     this.closeMention(false);
     this.closePopovers(false);
     this.syncActiveTabUI();
-    this.draftEl.focus();
+    if (focusComposer) this.draftEl.focus();
     this.scheduleSessionSnapshot();
+  }
+
+  private selectTabFromNavigation(tabId: string): void {
+    if (tabId !== this.activeTabId) this.activateTab(tabId, false);
+    else if (this.openPopover === 'tabs') this.closePopovers(false);
+    this.focusCurrentTab();
+    this.revealTabBadge();
+  }
+
+  private focusCurrentTab(): void {
+    this.tabBadgesEl.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
   }
 
   private syncActiveTabUI(): void {
@@ -1836,9 +1868,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.tabOverflowPopover.hidden = false;
       this.tabOverflowBtn.addClass('is-open');
       this.tabOverflowBtn.setAttribute('aria-expanded', 'true');
-      this.renderTabOverflowPopover();
-      this.fitPopoverToViewport(this.tabOverflowPopover);
-      (this.tabOverflowPopover.querySelector('button') ?? this.tabOverflowPopover).focus();
+      this.renderTabOverflowPopover(true);
     } else {
       this.skillsPopover.hidden = false;
       this.skillsBtn.addClass('is-open');
@@ -1885,30 +1915,47 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
-  private renderTabOverflowPopover(): void {
+  private renderTabOverflowPopover(opening = false): void {
     const panel = this.tabOverflowPopover;
+    const focused = panel.ownerDocument.activeElement;
+    const restore = !opening && panel.contains(focused);
+    const focusedId = restore ? focused?.getAttribute('data-tab-id') : null;
+    const cursorId = focusedId && this.tabs.some(tab => tab.id === focusedId) ? focusedId : this.activeTabId;
     panel.empty();
     const head = panel.createDiv({ cls: 't3c-popover-head' });
     head.createEl('strong', { text: '全部标签' });
-    this.createPopoverCloseButton(head, '全部标签');
+    const close = this.createPopoverCloseButton(head, '全部标签');
     const list = panel.createDiv({ cls: 't3c-tab-overflow-list' });
-    for (const tab of this.tabs) {
+    const rows: HTMLButtonElement[] = [];
+    let cursor: HTMLButtonElement | undefined;
+    for (const [index, tab] of this.tabs.entries()) {
       const title = this.tabDisplayTitle(tab);
       const status = resolveTabBadgeStatus({
         status: tab.thread?.status, pendingRequestCount: tab.thread?.pendingRequestCount, unread: tab.unread,
       });
       const label = { idle: '', running: '运行中', action: '待处理', error: '失败', done: '未读' }[status];
-      const row = this.button(list, label ? `${label} · ${title}` : title, () => {
-        this.activateTab(tab.id);
-        this.closePopovers(false);
-      });
+      const row = this.button(list, label ? `${label} · ${title}` : title, () => this.selectTabFromNavigation(tab.id));
+      rows.push(row);
       row.addClass('t3c-tab-overflow-row');
-      row.setAttribute('role', 'menuitem');
+      row.setAttribute('data-tab-id', tab.id);
+      row.setAttribute('tabindex', tab.id === cursorId ? '0' : '-1');
+      if (tab.id === cursorId) cursor = row;
       if (tab.id === this.activeTabId) {
         row.addClass('is-current');
         row.setAttribute('aria-current', 'true');
       }
+      row.onkeydown = event => {
+        const next = tabNavigationIndex(event, index, rows.length, 'vertical');
+        if (next === undefined) return;
+        cursor?.setAttribute('tabindex', '-1');
+        cursor = rows[next];
+        cursor.setAttribute('tabindex', '0');
+        cursor.focus();
+      };
     }
+    this.fitPopoverToViewport(panel);
+    if (restore && focused?.classList.contains('t3c-popover-close')) close.focus();
+    else if (opening || restore) (cursor ?? panel).focus();
   }
 
   private renderCapabilitiesPopover(): void {
@@ -4545,8 +4592,12 @@ export default class ObsidianT3CodeView extends ItemView {
     if (this.lastTabBadgesSig === sig) return;
     this.lastTabBadgesSig = sig;
 
+    const focused = this.tabBadgesEl.ownerDocument.activeElement;
+    const focusedId = this.tabBadgesEl.contains(focused) ? focused?.getAttribute('data-tab-id') : null;
+    const wasClose = focused?.classList.contains('t3c-tab-badge-close');
+    let restore: HTMLButtonElement | undefined;
     this.tabBadgesEl.empty();
-    for (const tab of this.tabs) {
+    for (const [index, tab] of this.tabs.entries()) {
       const isCurrent = tab.id === this.activeTabId;
       const title = this.tabDisplayTitle(tab);
       const origin = this.tabSessionOrigin(tab);
@@ -4566,6 +4617,8 @@ export default class ObsidianT3CodeView extends ItemView {
         cls: 't3c-tab-badge-select',
         attr: {
           type: 'button',
+          'data-tab-id': tab.id,
+          tabindex: isCurrent ? '0' : '-1',
           'aria-current': String(isCurrent),
           'aria-label': isCurrent ? `当前标签：${title}${originSuffix}` : `切换到：${title}${originSuffix}`,
           title: isCurrent ? `${title}${originSuffix}` : `切换到：${title}${originSuffix}`,
@@ -4584,14 +4637,23 @@ export default class ObsidianT3CodeView extends ItemView {
         const closeBtn = badge.createEl('button', {
           cls: 't3c-tab-badge-close',
           text: '×',
-          attr: { type: 'button', 'aria-label': `关闭标签：${title}`, title: `关闭标签：${title}` },
+          attr: { type: 'button', 'data-tab-id': tab.id, 'aria-label': `关闭标签：${title}`, title: `关闭标签：${title}` },
         });
+        if (tab.id === focusedId && wasClose) restore = closeBtn;
         closeBtn.onclick = (event) => {
           event?.stopPropagation?.();
           this.closeTab(tab.id);
         };
       }
-      selectBtn.onclick = () => this.activateTab(tab.id);
+      if (tab.id === focusedId && !wasClose && focused?.getAttribute('aria-current') !== 'true') restore = selectBtn;
+      selectBtn.onclick = event => {
+        if (event.detail === 0) this.selectTabFromNavigation(tab.id);
+        else this.activateTab(tab.id);
+      };
+      selectBtn.onkeydown = event => {
+        const next = tabNavigationIndex(event, index, this.tabs.length, 'horizontal');
+        if (next !== undefined) this.selectTabFromNavigation(this.tabs[next].id);
+      };
       badge.addEventListener('auxclick', event => {
         if (event.button === 1) {
           event.preventDefault();
@@ -4599,20 +4661,43 @@ export default class ObsidianT3CodeView extends ItemView {
         }
       });
     }
+    if (restore) restore.focus({ preventScroll: true });
+    else if (focusedId) this.focusCurrentTab();
     this.updateOverflowButton();
-    if (this.openPopover === 'tabs') {
-      this.renderTabOverflowPopover();
-      this.fitPopoverToViewport(this.tabOverflowPopover);
-    }
+    if (this.openPopover === 'tabs') this.renderTabOverflowPopover();
   }
 
   private updateOverflowButton(): void {
+    const focused = this.tabBadgesEl.ownerDocument.activeElement;
+    const overflowFocused = focused === this.tabOverflowBtn || this.tabOverflowPopover.contains(focused);
+    if (this.rootEl.hasClass('is-wide')) {
+      if (this.openPopover === 'tabs') this.closePopovers(false);
+      if (overflowFocused || this.tabBadgesEl.contains(focused)) this.draftEl.focus({ preventScroll: true });
+      return;
+    }
     // Measure the space available without the button and its flex gap.
     if (this.tabs.length <= 2) this.tabOverflowBtn.hidden = true;
     const overflowed = this.tabs.length > 2
       || Number(this.tabBadgesEl.scrollWidth ?? 0) > Number(this.tabBadgesEl.clientWidth ?? 0) + 1;
     this.tabOverflowBtn.hidden = !overflowed;
-    if (!overflowed && this.openPopover === 'tabs') this.closePopovers(false);
+    if (!overflowed) {
+      if (this.openPopover === 'tabs') this.closePopovers(false);
+      if (overflowFocused) this.focusCurrentTab();
+    }
+    this.revealTabBadge();
+  }
+
+  private revealTabBadge(): void {
+    // Only scroll the strip, never the surrounding note or conversation.
+    const strip = this.tabBadgesEl;
+    if (!strip.clientWidth || strip.scrollWidth <= strip.clientWidth) return;
+    const focused = strip.ownerDocument.activeElement;
+    const badge = strip.contains(focused) ? focused?.parentElement : strip.querySelector('.is-expanded');
+    if (!badge) return;
+    const bounds = strip.getBoundingClientRect();
+    const rect = badge.getBoundingClientRect();
+    if (rect.left < bounds.left) strip.scrollLeft += rect.left - bounds.left;
+    else if (rect.right > bounds.right) strip.scrollLeft += rect.right - bounds.right;
   }
 
   private refreshNoteFooter(): void {

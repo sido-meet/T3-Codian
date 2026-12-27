@@ -258,6 +258,7 @@
 
 .t3c-input-nav-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -270,7 +271,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 112px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -294,9 +295,7 @@
 .t3c-tab-badge[data-tab-status="action"] { border-color: var(--text-warning); }
 .t3c-tab-badge[data-tab-status="error"] { border-color: var(--text-error); }
 .t3c-tab-badge.is-expanded {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 200px;
+  max-width: min(200px, 100%);
   border-color: var(--interactive-accent);
   color: var(--text-normal);
 }
@@ -321,7 +320,8 @@
   justify-content: flex-start;
 }
 .obsidian-t3-code .t3c-tab-badge-select:focus-visible,
-.obsidian-t3-code .t3c-tab-badge-close:focus-visible {
+.obsidian-t3-code .t3c-tab-badge-close:focus-visible,
+.obsidian-t3-code .t3c-tab-overflow-row:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: -2px;
 }
@@ -387,7 +387,7 @@
 .obsidian-t3-code .t3c-tab-overflow-row:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .obsidian-t3-code .t3c-tab-overflow-row.is-current { color: var(--text-accent); background: var(--background-modifier-hover); }
 
-.t3c-nav-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.t3c-nav-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; margin-inline-start: auto; }
 
 /* 恢复提示与暂存草稿提示条 */
 .t3c-restore-notice {

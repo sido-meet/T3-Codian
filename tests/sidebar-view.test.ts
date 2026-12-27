@@ -41,6 +41,7 @@ class FakeEvent {
   altKey = false;
   isComposing = false;
   button = 0;
+  detail = 0;
   target: unknown;
   clientX = 0;
 
@@ -357,7 +358,7 @@ class FakeElement {
 
   click(): void {
     if (this.disabled) return;
-    this.dispatchEvent(new FakeEvent('click', { target: this }));
+    this.dispatchEvent(new FakeEvent('click', { target: this, detail: 1 }));
   }
 
   focus(): void {
@@ -410,7 +411,7 @@ class FakeResizeObserver {
   disconnected = false;
   observed: FakeElement[] = [];
 
-  constructor(private readonly callback: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {
+  constructor(private readonly callback: (entries: Array<{ target: FakeElement; contentRect: { width: number; height: number } }>) => void) {
     FakeResizeObserver.instances.push(this);
   }
 
@@ -422,9 +423,10 @@ class FakeResizeObserver {
     this.disconnected = true;
   }
 
-  trigger(width: number, height = 700): void {
-    for (const el of this.observed) el.setBoundingRect(width, height);
-    this.callback([{ contentRect: { width, height } }]);
+  trigger(width: number, height = 700, target = this.observed[0]!): void {
+    if (!this.observed.includes(target)) return;
+    target.setBoundingRect(width, height);
+    this.callback([{ target, contentRect: { width, height } }]);
   }
 }
 
@@ -3804,6 +3806,251 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(root.querySelectorAll('.t3c-tab-badge')[0]!.hasClass('is-expanded')).toBe(true);
     root.querySelectorAll('.t3c-tab-badge')[0]!.dispatchEvent(new FakeEvent('auxclick', { button: 1 }));
     expect(root.querySelectorAll('.t3c-tab-badge')).toHaveLength(2);
+    await view.onClose();
+  });
+
+  async function openThreeTabs() {
+    const thread = makeThread();
+    const h = createRpcHarness({ threads: [thread] });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread(t: CliThread): Promise<void> }).switchThread(thread);
+    const add = h.root.querySelector('[aria-label="新开标签页"]')!;
+    add.click();
+    add.click();
+    await flush();
+    return {
+      ...h, thread,
+      tabs: () => h.root.querySelectorAll('.t3c-tab-badge-select'),
+      rows: () => h.root.querySelectorAll('.t3c-tab-overflow-row'),
+      overflow: h.root.querySelector('.t3c-tab-overflow-btn')!,
+    };
+  }
+
+  it('keyboard navigates tabs without dropping focus to the composer', async () => {
+    const { view, root, doc, tabs } = await openThreeTabs();
+    const current = () => tabs().find(button => button.getAttribute('aria-current') === 'true')!;
+    current().focus();
+    expect(tabs().map(button => button.getAttribute('tabindex'))).toEqual(['-1', '-1', '0']);
+    const move = (key: string, index: number) => {
+      const event = new FakeEvent('keydown', { key });
+      current().dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(tabs().indexOf(current())).toBe(index);
+      expect(tabs().map(b => b.getAttribute('tabindex'))).toEqual([0, 1, 2].map(i => i === index ? '0' : '-1'));
+      expect(doc.activeElement === current()).toBe(true);
+    };
+    move('ArrowLeft', 1);
+    move('ArrowRight', 2);
+    move('ArrowRight', 0);
+    move('ArrowLeft', 2);
+    move('Home', 0);
+    move('End', 2);
+    tabs()[1]!.click();
+    expect(doc.activeElement === root.querySelector('.t3c-textarea')).toBe(true);
+    await view.onClose();
+  });
+
+  it('focuses the current overflow tab and keeps keyboard focus recoverable', async () => {
+    const { view, root, doc, tabs, rows, overflow } = await openThreeTabs();
+    overflow.click();
+    await flush();
+    expect(doc.activeElement === rows()[2]).toBe(true);
+    const move = (key: string, index: number) => {
+      const event = new FakeEvent('keydown', { key });
+      doc.activeElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(doc.activeElement === rows()[index]).toBe(true);
+      expect(rows().map(row => row.getAttribute('tabindex'))).toEqual([0, 1, 2].map(i => i === index ? '0' : '-1'));
+      expect(rows()[2]!.getAttribute('aria-current')).toBe('true');
+    };
+    move('ArrowDown', 0);
+    move('ArrowUp', 2);
+    move('Home', 0);
+    move('End', 2);
+    move('ArrowUp', 1);
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(doc.activeElement === overflow).toBe(true);
+    overflow.click();
+    await flush();
+    expect(doc.activeElement === rows()[2]).toBe(true);
+    move('ArrowUp', 1);
+    doc.activeElement!.click();
+    await flush();
+    expect(root.querySelector('.t3c-tab-overflow-popover')!.hidden).toBe(true);
+    expect(tabs()[1]!.getAttribute('aria-current')).toBe('true');
+    expect(doc.activeElement === tabs()[1]).toBe(true);
+    await view.onClose();
+  });
+
+  it('preserves tab and overflow focus through background updates without taking external focus', async () => {
+    const { view, root, doc, store, thread, tabs, rows, overflow } = await openThreeTabs();
+    const close = () => root.querySelectorAll('.t3c-tab-badge-close')[1]!;
+    const panelClose = () => root.querySelector('.t3c-tab-overflow-popover')!.querySelector('.t3c-popover-close')!;
+    tabs()[2]!.focus();
+    store.setThreads([{ ...thread, pendingRequestCount: 1 }]);
+    expect(root.querySelector('.t3c-tab-badge')!.getAttribute('data-tab-status')).toBe('action');
+    expect.soft(doc.activeElement === tabs()[2]).toBe(true);
+    close().focus();
+    store.setThreads([thread]);
+    expect.soft(doc.activeElement === close()).toBe(true);
+    overflow.click();
+    await flush();
+    rows()[2]!.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowUp' }));
+    store.setThreads([{ ...thread, title: '更新后的会话' }]);
+    expect(rows()[0]!.textContent).toContain('更新后的会话');
+    expect.soft(doc.activeElement === rows()[1]).toBe(true);
+    expect.soft(rows()[1]!.getAttribute('tabindex')).toBe('0');
+    expect(rows()[2]!.getAttribute('aria-current')).toBe('true');
+    panelClose().focus();
+    store.setThreads([thread]);
+    expect.soft(doc.activeElement === panelClose()).toBe(true);
+    const outside = doc.body.createEl('button', { cls: 't3c-tab-badge-select', attr: { 'data-tab-id': tabs()[2]!.getAttribute('data-tab-id')! } });
+    outside.focus();
+    store.setThreads([{ ...thread, pendingRequestCount: 1 }]);
+    expect(doc.activeElement === outside).toBe(true);
+    const composer = root.querySelector('.t3c-textarea')!;
+    composer.focus();
+    store.setThreads([thread]);
+    expect(doc.activeElement === composer).toBe(true);
+    await view.onClose();
+  });
+
+  it('reveals the current badge on a strip-only resize without resizing or focusing the pane', async () => {
+    const { view, root, doc, tabs } = await openThreeTabs();
+    const strip = Object.assign(root.querySelector('.t3c-tab-badges')!, { clientWidth: 226, scrollWidth: 243, scrollLeft: 0 });
+    const badge = tabs()[2]!.parentElement!;
+    const rect = badge.getBoundingClientRect();
+    vi.spyOn(badge, 'getBoundingClientRect').mockReturnValue({ ...rect, left: 160, right: 243, width: 83 });
+    const composer = root.querySelector('.t3c-textarea')!;
+    composer.focus();
+    const ro = FakeResizeObserver.instances.at(-1)!;
+    ro.trigger(420);
+    strip.scrollLeft = 0;
+    ro.trigger(226, 24, strip);
+    expect(strip.scrollLeft).toBe(17);
+    expect(root.hasClass('is-narrow')).toBe(false);
+    expect(doc.activeElement === composer).toBe(true);
+    // Reselecting the current tab after scrolling away does not rebuild the badges.
+    strip.scrollLeft = 0;
+    root.querySelector('.t3c-tab-overflow-btn')!.click();
+    await flush();
+    doc.activeElement!.click();
+    await flush();
+    expect(doc.activeElement === tabs()[2]).toBe(true);
+    expect(strip.scrollLeft).toBe(17);
+    await view.onClose();
+  });
+
+  it('recovers focus when a tab close button or the overflow trigger disappears', async () => {
+    const { view, root, doc, tabs, overflow } = await openThreeTabs();
+    const strip = Object.assign(root.querySelector('.t3c-tab-badges')!, { clientWidth: 112, scrollWidth: 163, scrollLeft: 0 });
+    const close = root.querySelector('.t3c-tab-badge-close')!;
+    close.focus();
+    close.click();
+    expect(tabs()).toHaveLength(2);
+    expect.soft(doc.activeElement === tabs()[1]).toBe(true);
+    expect(overflow.hidden).toBe(false);
+    overflow.click();
+    await flush();
+    doc.activeElement!.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowUp' }));
+    strip.clientWidth = 234;
+    FakeResizeObserver.instances.at(-1)!.trigger(420);
+    expect(overflow.hidden).toBe(true);
+    expect(root.querySelector('.t3c-tab-overflow-popover')!.hidden).toBe(true);
+    expect.soft(doc.activeElement === tabs()[1]).toBe(true);
+    await view.onClose();
+  });
+
+  it('closes the tab chooser in wide mode without taking focus from other panes', async () => {
+    const { view, root, doc, overflow } = await openThreeTabs();
+    const ro = FakeResizeObserver.instances.at(-1)!;
+    overflow.click();
+    await flush();
+    ro.trigger(680);
+    expect(root.querySelector('.t3c-tab-overflow-popover')!.hidden).toBe(true);
+    expect(doc.activeElement === root.querySelector('.t3c-textarea')).toBe(true);
+    ro.trigger(300);
+    overflow.click();
+    await flush();
+    const outside = doc.body.createEl('button');
+    outside.focus();
+    ro.trigger(680);
+    expect(root.querySelector('.t3c-tab-overflow-popover')!.hidden).toBe(true);
+    expect(doc.activeElement === outside).toBe(true);
+    await view.onClose();
+  });
+
+  it('leaves modified, composing and already handled tab navigation keys alone', async () => {
+    const { view, doc, tabs, rows, overflow } = await openThreeTabs();
+    const check = (button: FakeElement, key: string) => {
+      button.focus();
+      for (const flag of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey', 'isComposing', 'defaultPrevented']) {
+        const event = new FakeEvent('keydown', { key, [flag]: true });
+        button.dispatchEvent(event);
+        expect(event.defaultPrevented, flag).toBe(flag === 'defaultPrevented');
+        expect(doc.activeElement === button, flag).toBe(true);
+        expect(tabs()[2]!.getAttribute('aria-current'), flag).toBe('true');
+      }
+    };
+    check(tabs()[2]!, 'ArrowLeft');
+    overflow.click();
+    await flush();
+    check(rows()[2]!, 'ArrowUp');
+    await view.onClose();
+  });
+
+  it('leaves modified, composing and already handled Escape to the host while the tab chooser is open', async () => {
+    const { view, doc, root, overflow } = await openThreeTabs();
+    const chooser = root.querySelector('.t3c-tab-overflow-popover')!;
+    const composer = root.querySelector('.t3c-textarea')!;
+    overflow.click();
+    await flush();
+    composer.focus();
+    for (const flag of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey', 'isComposing', 'defaultPrevented']) {
+      const event = new FakeEvent('keydown', { key: 'Escape', [flag]: true });
+      doc.dispatchEvent(event);
+      expect(chooser.hidden, flag).toBe(false);
+      expect(doc.activeElement === composer, flag).toBe(true);
+      expect(event.defaultPrevented, flag).toBe(flag === 'defaultPrevented');
+      expect(event.propagationStopped, flag).toBe(false);
+    }
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(chooser.hidden).toBe(true);
+    expect(doc.activeElement === overflow).toBe(true);
+    await view.onClose();
+  });
+
+  it('keeps expanded tool details when tab navigation stays on the current tab', async () => {
+    const thread = makeThread();
+    const detail: ThreadDetail = {
+      thread, messages: [], runIds: [], runtimeRequests: [], lastSequence: 1, synchronized: true,
+      contextUsage: { status: 'unknown' },
+      turnItems: [{ id: 'tool-1', type: 'command', title: 'test', status: 'completed', body: 'output' }],
+    };
+    const { view, root } = createRpcHarness({ threads: [thread], detail });
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { switchThread(t: CliThread): Promise<void> }).switchThread(thread);
+    root.querySelector('.t3c-turn-pill')!.click();
+    expect(root.querySelector('.t3c-turn-pill')!.getAttribute('aria-expanded')).toBe('true');
+    const tab = root.querySelector('.t3c-tab-badge-select')!;
+    tab.focus();
+    for (const key of ['End', 'Home', 'ArrowRight', 'ArrowLeft']) {
+      tab.dispatchEvent(new FakeEvent('keydown', { key }));
+      expect(root.querySelector('.t3c-turn-pill')!.getAttribute('aria-expanded')).toBe('true');
+    }
+    for (const key of ['Enter', ' ']) {
+      // Native buttons emit a zero-detail click on Enter down or Space up.
+      tab.dispatchEvent(new FakeEvent('keydown', { key }));
+      if (key === ' ') tab.dispatchEvent(new FakeEvent('keyup', { key }));
+      tab.dispatchEvent(new FakeEvent('click', { detail: 0 }));
+      if (key === 'Enter') tab.dispatchEvent(new FakeEvent('keyup', { key }));
+      expect.soft(root.querySelector('.t3c-turn-pill')!.getAttribute('aria-expanded'), key).toBe('true');
+      expect.soft(root.ownerDocument.activeElement === tab, key).toBe(true);
+    }
+    tab.click();
+    expect(root.ownerDocument.activeElement === root.querySelector('.t3c-textarea')).toBe(true);
     await view.onClose();
   });
 
