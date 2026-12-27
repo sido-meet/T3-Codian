@@ -4656,6 +4656,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const contextUnavailable = (tab.contextPack?.unavailableCount ?? 0) > 0;
     const contextBlocked = contextOverflow || contextUnavailable;
     const projectBlocked = this.remoteProjectSelectionRequired();
+    const connectionBlocked = this.connectionBlockedReason();
     this.stopBtn.hidden = !canStop;
     this.stopBtn.disabled = !canStop;
     this.sendBtn.hidden = !hasDraft || canStop;
@@ -4664,8 +4665,10 @@ export default class ObsidianT3CodeView extends ItemView {
       ? '本轮上下文有无法读取的条目，请先移除后再发送。'
       : contextOverflow
         ? '本轮上下文超出预算，请点击用量半圆管理引用。'
-        : projectBlocked
-          ? '请先选择远程 T3 项目。'
+        : connectionBlocked
+          ? connectionBlocked
+          : projectBlocked
+            ? '请先选择远程 T3 项目。'
         : '发送';
     this.draftEl.readOnly = tab.submitting;
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
@@ -4690,6 +4693,19 @@ export default class ObsidianT3CodeView extends ItemView {
     if (tab.submitting) return '正在发送消息，请稍候';
     if (tab.checking) return '正在读取会话，请稍候';
     return undefined;
+  }
+
+  private connectionBlockedReason(): string | undefined {
+    switch (this.storeState.connectionPhase) {
+      case 'connecting':
+        return '正在连接 T3 Code…';
+      case 'reconnecting':
+        return '连接中断，正在重连…';
+      case 'disconnected':
+        return 'T3 Code 连接已断开，请点击重试。';
+      default:
+        return this.ready ? undefined : 'T3 Code 尚未连接，请先重试连接。';
+    }
   }
 
   private refreshNewSessionActions(tab = this.activeTab): void {
@@ -4822,7 +4838,9 @@ export default class ObsidianT3CodeView extends ItemView {
       || projects.length === 0
       || this.storeState.connectionPhase !== 'connected-rpc';
     this.remoteProjectEl.setAttribute('aria-busy', String(this.remoteProjectSwitching));
-    this.remoteProjectEl.title = this.remoteProjectSwitching ? '正在切换远程项目…' : '选择远程 T3 项目';
+    this.remoteProjectEl.title = this.remoteProjectSwitching
+      ? '正在切换远程项目…'
+      : (this.connectionBlockedReason() ?? '选择远程 T3 项目');
     if (this.remoteProjectErrorEl) {
       const errorId = this.remoteProjectErrorId;
       this.remoteProjectErrorEl.hidden = !errorId || !this.remoteProjectErrorMessage;

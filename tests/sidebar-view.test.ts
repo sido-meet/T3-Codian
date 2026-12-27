@@ -692,6 +692,37 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('prioritizes connection recovery feedback over remote project selection while offline', async () => {
+    const { view, root } = setupView({ serverUrl: 'https://remote.example.test' });
+    await view.onOpen();
+    await waitReady(view);
+
+    const manager = (view as unknown as { ensureManager: () => T3BackendManager }).ensureManager();
+    const draft = root.querySelector('.t3c-textarea') as unknown as HTMLTextAreaElement;
+    draft.value = 'offline draft';
+    draft.dispatchEvent(new FakeEvent('input') as unknown as Event);
+
+    const send = root.querySelector('[aria-label="发送消息"]') as unknown as HTMLButtonElement;
+    const selector = root.querySelector('.t3c-remote-project') as unknown as HTMLSelectElement;
+
+    manager.store.setConnection('connecting');
+    expect(send.title).toContain('正在连接 T3 Code');
+    expect(selector.title).toContain('正在连接 T3 Code');
+
+    manager.store.setConnection('reconnecting', undefined, '连接中断，正在重连...');
+    expect(send.title).toContain('连接中断，正在重连');
+    expect(selector.title).toContain('连接中断，正在重连');
+
+    manager.store.setConnection('disconnected', undefined, 'RPC 连接已断开');
+    expect(send.disabled).toBe(true);
+    expect(send.title).toContain('连接已断开');
+    expect(send.title).not.toContain('选择远程 T3 项目');
+    expect(selector.disabled).toBe(true);
+    expect(selector.title).toContain('连接已断开');
+
+    await view.onClose();
+  });
+
   it('shows a busy state and disables repeated remote project changes while switching', async () => {
     let resolveSelection!: () => void;
     const selection = new Promise<void>(resolve => { resolveSelection = resolve; });
