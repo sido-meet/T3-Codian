@@ -60,6 +60,8 @@ export interface StatusBanner {
   link?: string;
 }
 
+export type ComposerActivity = 'ready' | 'submitting' | 'uncertain' | 'verifying' | 'checking' | 'busy';
+
 /**
  * Anchored phrases from real plugin error messages whose fix lives in the T3-Codian settings tab.
  * Deliberately avoids broad terms like `/设置/`, `/插件设置/` or `/配置/` so safety warnings
@@ -512,6 +514,7 @@ export function resolveTabBadgeStatus(input: {
 export function resolveStatusBanner(input: {
   ready: boolean;
   checking: boolean;
+  activity?: ComposerActivity;
   error?: string;
   threadError?: string;
   connectionPhase?: ConnectionPhase;
@@ -536,13 +539,7 @@ export function resolveStatusBanner(input: {
       ...(isConfigurationErrorMessage(message) ? { showSettings: true } : {}),
     };
   }
-  if (input.hasUncertainDispatch) {
-    return {
-      tone: 'warning',
-      message: '上一条消息发送状态待确认，请点重试向服务端核对（不会重复发送）。',
-      showRetry: true,
-    };
-  }
+  if (!input.ready) return null;
   if (input.error) {
     return {
       tone: 'error',
@@ -557,6 +554,27 @@ export function resolveStatusBanner(input: {
       message: input.threadError,
       showRetry: true,
       ...(isConfigurationErrorMessage(input.threadError) ? { showSettings: true } : {}),
+    };
+  }
+  if (input.activity === 'verifying' || (!input.activity && input.hasUncertainDispatch && input.checking)) {
+    return {
+      tone: 'warning',
+      message: '正在核对上一条消息，请稍候…',
+      showRetry: false,
+    };
+  }
+  if (input.activity === 'checking') {
+    return {
+      tone: 'warning',
+      message: '正在读取会话，请稍候…',
+      showRetry: false,
+    };
+  }
+  if (input.hasUncertainDispatch) {
+    return {
+      tone: 'warning',
+      message: '上一条消息发送状态待确认，请点重试向服务端核对（不会重复发送）。',
+      showRetry: true,
     };
   }
   if (!input.supportsApprovals && (input.thread?.status === 'waiting' || (input.thread?.pendingRequestCount ?? 0) > 0)) {

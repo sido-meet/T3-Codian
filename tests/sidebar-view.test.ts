@@ -686,9 +686,10 @@ describe('ObsidianT3CodeView V2 UI', () => {
     const draft = root.querySelector('.t3c-textarea') as unknown as HTMLTextAreaElement;
     draft.value = 'hello';
     draft.dispatchEvent(new FakeEvent('input') as unknown as Event);
-    const send = root.querySelector('[aria-label="发送消息"]') as unknown as HTMLButtonElement;
+    const send = root.querySelector('.t3c-send-btn') as unknown as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     expect(send.title).toContain('选择远程 T3 项目');
+    expect(send.getAttribute('aria-label')).toContain('选择远程 T3 项目');
     const selector = root.querySelector('.t3c-remote-project') as unknown as HTMLSelectElement;
     expect(selector.hidden).toBe(false);
     await view.onClose();
@@ -704,20 +705,23 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.value = 'offline draft';
     draft.dispatchEvent(new FakeEvent('input') as unknown as Event);
 
-    const send = root.querySelector('[aria-label="发送消息"]') as unknown as HTMLButtonElement;
+    const send = root.querySelector('.t3c-send-btn') as unknown as HTMLButtonElement;
     const selector = root.querySelector('.t3c-remote-project') as unknown as HTMLSelectElement;
 
     manager.store.setConnection('connecting');
     expect(send.title).toContain('正在连接 T3 Code');
+    expect(send.getAttribute('aria-label')).toContain('正在连接 T3 Code');
     expect(selector.title).toContain('正在连接 T3 Code');
 
     manager.store.setConnection('reconnecting', undefined, '连接中断，正在重连...');
     expect(send.title).toContain('连接中断，正在重连');
+    expect(send.getAttribute('aria-label')).toContain('连接中断，正在重连');
     expect(selector.title).toContain('连接中断，正在重连');
 
     manager.store.setConnection('disconnected', undefined, 'RPC 连接已断开');
     expect(send.disabled).toBe(true);
     expect(send.title).toContain('连接已断开');
+    expect(send.getAttribute('aria-label')).toContain('连接已断开');
     expect(send.title).not.toContain('选择远程 T3 项目');
     expect(selector.disabled).toBe(true);
     expect(selector.title).toContain('连接已断开');
@@ -2213,6 +2217,74 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect((view as unknown as { activeTab: { uncertainCommandId?: string } }).activeTab.uncertainCommandId).toBeUndefined();
 
     await view.onClose();
+  });
+
+  it('keeps Composer controls and status banner aligned across sending, uncertain, verifying, and busy states', async () => {
+    const thread = makeThread({ threadId: 'ux006-thread', title: 'UX-006' });
+    const h = createRpcHarness({ threads: [thread], detail: {
+      thread,
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [],
+      contextUsage: { status: 'unknown' },
+      runIds: [],
+      lastSequence: 1,
+      synchronized: true,
+    } });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+    const state = h.view as unknown as {
+      activeTab: { submitting: boolean; busy: boolean; checking: boolean; uncertainCommandId?: string };
+      refreshControls: () => void;
+    };
+    const draft = h.root.querySelector('.t3c-textarea')!;
+    draft.value = 'pending draft';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const send = h.root.querySelector('.t3c-send-btn')!;
+    const stop = h.root.querySelector('.t3c-stop-btn')!;
+    const banner = h.root.querySelector('.t3c-banner')!;
+    const bannerText = h.root.querySelector('.t3c-banner-text')!;
+    const retry = h.root.querySelector('.t3c-banner-actions')!.querySelector('button')!;
+
+    state.activeTab.submitting = true;
+    state.activeTab.busy = true;
+    state.activeTab.checking = false;
+    state.activeTab.uncertainCommandId = undefined;
+    state.refreshControls();
+    expect(send.disabled).toBe(true);
+    expect(send.title).toContain('正在发送消息');
+    expect(send.getAttribute('aria-label')).toContain('正在发送消息');
+    expect(send.getAttribute('aria-busy')).toBe('true');
+    expect(draft.readOnly).toBe(true);
+    expect(banner.hidden).toBe(true);
+
+    state.activeTab.submitting = false;
+    state.activeTab.busy = false;
+    state.activeTab.uncertainCommandId = 'ux006-command';
+    state.refreshControls();
+    expect(send.title).toContain('待核对');
+    expect(send.getAttribute('aria-label')).toContain('待核对');
+    expect(bannerText.textContent).toContain('待确认');
+    expect(retry.hidden).toBe(false);
+    expect(retry.disabled).toBe(false);
+
+    state.activeTab.checking = true;
+    state.refreshControls();
+    expect(bannerText.textContent).toContain('正在核对');
+    expect(retry.hidden).toBe(true);
+    expect(retry.disabled).toBe(true);
+
+    state.activeTab.checking = false;
+    state.activeTab.uncertainCommandId = undefined;
+    state.activeTab.busy = true;
+    state.refreshControls();
+    expect(stop.hidden).toBe(false);
+    expect(stop.getAttribute('aria-label')).toContain('正在运行');
+    expect(stop.getAttribute('aria-busy')).toBe('true');
+    expect(banner.hidden).toBe(true);
+    await h.view.onClose();
   });
 
   it('exposes note reference toggle state and accessible name to assistive tech (#30)', async () => {
@@ -4164,6 +4236,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(bannerText).toContain('1 条上下文无法读取');
     expect(bannerText).not.toContain('预算');
     expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    expect(root.querySelector('.t3c-send-btn')!.getAttribute('aria-label')).toContain('无法读取');
     const chip = root.querySelector('.t3c-context-chip')!;
     expect(chip.textContent).toContain('不可用');
     expect(chip.title).toContain('无法读取');
@@ -4207,6 +4280,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     });
     expect(root.querySelector('.t3c-banner-text')?.textContent ?? '').not.toContain('预算');
     expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(true);
+    expect(root.querySelector('.t3c-send-btn')!.getAttribute('aria-label')).toContain('无法读取');
     await view.onClose();
   });
 

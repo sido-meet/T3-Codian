@@ -76,6 +76,7 @@ import {
   starterPrompts,
   truncateMiddleText,
   type ModelCatalogItem,
+  type ComposerActivity,
   type SessionGroupMode,
 } from './sidebar-model';
 
@@ -4726,9 +4727,19 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
+  private composerActivity(tab = this.activeTab): ComposerActivity {
+    if (tab.submitting) return 'submitting';
+    if (tab.uncertainCommandId && tab.checking) return 'verifying';
+    if (tab.uncertainCommandId) return 'uncertain';
+    if (tab.checking) return 'checking';
+    if (tab.busy) return 'busy';
+    return 'ready';
+  }
+
   private refreshBanner(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
+    const activity = this.composerActivity(tab);
     const safeLink = this.safeThreadLink(tab.thread);
     const displayError = this.storeState.connectionPhase === 'reconnecting'
       ? (this.storeState.connectionError ?? this.actionError)
@@ -4736,6 +4747,7 @@ export default class ObsidianT3CodeView extends ItemView {
     const banner = resolveStatusBanner({
       ready: this.ready,
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',
+      activity,
       error: displayError,
       threadError: tab.threadError,
       connectionPhase: this.storeState.connectionPhase,
@@ -4746,10 +4758,11 @@ export default class ObsidianT3CodeView extends ItemView {
     });
     this.bannerEl.hidden = banner === null;
     this.bannerSettingsBtn.hidden = !banner?.showSettings;
+    this.bannerRetryBtn.hidden = !banner?.showRetry;
+    this.bannerRetryBtn.disabled = true;
     if (banner) {
       this.bannerEl.setAttribute('data-tone', banner.tone);
       this.bannerTextEl.setText(banner.message);
-      this.bannerRetryBtn.hidden = !banner.showRetry;
       this.bannerRetryBtn.disabled = tab.checking || (tab.busy && this.ready && !tab.threadError);
       this.bannerLinkEl.hidden = !banner.link;
       if (banner.link) this.bannerLinkEl.href = banner.link;
@@ -4767,11 +4780,25 @@ export default class ObsidianT3CodeView extends ItemView {
     const contextBlocked = contextOverflow || contextUnavailable;
     const projectBlocked = this.remoteProjectSelectionRequired();
     const connectionBlocked = this.connectionBlockedReason();
+    const activity = this.composerActivity(tab);
+    const activityCopy: Record<ComposerActivity, { label: string; title: string; busy: boolean }> = {
+      ready: { label: '发送消息', title: '发送', busy: false },
+      submitting: { label: '正在发送消息', title: '正在发送消息，请稍候', busy: true },
+      uncertain: { label: '上一条消息待核对', title: '上一条消息待核对，请先核对', busy: false },
+      verifying: { label: '正在核对上一条消息', title: '正在核对上一条消息，请稍候', busy: true },
+      checking: { label: '正在读取会话', title: '正在读取会话，请稍候', busy: true },
+      busy: { label: 'Agent 正在运行', title: 'Agent 正在运行，可点击停止运行', busy: true },
+    };
+    const copy = activityCopy[activity];
     this.stopBtn.hidden = !canStop;
     this.stopBtn.disabled = !canStop;
+    this.stopBtn.setAttribute('aria-label', activity === 'busy' ? '停止运行：Agent 正在运行' : '停止运行');
+    this.stopBtn.title = activity === 'busy' ? '停止运行：Agent 正在运行' : '停止运行';
+    if (activity === 'busy') this.stopBtn.setAttribute('aria-busy', 'true');
+    else this.stopBtn.removeAttribute('aria-busy');
     this.sendBtn.hidden = !hasDraft || canStop;
     this.sendBtn.disabled = !this.ready || projectBlocked || tab.busy || tab.checking || Boolean(tab.uncertainCommandId) || !hasDraft || contextBlocked;
-    this.sendBtn.title = contextUnavailable
+    const sendTitle = contextUnavailable
       ? '本轮上下文有无法读取的条目，请先移除后再发送。'
       : contextOverflow
         ? '本轮上下文超出预算，请点击用量半圆管理引用。'
@@ -4779,8 +4806,13 @@ export default class ObsidianT3CodeView extends ItemView {
           ? connectionBlocked
           : projectBlocked
             ? '请先选择远程 T3 项目。'
-        : '发送';
+            : copy.title;
+    this.sendBtn.title = sendTitle;
+    this.sendBtn.setAttribute('aria-label', sendTitle === copy.title ? copy.label : `${copy.label}：${sendTitle}`);
+    if (copy.busy) this.sendBtn.setAttribute('aria-busy', 'true');
+    else this.sendBtn.removeAttribute('aria-busy');
     this.draftEl.readOnly = tab.submitting;
+    this.draftEl.setAttribute('aria-readonly', String(tab.submitting));
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
   }
 

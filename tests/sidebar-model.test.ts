@@ -221,6 +221,18 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     });
   });
 
+  it('distinguishes uncertain-write verification from a retryable uncertain write', () => {
+    expect(resolveStatusBanner({
+      ready: true,
+      checking: true,
+      hasUncertainDispatch: true,
+    })).toEqual({
+      tone: 'warning',
+      message: '正在核对上一条消息，请稍候…',
+      showRetry: false,
+    });
+  });
+
   it('formats elapsed runtime in MM:SS', () => {
     expect(formatElapsedMs(-100)).toBe('耗时 00:00');
     expect(formatElapsedMs(33_000)).toBe('耗时 00:33');
