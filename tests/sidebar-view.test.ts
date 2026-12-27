@@ -4463,6 +4463,92 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('offers a one-click cleanup for omitted context items and keeps other states intact', async () => {
+    const { view, root, defaultRpc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const tab = (view as unknown as {
+      activeTab: {
+        notes: unknown[];
+        contextPack?: {
+          [key: string]: unknown;
+          items: Array<{ status: string; [key: string]: unknown }>;
+          omittedCount: number;
+          truncatedCount: number;
+          unavailableCount: number;
+        };
+      };
+    }).activeTab;
+    tab.notes = [
+      { path: 'Notes/Included.md', name: 'Included.md', basename: 'Included', extension: 'md', stat: { mtime: 1, size: 10 } },
+      { path: 'Notes/Omitted.md', name: 'Omitted.md', basename: 'Omitted', extension: 'md', stat: { mtime: 1, size: 10 } },
+      { path: 'Notes/Truncated.md', name: 'Truncated.md', basename: 'Truncated', extension: 'md', stat: { mtime: 1, size: 10 } },
+      { path: 'Notes/Missing.md', name: 'Missing.md', basename: 'Missing', extension: 'md', stat: { mtime: 1, size: 10 } },
+    ] as never;
+    tab.contextPack = {
+      prompt: '', mode: 'explicit', scope: {}, budget: 100, estimatedTokens: 25,
+      items: [
+        { ref: { kind: 'attachment', path: 'Notes/Included.md' }, content: 'included', retrievalReason: ['explicit-attachment'], relations: [], trust: 'vault', chars: 8, originalChars: 8, estimatedTokens: 2, truncated: false, omitted: false, unavailable: false, status: 'included' },
+        { ref: { kind: 'attachment', path: 'Notes/Omitted.md' }, content: '', retrievalReason: ['explicit-attachment'], relations: [], trust: 'vault', chars: 0, originalChars: 20, estimatedTokens: 5, truncated: false, omitted: true, unavailable: false, status: 'omitted' },
+        { ref: { kind: 'attachment', path: 'Notes/Truncated.md' }, content: 'truncated', retrievalReason: ['explicit-attachment'], relations: [], trust: 'vault', chars: 10, originalChars: 20, estimatedTokens: 3, truncated: true, omitted: false, unavailable: false, status: 'truncated' },
+      ],
+      truncatedCount: 1, omittedCount: 1, unavailableCount: 0,
+    };
+    (view as unknown as { renderContextInspector: () => void }).renderContextInspector();
+
+    const cleanup = root.querySelector('.t3c-context-remove-omitted') as unknown as HTMLButtonElement;
+    expect(cleanup).not.toBeNull();
+    expect(cleanup.getAttribute('aria-label')).toContain('超限引用');
+    expect(root.querySelector('.t3c-context-alert')?.getAttribute('aria-label')).toContain('超出上限');
+    expect(root.querySelector('.t3c-context-alert')?.getAttribute('title')).toContain('超出上限');
+    expect(root.querySelector('.t3c-context-alert')?.getAttribute('aria-haspopup')).toBe('dialog');
+    (root.querySelector('.t3c-context-alert') as unknown as HTMLButtonElement).click();
+    expect(root.querySelector('.t3c-usage-popover')?.hidden).toBe(false);
+    const sendCallsBeforeCleanup = vi.mocked(defaultRpc.sendMessage).mock.calls.length;
+
+    tab.contextPack = {
+      ...tab.contextPack!,
+      items: [
+        ...tab.contextPack!.items,
+        { ref: { kind: 'attachment', path: 'Notes/Missing.md' }, content: '', retrievalReason: ['explicit-attachment'], relations: [], trust: 'vault', chars: 0, originalChars: 20, estimatedTokens: 0, truncated: false, omitted: false, unavailable: true, status: 'unavailable' },
+      ],
+      unavailableCount: 1,
+    };
+    (view as unknown as { renderContextInspector: () => void }).renderContextInspector();
+    const cleanupWithUnavailable = root.querySelector('.t3c-context-remove-omitted') as unknown as HTMLButtonElement;
+    cleanupWithUnavailable.click();
+    cleanupWithUnavailable.click();
+
+    expect((tab.notes as Array<{ path: string }>).map(item => item.path)).toEqual([
+      'Notes/Included.md',
+      'Notes/Truncated.md',
+      'Notes/Missing.md',
+    ]);
+    expect(tab.contextPack?.omittedCount).toBe(0);
+    expect(tab.contextPack?.truncatedCount).toBe(1);
+    expect(tab.contextPack?.unavailableCount).toBe(1);
+    expect(tab.contextPack?.items.map(item => item.status)).toEqual(['included', 'truncated', 'unavailable']);
+    expect(vi.mocked(defaultRpc.sendMessage).mock.calls.length).toBe(sendCallsBeforeCleanup);
+    expect(root.querySelector('.t3c-context-remove-omitted')).toBeNull();
+    await view.onClose();
+  });
+
+  it('does not render omitted cleanup when the Context Pack has no omitted items', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const tab = (view as unknown as { activeTab: { notes: unknown[]; contextPack?: unknown } }).activeTab;
+    tab.notes = [{ path: 'Notes/Included.md', name: 'Included.md', basename: 'Included', extension: 'md', stat: { mtime: 1, size: 10 } }] as never;
+    tab.contextPack = {
+      prompt: '', mode: 'explicit', scope: {}, budget: 100, estimatedTokens: 2,
+      items: [{ ref: { kind: 'attachment', path: 'Notes/Included.md' }, content: 'included', retrievalReason: ['explicit-attachment'], relations: [], trust: 'vault', chars: 8, originalChars: 8, estimatedTokens: 2, truncated: false, omitted: false, unavailable: false, status: 'included' }],
+      truncatedCount: 0, omittedCount: 0, unavailableCount: 0,
+    };
+    (view as unknown as { renderContextInspector: () => void }).renderContextInspector();
+    expect(root.querySelector('.t3c-context-remove-omitted')).toBeNull();
+    await view.onClose();
+  });
+
   it('discloses the bounded body-search range in @ mentions (#106)', async () => {
     const { view, root } = setupView();
     await view.onOpen();

@@ -867,7 +867,10 @@ export default class ObsidianT3CodeView extends ItemView {
     this.contextTrayEl = wrapper.createDiv({ cls: 't3c-context-tray' });
     this.contextTrayEl.hidden = true;
     this.contextInspectorEl = this.usagePopover.createDiv({ cls: 't3c-context-inspector' });
-    this.contextWarning = wrapper.createEl('button', { cls: 't3c-context-alert', attr: { type: 'button' } });
+    this.contextWarning = wrapper.createEl('button', {
+      cls: 't3c-context-alert',
+      attr: { type: 'button', 'aria-haspopup': 'dialog', 'aria-label': '上下文状态' },
+    });
     this.contextWarning.hidden = true;
     this.contextWarning.onclick = () => this.togglePopover('usage');
 
@@ -3847,6 +3850,10 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private removeContextItem(item: ContextItem): void {
     const tab = this.activeTab;
+    // Invalidate an in-flight pack build before changing its source set. Without
+    // this, a stale async build could finish after a manual removal and briefly
+    // restore the removed item until the debounced rebuild runs.
+    tab.contextBuildSeq += 1;
     tab.contextOrigin = 'manual';
     if (item.ref.kind === 'section' || item.ref.kind === 'block') {
       tab.anchoredRefs = tab.anchoredRefs.filter(ref => !(ref.path === item.ref.path
@@ -3869,6 +3876,23 @@ export default class ObsidianT3CodeView extends ItemView {
     this.renderAttachments();
     this.scheduleContextRefresh();
     this.scheduleSessionSnapshot();
+  }
+
+  private removeOmittedContextItems(): void {
+    const tab = this.activeTab;
+    const pack = tab.contextPack;
+    if (!pack || pack.omittedCount === 0) return;
+    const omitted = pack.items.filter(item => item.omitted);
+    if (omitted.length === 0) return;
+    for (const item of omitted) this.removeContextItem(item);
+    tab.contextPack = {
+      ...pack,
+      items: pack.items.filter(item => !item.omitted),
+      omittedCount: 0,
+    };
+    this.renderAttachments();
+    this.renderContextInspector();
+    this.refreshSendButton();
   }
 
   private bindCurrentNote(): void {
@@ -4059,7 +4083,15 @@ export default class ObsidianT3CodeView extends ItemView {
       || tab.knowledgeBinding.mode !== 'none';
     this.contextWarning.hidden = !pack || !(pack.truncatedCount || pack.unavailableCount || pack.omittedCount);
     if (!this.contextWarning.hidden) {
-      this.contextWarning.setText(pack?.unavailableCount ? '引用已失效，点击检查' : pack?.omittedCount ? '引用超出上限，点击检查' : '部分内容已截断，点击查看');
+      const warning = pack?.unavailableCount
+        ? '引用已失效，点击检查'
+        : pack?.omittedCount
+          ? '引用超出上限，点击检查'
+          : '部分内容已截断，点击查看';
+      this.contextWarning.setText(warning);
+      this.contextWarning.setAttribute('aria-label', `${warning}，打开上下文管理`);
+      this.contextWarning.title = `${warning}，点击打开上下文管理`;
+      this.contextWarning.setAttribute('title', this.contextWarning.title);
     }
     this.contextInspectorEl.empty();
     if (!pack && !tab.contextDirty && !hasContextSources) {
@@ -4208,10 +4240,18 @@ export default class ObsidianT3CodeView extends ItemView {
       });
     }
     if (pack && pack.omittedCount > 0) {
-      this.contextInspectorEl.createEl('p', {
-        cls: 't3c-context-warning',
-        text: `有 ${pack.omittedCount} 条上下文因预算被排除，发送已阻止。请移除条目或清空后重试。`,
+      const warning = this.contextInspectorEl.createDiv({ cls: 't3c-context-warning' });
+      warning.createSpan({ text: `有 ${pack.omittedCount} 条上下文因预算被排除，发送已阻止。请移除条目或清空后重试。` });
+      const cleanup = warning.createEl('button', {
+        cls: 't3c-context-remove-omitted',
+        text: '移除超限引用',
+        attr: {
+          type: 'button',
+          'aria-label': `移除 ${pack.omittedCount} 条超限引用`,
+          title: '只移除因预算超限而排除的引用，保留已包含内容',
+        },
       });
+      cleanup.onclick = () => this.removeOmittedContextItems();
     } else if (pack && pack.truncatedCount > 0) {
       this.contextInspectorEl.createEl('p', {
         cls: 't3c-context-warning',
