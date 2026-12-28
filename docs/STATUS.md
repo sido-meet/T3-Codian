@@ -1,5 +1,15 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-28 — fix/111-ci-timeout RPC-only 迁移
+
+- **工作树与备份**　已从最新 `main`（`b8c05db`，对应 `origin/main`）创建 `fix/111-ci-timeout-rpc-port`，路径为 `E:\Projects\T3-Codian-pr111-port`。旧 worktree `E:\Projects\T3-Codian-pr111` 的全部未提交差异已备份到 `E:\Projects\T3-Codian-pr111-uncommitted-2026-12-28.patch`，SHA-256 为 `07A175215261A2F1DB5E2CEB107CD13FB59F2817338640F7AF740423112DE8AE`，原 worktree 未被覆盖或删除。
+- **迁移内容**　按当前 RPC-only Bridge 重新实现旧 worktree 中仍有效的生命周期保护。关闭侧栏时先同步捕获最新草稿，再立即提升视图 revision 并并行释放 manager。历史线程刷新只在 RPC 处于 `connected-rpc` 阶段时执行，在 Vault 校验前后、RPC 返回后以及写入 Store 前检查视图当前性与连接 generation；过期结果不会写入 Store，也不会在连接建立期间触发二次 shell hydration。未确认写入重试在核查、重放和已提交刷新阶段检查当前标签与连接，关闭或切换后不会继续派发或清理新的 pending 记录。`retryFromBanner` 与 `send` 复用统一的当前性闭包。
+- **回归测试**　新增 11 条测试：侧栏 10 条覆盖 Vault 校验中的刷新、已开始读取的旧结果、关闭时草稿保存、`committed`、`thread-only`、`missing` 三种重试状态、线程订阅期间关闭后的刷新抑制以及连接就绪前的历史加载态；`T3BackendManager` 1 条覆盖连接未就绪时不发起线程刷新。测试按 TDD 先在旧代码上失败，再在迁移实现后通过。
+- **独立复审**　两轮独立只读复审结论均为 Go，未发现 blocker 或 major。首轮 minor（连接建立期间 `refreshThreads()` 可能经 `fetchShellSnapshot()` 直接写 Store）已通过仅在 `connected-rpc` 阶段刷新并在写入前复核连接阶段关闭；第二轮仅指出本状态记录未同步，已更新。
+- **自动验证**　`npm test` 通过 40 个测试文件、681 条测试。`npm run test:coverage` 通过，语句覆盖率 90.2%，分支覆盖率 83.42%。`npm run typecheck`、`npm run lint -- --max-warnings=0`、`npm run build`、`npm run scan:secrets`、`npm audit --omit=dev --audit-level=high` 和 `git diff --check` 均通过。生产包 `main.js` 为 294,754 字节，上限 294,912 字节。`lint:obsidian` 仍只有 `src/settings-tab.ts:6` 的既有设置搜索 warning。
+- **当前状态**　生产代码、回归测试、实施计划和本状态记录已完成并通过独立复审；待提交、推送和创建 PR（不合并）。
+- [实施计划](superpowers/plans/2026-12-28-session-refresh-race-port.md)
+
 # 2026-12-28 — UX-005 多标签键盘导航与当前标签定位
 
 - **进展**　已在 `fix/ux-005-tab-keyboard-navigation` 完成修复和本地验证。已按两轮审查意见补齐后台刷新、原生键盘激活和 Escape 冲突场景。独立只读复审结论为 Go，未发现 blocker 或 major，待提交和远程检查。

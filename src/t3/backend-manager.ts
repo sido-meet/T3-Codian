@@ -181,11 +181,16 @@ export class T3BackendManager {
     return providers;
   }
 
-  async refreshThreads(): Promise<CliThread[]> {
+  async refreshThreads(isCurrent?: () => boolean): Promise<CliThread[]> {
     const generation = this.connectionGeneration;
+    if (this.store.getSnapshot().connectionPhase !== 'connected-rpc' || (isCurrent && !isCurrent())) {
+      return this.store.getSnapshot().threads;
+    }
     const threads = await this.rpcBackend.listThreads('');
     this.assertCurrentGeneration(generation);
-    this.store.setThreads(threads);
+    if (this.store.getSnapshot().connectionPhase === 'connected-rpc' && (!isCurrent || isCurrent())) {
+      this.store.setThreads(threads);
+    }
     return threads;
   }
 
@@ -300,7 +305,10 @@ export class T3BackendManager {
    * Re-checks whether an uncertain RPC write already committed on the server before replaying
    * with the exact same `commandId` and `messageId`.
    */
-  async retryPendingDispatch(commandId: string): Promise<{ threadId: string; deduplicated: boolean }> {
+  async retryPendingDispatch(
+    commandId: string,
+    isCurrent?: () => boolean,
+  ): Promise<{ threadId: string; deduplicated: boolean }> {
     const pending = this.store.getSnapshot().pendingDispatches.get(commandId);
     if (!pending) {
       throw new Error('未找到需要重试的待确认发送记录。');
@@ -308,6 +316,7 @@ export class T3BackendManager {
     if (pending.status === 'sending') throw new Error('消息仍在发送中，请等待发送结果。');
     const generation = this.connectionGeneration;
     const assertIdentity = () => {
+      if (isCurrent && !isCurrent()) throw new LifecycleSupersededError();
       if (this.store.getSnapshot().connectionPhase !== 'connected-rpc') throw new Error(RPC_RETRY_REQUIRED);
       const current = this.rpcBackend.getConnectionIdentity();
       if (!current?.projectId || current.projectId !== pending.projectId
@@ -332,13 +341,15 @@ export class T3BackendManager {
       if (status === 'committed') {
         if (pending.token) this.store.clearPendingDispatchIfCurrent(pending.token);
         else this.store.clearPendingDispatch(commandId);
-        await this.refreshThreads().catch(() => undefined);
+        await this.refreshThreads(isCurrent).catch(() => undefined);
         return { threadId: pending.threadId, deduplicated: true };
       }
       if (status === 'unknown') {
         throw new Error('无法核对服务端消息状态，请稍后重试。');
       }
     }
+
+    if (isCurrent && !isCurrent()) throw new LifecycleSupersededError();
 
     const replayThreadId = status === 'missing' ? undefined : pending.threadId;
     const res = await this.executeSend(

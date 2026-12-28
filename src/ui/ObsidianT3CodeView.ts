@@ -551,8 +551,9 @@ export default class ObsidianT3CodeView extends ItemView {
   async onClose(): Promise<void> {
     this.closeMention(false);
     this.closeReplyPalette();
-    await this.flushSessionSnapshot();
+    const saving = this.flushSessionSnapshot();
     this.visible = false;
+    this.backendRevision++;
     this.openPopover = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
@@ -564,7 +565,8 @@ export default class ObsidianT3CodeView extends ItemView {
     for (const tab of this.tabs) this.abortTab(tab);
     for (const entry of this.rows.values()) this.disposeRow(entry);
     this.rows.clear();
-    await this.backendManager?.dispose();
+    const disposing = this.backendManager?.dispose();
+    await Promise.all([saving, disposing]);
   }
 
   /** Command entry point for session search (registered as an Obsidian command; users can bind a hotkey). */
@@ -2255,14 +2257,16 @@ export default class ObsidianT3CodeView extends ItemView {
     const rev = this.backendRevision;
     const tab = this.activeTab;
     const selectionRevision = tab.selectionRevision;
+    const isCurrent = () => this.visible && rev === this.backendRevision;
     if (!force && this.threadsLoaded) {
       this.renderSessionLists();
       return;
     }
     try {
       await this.resolveVaultPath();
-      const list = await this.ensureManager().refreshThreads();
-      if (!this.visible || rev !== this.backendRevision) return;
+      if (!isCurrent()) return;
+      const list = await this.ensureManager().refreshThreads(isCurrent);
+      if (!isCurrent() || !this.ready) return;
       this.cachedThreads = list;
       this.threadsLoaded = true;
       this.renderSessionLists();
@@ -3244,6 +3248,7 @@ export default class ObsidianT3CodeView extends ItemView {
     if (tab.checking) return;
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
+    const isCurrent = () => !this.isStaleTab(tab, rev, selectionRevision);
     if (tab.uncertainCommandId) {
       const cmdId = tab.uncertainCommandId;
       const manager = this.ensureManager();
@@ -3253,10 +3258,10 @@ export default class ObsidianT3CodeView extends ItemView {
         if (!this.ready || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') {
           await this.check(true, true);
         }
-        if (this.isStaleTab(tab, rev, selectionRevision)) return;
+        if (!isCurrent()) return;
         if (!this.ready || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') return;
-        const res = await manager.retryPendingDispatch(cmdId);
-        if (this.isStaleTab(tab, rev, selectionRevision)) return;
+        const res = await manager.retryPendingDispatch(cmdId, isCurrent);
+        if (!isCurrent()) return;
         const originalDraft = tab.uncertainDraft;
         const originalNotes = tab.uncertainNotes ?? [];
         tab.uncertainCommandId = undefined;
@@ -3276,9 +3281,10 @@ export default class ObsidianT3CodeView extends ItemView {
         this.scheduleContextRefresh();
         this.actionError = undefined;
         await this.attachThreadStream(tab, res.threadId, rev, selectionRevision);
-        void manager.refreshThreads().catch(() => undefined);
+        void manager.refreshThreads(isCurrent).catch(() => undefined);
       } catch (error) {
-        if (!this.isStaleTab(tab, rev, selectionRevision) && !manager.store.getSnapshot().pendingDispatches.has(cmdId)) {
+        if (!isCurrent()) return;
+        if (!manager.store.getSnapshot().pendingDispatches.has(cmdId)) {
           tab.uncertainCommandId = undefined;
           tab.uncertainDraft = undefined;
           tab.uncertainNotes = undefined;
@@ -3298,11 +3304,11 @@ export default class ObsidianT3CodeView extends ItemView {
       this.refreshControls();
       try {
         await this.attachThreadStream(tab, tab.threadId, rev, selectionRevision);
-        if (!this.isStaleTab(tab, rev, selectionRevision)) {
+        if (isCurrent()) {
           this.renderSessionLists();
         }
       } catch (error) {
-        if (this.isStaleTab(tab, rev, selectionRevision)) return;
+        if (!isCurrent()) return;
         tab.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
       } finally {
         if (rev === this.backendRevision) {
@@ -4324,8 +4330,9 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!this.ready || this.remoteProjectSelectionRequired() || tab.busy || tab.checking || tab.uncertainCommandId || !draft.trim()) return;
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
+    const isCurrent = () => !this.isStaleTab(tab, rev, selectionRevision);
     const pack = await this.rebuildContextPack(tab);
-    if (!pack || this.isStaleTab(tab, rev, selectionRevision) || !this.ready || tab.busy || tab.checking || tab.uncertainCommandId) return;
+    if (!pack || !isCurrent() || !this.ready || tab.busy || tab.checking || tab.uncertainCommandId) return;
     if (pack.unavailableCount > 0) {
       this.setActionError(`本轮有 ${pack.unavailableCount} 条上下文无法读取（可能已删除、重命名或读取失败）。请移除条目后再发送。`);
       return;
@@ -4348,11 +4355,11 @@ export default class ObsidianT3CodeView extends ItemView {
     const commandId = randomUUID();
     try {
       await this.resolveVaultPath();
-      if (this.isStaleTab(tab, rev, selectionRevision)) return;
+      if (!isCurrent()) return;
 
       if (tab.threadId && !tab.threadSub && this.storeState.capabilities.supportsStreaming) {
         await this.attachThreadStream(tab, tab.threadId, rev, selectionRevision, true);
-        if (this.isStaleTab(tab, rev, selectionRevision)) return;
+        if (!isCurrent()) return;
       }
 
       const wasNewThread = !tab.threadId;
@@ -4375,7 +4382,7 @@ export default class ObsidianT3CodeView extends ItemView {
         ...(runtimeMode ? { runtimeMode } : {}),
         ...(tab.thread?.runtimeMode ? { knownRuntimeMode: tab.thread.runtimeMode } : {}),
         onThreadReady: async createdThreadId => {
-          if (this.isStaleTab(tab, rev, selectionRevision)) return;
+          if (!isCurrent()) return;
           tab.threadId = createdThreadId;
           tab.sessionOrigin = 'existing';
           this.refreshControls();
@@ -4387,7 +4394,7 @@ export default class ObsidianT3CodeView extends ItemView {
           }
         },
       });
-      if (this.isStaleTab(tab, rev, selectionRevision)) return;
+      if (!isCurrent()) return;
       if (!wasNewThread && tab.knowledgeBinding.mode !== 'none') {
         void this.linkKnowledgeSessionForTab(tab, result.threadId, draft).catch(error => {
           this.setActionError(error instanceof Error ? error.message : '知识会话绑定保存失败。');
@@ -4416,9 +4423,9 @@ export default class ObsidianT3CodeView extends ItemView {
           await this.attachThreadStream(tab, result.threadId, rev, selectionRevision);
         }
       }
-      void manager.refreshThreads().catch(() => undefined);
+      void manager.refreshThreads(isCurrent).catch(() => undefined);
     } catch (error) {
-      if (this.isStaleTab(tab, rev, selectionRevision)) return;
+      if (!isCurrent()) return;
       tab.busy = false;
       tab.runStartedAt = undefined;
       if (error instanceof UncertainWriteError) {
