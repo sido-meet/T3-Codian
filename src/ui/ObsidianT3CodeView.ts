@@ -107,6 +107,33 @@ const mentionReasons = new Map(Object.entries({
   backlink: '反向链接', link: '出链',
 }));
 
+const APPROVAL_RISK_LABELS: Record<NonNullable<RuntimeRequestItem['risk']>, string> = {
+  low: '低风险',
+  medium: '中风险',
+  high: '高风险',
+};
+
+const APPROVAL_OPERATION_NOTES: Record<NonNullable<RuntimeRequestItem['operation']>, string> = {
+  read: '读取工作区内容',
+  write: '修改或删除工作区文件',
+  network: '访问网络或传输数据',
+  execute: '执行命令或脚本',
+  other: '执行运行时操作',
+};
+
+function approvalRiskLabel(risk: RuntimeRequestItem['risk']): string {
+  return risk ? APPROVAL_RISK_LABELS[risk] : '待评估风险';
+}
+
+function approvalRiskNote(operation: RuntimeRequestItem['operation']): string {
+  return operation ? APPROVAL_OPERATION_NOTES[operation] : '执行运行时操作';
+}
+
+function approvalRiskDescriptionId(requestId: string): string {
+  const safeId = requestId.replace(/[^a-zA-Z0-9_-]/g, '-');
+  return `t3c-approval-risk-${safeId || 'request'}`;
+}
+
 function mentionReason(reason: string): string {
   const [key, ...values] = reason.split(':');
   const label = mentionReasons.get(key);
@@ -4489,13 +4516,30 @@ export default class ObsidianT3CodeView extends ItemView {
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
     for (const req of pending) {
-      const card = this.approvalAreaEl.createDiv({ cls: 't3c-approval-card', attr: { role: 'region', 'aria-label': '待确认审批' } });
-      card.createEl('strong', { cls: 't3c-approval-title', text: req.title ?? '需要运行审批' });
+      const riskLabel = approvalRiskLabel(req.risk);
+      const riskDescriptionId = approvalRiskDescriptionId(req.id);
+      const title = req.title ?? '需要运行审批';
+      const card = this.approvalAreaEl.createDiv({
+        cls: 't3c-approval-card',
+        attr: {
+          role: 'region',
+          tabindex: '0',
+          'aria-label': `待确认审批：${title}，${riskLabel}`,
+          'aria-describedby': riskDescriptionId,
+          'aria-keyshortcuts': 'Enter Escape',
+        },
+      });
+      card.createEl('strong', { cls: 't3c-approval-title', text: title });
       const meta = card.createDiv({ cls: 't3c-approval-meta' });
       if (req.toolName) meta.createSpan({ text: `工具：${redactSensitiveText(req.toolName)}` });
       if (req.operation) meta.createSpan({ text: `操作：${req.operation}` });
-      if (req.risk) meta.createSpan({ cls: `is-risk-${req.risk}`, text: `风险：${req.risk}` });
+      if (req.risk) meta.createSpan({ cls: `is-risk-${req.risk} t3c-approval-risk-label`, text: riskLabel });
       if (req.cwd) meta.createSpan({ text: `工作区：${redactSensitiveText(req.cwd)}` });
+      card.createEl('p', {
+        cls: 't3c-approval-risk-note',
+        attr: { id: riskDescriptionId },
+        text: `${riskLabel}：${approvalRiskNote(req.operation)}`,
+      });
       if (req.command) {
         card.createEl('code', { cls: 't3c-approval-cmd', text: redactSensitiveText(req.command) });
       } else if (req.detail) {
@@ -4563,12 +4607,40 @@ export default class ObsidianT3CodeView extends ItemView {
           }
         }
       };
-      const acceptBtn = actions.createEl('button', { text: '允许一次', type: 'button' });
+      card.onkeydown = event => {
+        if (!isPlainNavigationKey(event)) return;
+        if (event.target !== card) return;
+        if (event.key !== 'Enter' && event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        void respond(event.key === 'Enter' ? 'accept' : 'decline');
+      };
+      const acceptBtn = actions.createEl('button', {
+        text: '允许一次',
+        type: 'button',
+        attr: {
+          'aria-keyshortcuts': 'Enter',
+          'aria-label': '允许一次（Enter）',
+          title: '允许这次操作（Enter）',
+        },
+      });
       acceptBtn.onclick = () => { acceptBtn.disabled = true; void respond('accept'); };
       acceptBtn.addClass('t3c-solid-btn');
-      const acceptSessionBtn = actions.createEl('button', { text: '本会话允许', type: 'button' });
+      const acceptSessionBtn = actions.createEl('button', {
+        text: '本会话允许',
+        type: 'button',
+        attr: { 'aria-label': '本会话允许' },
+      });
       acceptSessionBtn.onclick = () => { acceptSessionBtn.disabled = true; void respond('acceptForSession'); };
-      const declineBtn = actions.createEl('button', { text: '拒绝', type: 'button' });
+      const declineBtn = actions.createEl('button', {
+        text: '拒绝',
+        type: 'button',
+        attr: {
+          'aria-keyshortcuts': 'Escape',
+          'aria-label': '拒绝（Escape）',
+          title: '拒绝这次操作（Escape）',
+        },
+      });
       declineBtn.onclick = () => { declineBtn.disabled = true; void respond('decline'); };
     }
   }

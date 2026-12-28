@@ -4433,6 +4433,66 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await h.view.onClose();
   });
 
+  it('explains approval risk and supports safe keyboard defaults', async () => {
+    const thread = makeThread({ threadId: 'th-approval-keyboard', status: 'waiting', pendingRequestCount: 1 });
+    const detail: ThreadDetail = {
+      thread,
+      messages: [],
+      turnItems: [],
+      runtimeRequests: [{
+        id: 'req-keyboard',
+        threadId: thread.threadId,
+        kind: 'command',
+        status: 'pending',
+        title: '删除生成文件',
+        command: 'rm -f build/output.md',
+        operation: 'write',
+        risk: 'high',
+        supportsFeedback: true,
+      }],
+      contextUsage: { status: 'unknown' },
+      runIds: [],
+      lastSequence: 1,
+      synchronized: true,
+    };
+    const h = createRpcHarness({ threads: [thread], detail });
+    const respond = vi.fn(async () => undefined);
+    h.rpc.respondRuntimeRequest = respond as never;
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread: (thread?: CliThread) => Promise<void> }).switchThread(thread);
+    await flush();
+
+    const card = h.root.querySelector('.t3c-approval-card')!;
+    expect(card.getAttribute('tabindex')).toBe('0');
+    expect(card.getAttribute('aria-label')).toContain('高风险');
+    expect(h.root.querySelector('.t3c-approval-risk-label')?.textContent).toBe('高风险');
+    expect(h.root.querySelector('.t3c-approval-risk-note')?.textContent).toContain('修改或删除');
+    const allowOnce = h.root.querySelector('.t3c-approval-actions')!.querySelector('button')!;
+    expect(allowOnce.getAttribute('aria-keyshortcuts')).toContain('Enter');
+
+    card.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', target: allowOnce }));
+    await flush();
+    expect(respond).not.toHaveBeenCalled();
+
+    card.focus();
+    card.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', target: card }));
+    await flush();
+    expect(respond).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-keyboard', decision: 'accept' }));
+
+    const feedback = h.root.querySelector('.t3c-approval-feedback')!;
+    feedback.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', target: feedback }));
+    await flush();
+    expect(respond).toHaveBeenCalledTimes(1);
+
+    const rebuiltCard = h.root.querySelector('.t3c-approval-card')!;
+    rebuiltCard.focus();
+    rebuiltCard.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', target: rebuiltCard }));
+    await flush();
+    expect(respond).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-keyboard', decision: 'decline' }));
+    await h.view.onClose();
+  });
+
   it('keeps context clearing available before Context Pack generation (#104)', async () => {
     const { view, root } = setupView();
     await view.onOpen();

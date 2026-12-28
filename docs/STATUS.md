@@ -25,6 +25,15 @@
 - **实施计划**　[2026-12-28-ux-007-context-cleanup.md](superpowers/plans/2026-12-28-ux-007-context-cleanup.md)
 - **验证**　新增 2 条侧栏回归测试，覆盖快速移除、无障碍属性、usage 弹层打开、重复点击安全性、非 `omitted` 状态保留和无超限条目时隐藏动作。全量 40 个测试文件、669 个测试通过，语句覆盖率 90.02%，分支覆盖率 83.28%。类型检查、严格 lint、生产构建、Obsidian lint、密钥扫描、生产依赖审计和差异检查均通过。生产包 293,514 字节，上限 294,912 字节。独立复审发现的文档状态和测试边界问题已修复，结论为 Go，未发现 blocker 或 major。
 
+# 2026-12-28 — UX-008 审批卡片风险与键盘安全
+
+- **状态**　已完成红测、实现、完整工程门禁和独立只读复审，待提交 PR。
+- **问题**　审批卡片把风险直接显示为英文枚举，缺少操作后果说明和键盘确认入口。卡片只有区域角色，用户在窄栏或键盘场景下难以判断风险，也无法快速完成安全默认动作。
+- **实现**　风险显示为“低风险 / 中风险 / 高风险”，并按读取、写入、网络、执行和其他操作提供后果说明。卡片新增稳定的 `aria-label`、`aria-describedby`、`tabindex=0` 和 `aria-keyshortcuts`。普通 Enter 触发“允许一次”，Escape 触发拒绝，拒绝原因输入框中的 Enter 保留输入语义。按钮补充快捷键提示和无障碍名称，复用现有审批响应幂等锁。
+- **测试**　新增 `explains approval risk and supports safe keyboard defaults` 回归用例，先验证生产代码缺少 `tabindex` 时失败，再验证风险文案、卡片焦点上的 Enter/Escape、按钮事件不覆盖原生语义、输入框 Enter 隔离和单次 RPC 响应。全量 40 个测试文件、670 个测试通过，覆盖率为 90.14% statements / 83.36% branches。类型检查、严格 lint、生产构建、密钥扫描、生产依赖审计和 `git diff --check` 均通过。生产包 294,559 字节，上限 294,912 字节。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。
+- **独立复审**　只读复审结论为 Go，未发现 blocker 或 major。复审确认审批幂等锁、连接代数检查、失败回显、`supportsFeedback` 语义和键盘事件边界均保持不变。
+- **计划**　[2026-12-28-ux-008-approval-card-safety.md](superpowers/plans/2026-12-28-ux-008-approval-card-safety.md)
+
 # 2026-12-28 — UX-004 会话来源视觉区分
 
 - **状态**：[PR #119](https://github.com/sido-meet/T3-Codian/pull/119) 的 `f687706` 已通过全部三项远程检查。
