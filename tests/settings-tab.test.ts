@@ -29,122 +29,65 @@ function setupTab(initial: Partial<Settings> = {}) {
   return { app, plugin, tab, saveDataSpy };
 }
 
-describe('SettingsTab pairing feedback (#19)', () => {
+describe('SettingsTab RPC-only bridge', () => {
   beforeEach(() => {
     MockSetting.records = [];
     MockNotice.messages = [];
   });
 
-  it('refuses misleading RPC-connected notice in CLI-only mode and clears pairing input without persisting secrets', async () => {
-    const { plugin, tab, saveDataSpy } = setupTab({ backendPreference: 'cli' });
-    const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockResolvedValue(undefined as never);
-
-    tab.display();
-    const pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'));
-    expect(pairingSetting).toBeDefined();
-    expect(pairingSetting!.desc).toContain('仅使用 CLI 模式');
-
-    const input = pairingSetting!.textInputs[0]!;
-    const button = pairingSetting!.buttons[0]!;
-    input.triggerChange('secret-test-code');
-    await button.triggerClick();
-
-    expect(pairSpy).not.toHaveBeenCalled();
-    expect(input.value).toBe('');
-    expect(MockNotice.messages.some(m => m.includes('已切换至 RPC'))).toBe(false);
-    expect(MockNotice.messages.some(m => m.includes('仅使用 CLI 模式'))).toBe(true);
-    expect(saveDataSpy).not.toHaveBeenCalled();
-  });
-
-  it('omits deprecated workspace binding and high-risk Vault lock settings', () => {
+  it('describes the RPC bridge and keeps CLI only for discovery and authentication', () => {
     const { tab } = setupTab();
     tab.display();
-    expect(MockSetting.records.some(record => record.name.includes('T3 项目目录'))).toBe(false);
-    expect(MockSetting.records.some(record => record.name.includes('T3 项目 ID'))).toBe(false);
-    expect(MockSetting.records.some(record => record.name.includes('非「需要审批」'))).toBe(false);
+    const connection = MockSetting.records.find(record => record.name === '连接方式');
+    expect(connection?.desc).toContain('只通过 WebSocket RPC');
+    expect(MockSetting.records.some(record => record.name === '后端连接模式')).toBe(false);
+    expect(MockSetting.records.some(record => record.name.includes('CLI 降级'))).toBe(false);
   });
 
-  it('reports RPC connected vs CLI fallback honestly in auto mode without persisting pairing codes', async () => {
-    const { plugin, tab, saveDataSpy } = setupTab({ backendPreference: 'auto' });
-    const pairSpy = vi.spyOn(plugin, 'pairWithCode');
-
-    // Case 1: auto mode, pairing succeeds and RPC connects
-    pairSpy.mockResolvedValueOnce({ mode: 'rpc' } as never);
+  it('pairs through RPC, clears the one-time input, and never persists the pairing secret', async () => {
+    const { plugin, tab, saveDataSpy } = setupTab();
+    const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockResolvedValue({ mode: 'rpc' });
     tab.display();
-    let pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'))!;
-    pairingSetting.textInputs[0]!.triggerChange('code-rpc-ok');
+    const pairingSetting = MockSetting.records.find(record => record.name.includes('配对码'))!;
+    pairingSetting.textInputs[0]!.triggerChange('secret-test-code');
     await pairingSetting.buttons[0]!.triggerClick();
 
-    expect(pairSpy).toHaveBeenCalledWith('code-rpc-ok');
+    expect(pairSpy).toHaveBeenCalledWith('secret-test-code');
     expect(pairingSetting.textInputs[0]!.value).toBe('');
-    expect(MockNotice.messages.at(-1)).toBe('配对成功，已切换至 RPC 实时模式。');
-    expect(saveDataSpy).not.toHaveBeenCalled();
-
-    // Case 2: auto mode, token exchange succeeds but RPC unavailable -> CLI fallback notice
-    pairSpy.mockResolvedValueOnce({ mode: 'cli', fallbackReason: 'WebSocket 不可达' } as never);
-    pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'))!;
-    pairingSetting.textInputs[0]!.triggerChange('code-cli-fallback');
-    await pairingSetting.buttons[0]!.triggerClick();
-
-    expect(pairingSetting.textInputs[0]!.value).toBe('');
-    expect(MockNotice.messages.at(-1)).not.toContain('已切换至 RPC');
-    expect(MockNotice.messages.at(-1)).toContain('CLI 降级模式');
-    expect(MockNotice.messages.at(-1)).toContain('WebSocket 不可达');
+    expect(MockNotice.messages.at(-1)).toBe('配对成功，已连接 T3 Code。');
     expect(saveDataSpy).not.toHaveBeenCalled();
   });
 
-  it('adopts paired remote origins and requires RPC mode for remote https server URLs', async () => {
-    const { plugin, saveDataSpy } = setupTab({ backendPreference: 'cli', serverUrl: '' });
+  it('adopts a remote pairing origin without creating a backend mode setting', async () => {
+    const { plugin, saveDataSpy } = setupTab();
     await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
     expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
-    expect(plugin.settings.backendPreference).toBe('auto');
+    expect('backendPreference' in plugin.settings).toBe(false);
     expect(saveDataSpy).toHaveBeenCalled();
+  });
 
-    const auto = setupTab({ backendPreference: 'auto' });
-    auto.tab.display();
-    const urlSetting = MockSetting.records.find(r => r.name.includes('T3 服务地址'))!;
-    const saveSetting = MockSetting.records.find(r => r.buttons.some(b => b.text === '保存设置'))!;
+  it('accepts HTTPS remote service URLs and rejects insecure remote URLs', async () => {
+    const { plugin, tab } = setupTab();
+    tab.display();
+    const urlSetting = MockSetting.records.find(record => record.name.includes('T3 服务地址'))!;
+    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
+
     urlSetting.textInputs[0]!.triggerChange('http://host.tailnet.ts.net:8443');
     await saveSetting.buttons[0]!.triggerClick();
-    expect(auto.plugin.settings.serverUrl).toBe('');
+    expect(plugin.settings.serverUrl).toBe('');
     expect(MockNotice.messages.at(-1)).toContain('HTTPS');
 
     urlSetting.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443');
     await saveSetting.buttons[0]!.triggerClick();
-    expect(auto.plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
     expect(MockNotice.messages.at(-1)).toBe('T3-Codian 设置已保存。');
-
-    const cli = setupTab({ backendPreference: 'cli' });
-    cli.tab.display();
-    const cliUrl = MockSetting.records.find(r => r.name.includes('T3 服务地址'))!;
-    const cliSave = MockSetting.records.find(r => r.buttons.some(b => b.text === '保存设置'))!;
-    cliUrl.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443');
-    await cliSave.buttons[0]!.triggerClick();
-    expect(cli.plugin.settings.serverUrl).toBe('');
-    expect(MockNotice.messages.at(-1)).toContain('必须使用 RPC 模式');
   });
 
-  it('accepts remote pairing URLs in CLI-only mode and rejects insecure ones before calling the plugin', async () => {
-    const { plugin, tab } = setupTab({ backendPreference: 'cli' });
-    const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockImplementation(async () => {
-      await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
-      return { mode: 'rpc' } as never;
-    });
+  it('rejects insecure pairing URLs before invoking the plugin', async () => {
+    const { plugin, tab } = setupTab();
+    const pairSpy = vi.spyOn(plugin, 'pairWithCode').mockResolvedValue({ mode: 'rpc' });
     tab.display();
-    let pairingSetting = MockSetting.records.find(r => r.name.includes('配对码'))!;
-    pairingSetting.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443/pair#token=PAIRCODE2345');
-    await pairingSetting.buttons[0]!.triggerClick();
-    expect(pairSpy).toHaveBeenCalledWith('https://host.tailnet.ts.net:8443/pair#token=PAIRCODE2345');
-    expect(MockNotice.messages.at(-1)).toContain('已保存远程服务地址并切换至 RPC');
-
-    // The form reloads after pairing so a later save keeps the adopted origin instead of stale fields.
-    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
-    expect(plugin.settings.backendPreference).toBe('auto');
-    const refreshedUrl = MockSetting.records.filter(r => r.name.includes('T3 服务地址')).at(-1)!;
-    expect(refreshedUrl.textInputs[0]!.value).toBe('https://host.tailnet.ts.net:8443');
-
-    pairSpy.mockClear();
-    pairingSetting = MockSetting.records.filter(r => r.name.includes('配对码')).at(-1)!;
+    const pairingSetting = MockSetting.records.find(record => record.name.includes('配对码'))!;
     pairingSetting.textInputs[0]!.triggerChange('http://host.tailnet.ts.net:8443/pair#token=PAIRCODE2345');
     await pairingSetting.buttons[0]!.triggerClick();
     expect(pairSpy).not.toHaveBeenCalled();

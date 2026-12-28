@@ -14,20 +14,12 @@ export class SettingsTab extends PluginSettingTab {
       model,
       modelPresets,
       serverUrl,
-      backendPreference,
     } = this.plugin.settings;
     let pairingCode = '';
 
     new Setting(this.containerEl)
-      .setName('后端连接模式')
-      .setDesc('默认优先通过 WebSocket RPC 连接本地 T3 Code Server；无服务或协议不兼容时自动降级为 CLI。')
-      .addDropdown(dropdown => dropdown
-        .addOption('auto', 'RPC 优先 + CLI 降级（推荐）')
-        .addOption('cli', '仅使用 CLI 模式')
-        .setValue(backendPreference)
-        .onChange(value => {
-          backendPreference = value === 'cli' ? 'cli' : 'auto';
-        }));
+      .setName('连接方式')
+      .setDesc('T3-Codian 只通过 WebSocket RPC 连接已经运行的 T3 Code。CLI 仅用于本机服务发现和短期鉴权。');
     new Setting(this.containerEl)
       .setName('T3 服务地址（可选）')
       .setDesc('留空时自动读取本地 T3 Code 运行时；本机回环可填 http://127.0.0.1:3773；远程主机必须使用 https://（如 Tailscale Serve 地址），并在下方用配对 URL 或一次性配对码授权。')
@@ -42,15 +34,12 @@ export class SettingsTab extends PluginSettingTab {
       .setName('默认模型')
       .addText(text => text.setValue(model).onChange(value => { model = value; }));
     new Setting(this.containerEl)
-      .setName('CLI 降级模型预设')
-      .setDesc('仅在 CLI 降级模式下使用，每行填写 Provider 实例 ID | 模型 | 可选 CLI 参数，例如 codex | gpt-6-astra | reasoningEffort=high。')
+      .setName('本地模型预设')
+      .setDesc('连接前用于显示默认模型的可选预设，每行填写 Provider 实例 ID | 模型 | 可选参数。')
       .addTextArea(text => text.setValue(modelPresets).onChange(value => { modelPresets = value; }));
     new Setting(this.containerEl).addButton(button => button.setButtonText('保存设置').onClick(async () => {
       try {
         const normalizedServerUrl = serverUrl.trim() ? validateServerOrigin(serverUrl) : '';
-        if (normalizedServerUrl && !isLoopbackOrigin(normalizedServerUrl) && backendPreference === 'cli') {
-          throw new Error('远程 T3 Code 地址必须使用 RPC 模式，请将「后端连接模式」设为「RPC 优先 + CLI 降级」。');
-        }
         serverUrl = normalizedServerUrl;
         await this.plugin.updateSettings({
           cliPath: cliPath.trim(),
@@ -58,7 +47,6 @@ export class SettingsTab extends PluginSettingTab {
           model,
           modelPresets,
           serverUrl,
-          backendPreference,
         });
         new Notice('T3-Codian 设置已保存。');
       } catch (error) {
@@ -70,7 +58,7 @@ export class SettingsTab extends PluginSettingTab {
     let pairingInput: { setValue(v: string): unknown } | undefined;
     new Setting(this.containerEl)
       .setName('手动一次性配对码（仅内存有效）')
-      .setDesc('支持 12 位一次性配对码、t3 pair 生成的配对 URL 或 t3code://pair 链接（远程配对成功后保存 HTTPS 服务地址并切换到 RPC 模式）；凭据仅存内存，不会写入配置或 Vault。仅使用 CLI 模式下普通配对码无法切换 RPC（远程配对 URL 除外）。')
+      .setDesc('支持 12 位一次性配对码、t3 pair 生成的配对 URL 或 t3code://pair 链接。远程配对成功后保存 HTTPS 服务地址，凭据仅存内存，不会写入配置或 Vault。')
       .addText(text => {
         pairingInput = text;
         text.inputEl.type = 'password';
@@ -92,22 +80,15 @@ export class SettingsTab extends PluginSettingTab {
           new Notice(redactSensitiveText(error instanceof Error ? error.message : '配对码或配对 URL 无效。'));
           return;
         }
-        if ((backendPreference === 'cli' || this.plugin.settings.backendPreference === 'cli') && !remotePairing) {
-          new Notice('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
-          return;
-        }
         button.setDisabled(true);
         try {
           const result = await this.plugin.pairWithCode(rawInput);
           if (result.mode === 'rpc') {
-            new Notice(remotePairing ? '配对成功，已保存远程服务地址并切换至 RPC 实时模式。' : '配对成功，已切换至 RPC 实时模式。');
-            // Reload the form so locally captured serverUrl/backendPreference do not
+            new Notice(remotePairing ? '配对成功，已保存远程服务地址并连接 T3 Code。' : '配对成功，已连接 T3 Code。');
+            // Reload the form so locally captured serverUrl values do not
             // overwrite the origin adopted during pairing when the user saves later.
             this.display();
             return;
-          } else {
-            const detail = result.fallbackReason ? `（${result.fallbackReason}）` : '';
-            new Notice(`配对凭据已存入内存，但当前仍处于 CLI 降级模式${detail}。`);
           }
         } catch (error) {
           const msg = redactSensitiveText(error instanceof Error ? error.message : '配对失败。');

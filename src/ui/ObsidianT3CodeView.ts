@@ -1,6 +1,5 @@
 import { updateUsageGauge } from './usage-gauge';
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { Component, FileSystemAdapter, ItemView, MarkdownView, Menu, Notice, setIcon } from 'obsidian';
 import type { Editor, TFile, WorkspaceLeaf } from 'obsidian';
@@ -39,15 +38,16 @@ import {
 import { configuredModels } from '../settings';
 import { redactSensitiveText } from '../t3/auth';
 import {
-  CLI_BACKEND_CAPABILITIES,
+  DISCONNECTED_RPC_CAPABILITIES,
   type BackendModelSelection,
   type ContextUsageSnapshot,
-  type OlderSettledPage,
   type RuntimeRequestItem,
   type ThreadDetail,
   type TurnItemSummary,
 } from '../t3/backend';
 import { T3BackendManager } from '../t3/backend-manager';
+import { LifecycleSupersededError } from '../t3/lifecycle';
+import { resolveAccessibleWorkspacePath } from '../t3/workspace';
 import type { CliThread, ModelSelection } from '../t3/cli';
 import { isLoopbackOrigin, isRemoteServerUrl } from '../t3/remote';
 import { UncertainWriteError } from '../t3/rpc-backend';
@@ -76,6 +76,7 @@ import {
   starterPrompts,
   truncateMiddleText,
   type ModelCatalogItem,
+  type ComposerActivity,
   type SessionGroupMode,
 } from './sidebar-model';
 
@@ -100,9 +101,65 @@ const CONTEXT_MODES: ReadonlyArray<{ id: ContextMode; label: string; description
 ];
 const MAX_RELATED_CONTEXT = 8;
 
+const mentionReasons = new Map(Object.entries({
+  recent: '最近访问', 'exact-name': '名称完全匹配', name: '名称', path: '路径', alias: '别名',
+  tag: '标签', heading: '标题', property: '属性', body: '正文', section: '标题', block: '块',
+  backlink: '反向链接', link: '出链',
+}));
+
+const APPROVAL_RISK_LABELS: Record<NonNullable<RuntimeRequestItem['risk']>, string> = {
+  low: '低风险',
+  medium: '中风险',
+  high: '高风险',
+};
+
+const APPROVAL_OPERATION_NOTES: Record<NonNullable<RuntimeRequestItem['operation']>, string> = {
+  read: '读取工作区内容',
+  write: '修改或删除工作区文件',
+  network: '访问网络或传输数据',
+  execute: '执行命令或脚本',
+  other: '执行运行时操作',
+};
+
+function approvalRiskLabel(risk: RuntimeRequestItem['risk']): string {
+  return risk ? APPROVAL_RISK_LABELS[risk] : '待评估风险';
+}
+
+function approvalRiskNote(operation: RuntimeRequestItem['operation']): string {
+  return operation ? APPROVAL_OPERATION_NOTES[operation] : '执行运行时操作';
+}
+
+function approvalRiskDescriptionId(requestId: string): string {
+  const safeId = requestId.replace(/[^a-zA-Z0-9_-]/g, '-');
+  return `t3c-approval-risk-${safeId || 'request'}`;
+}
+
+function mentionReason(reason: string): string {
+  const [key, ...values] = reason.split(':');
+  const label = mentionReasons.get(key);
+  return label ? label + (values.length ? '：' + values.join(':') : '') : reason;
+}
 function promptTitle(prompt: string): string {
   const firstLine = prompt.split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
   return Array.from(firstLine.replace(/\s+/g, ' ')).slice(0, 80).join('') || '新会话';
+}
+
+function isPlainNavigationKey(event: KeyboardEvent): boolean {
+  return !event.defaultPrevented && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+function tabNavigationIndex(event: KeyboardEvent, index: number, count: number, axis: 'horizontal' | 'vertical'): number | undefined {
+  if (!isPlainNavigationKey(event)) return;
+  if (index < 0 || index >= count) return;
+  let target: number;
+  if (event.key === 'Home') target = 0;
+  else if (event.key === 'End') target = count - 1;
+  else if (event.key === (axis === 'horizontal' ? 'ArrowRight' : 'ArrowDown')) target = (index + 1) % count;
+  else if (event.key === (axis === 'horizontal' ? 'ArrowLeft' : 'ArrowUp')) target = (index + count - 1) % count;
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+  return target;
 }
 
 function isMarkdownFile(file: unknown): file is TFile {
@@ -154,6 +211,7 @@ interface SidebarTab {
   ignoredSelection?: string;
   contextMode: ContextMode;
   contextOrigin: 'global-default' | 'restored' | 'manual';
+  sessionOrigin: 'new' | 'restored' | 'existing';
   relationDepth: 1 | 2;
   excludedContextPaths: Set<string>;
   contextPack?: ContextPack;
@@ -237,7 +295,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private lastTabBadgesSig?: string;
   private lastSessionListSig?: string;
   private lastModelIconSig?: string;
-  private olderLoading = false;
+  private olderRequest?: symbol;
   private olderError?: string;
   private expandedTurnItems = new Set<string>();
   private mentionOpen = false;
@@ -253,8 +311,9 @@ export default class ObsidianT3CodeView extends ItemView {
   private storeUnsub?: () => void;
   private storeState: T3StoreState = {
     connectionPhase: 'idle',
-    capabilities: { ...CLI_BACKEND_CAPABILITIES },
+    capabilities: { ...DISCONNECTED_RPC_CAPABILITIES },
     providers: [],
+    remoteProjects: [],
     threads: [],
     activeThreadDetails: new Map(),
     pendingDispatches: new Map(),
@@ -304,13 +363,24 @@ export default class ObsidianT3CodeView extends ItemView {
   private bannerRetryBtn!: HTMLButtonElement;
   private bannerSettingsBtn!: HTMLButtonElement;
   private bannerLinkEl!: HTMLAnchorElement;
+  private remoteProjectEl!: HTMLSelectElement;
+  private remoteProjectErrorEl!: HTMLElement;
+  private remoteProjectErrorTextEl!: HTMLElement;
+  private remoteProjectRetryBtn!: HTMLButtonElement;
+  private remoteProjectErrorId?: string;
+  private remoteProjectErrorMessage?: string;
+  private remoteProjectSelectionSeq = 0;
+  private remoteProjectSwitching = false;
+  private remoteProjectSwitchingId?: string;
 
   private replyPaletteEl!: HTMLElement;
   private replySearchEl!: HTMLInputElement;
   private replyListEl!: HTMLElement;
+  private replyCountEl!: HTMLElement;
   private replyPreviewMetaEl!: HTMLElement;
   private replyPreviewBodyEl!: HTMLElement;
   private replyInsertBtn!: HTMLButtonElement;
+  private replyCopyBtn!: HTMLButtonElement;
   private replyPaletteOpen = false;
   private replyItems: HistoryReplyItem[] = [];
   private replyFiltered: HistoryReplyItem[] = [];
@@ -318,6 +388,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private replyTarget?: ReplyTarget;
   private replyLoadSeq = 0;
   private replyPreviewSeq = 0;
+  private pendingApprovalResponses = new Set<string>();
   private replyPreviewComp?: Component;
 
   private contextTrayEl!: HTMLElement;
@@ -387,6 +458,7 @@ export default class ObsidianT3CodeView extends ItemView {
     includeCurrentNote?: boolean;
     contextMode?: ContextMode;
     contextOrigin?: SidebarTab['contextOrigin'];
+    sessionOrigin?: SidebarTab['sessionOrigin'];
     relationDepth?: 1 | 2;
     knowledgeBinding?: SidebarTab['knowledgeBinding'];
   }): SidebarTab {
@@ -404,6 +476,7 @@ export default class ObsidianT3CodeView extends ItemView {
       contextMode: seed?.contextMode ?? (this.plugin.settings.includeNote ? 'active' : 'explicit'),
       contextOrigin: seed?.contextOrigin
         ?? (seed?.contextMode !== undefined || seed?.includeCurrentNote !== undefined ? 'restored' : 'global-default'),
+      sessionOrigin: seed?.sessionOrigin ?? 'new',
       relationDepth: seed?.relationDepth ?? 1,
       excludedContextPaths: new Set(),
       contextBuildSeq: 0,
@@ -508,60 +581,85 @@ export default class ObsidianT3CodeView extends ItemView {
     this.togglePopover('history');
   }
 
-  async pairWithCode(code: string, pairingOrigin?: string): Promise<{ mode: 'rpc' | 'cli'; fallbackReason?: string }> {
+  async pairWithCode(code: string, pairingOrigin?: string): Promise<{ mode: 'rpc' }> {
     const remotePairing = pairingOrigin
       ? !isLoopbackOrigin(pairingOrigin)
       : isRemoteServerUrl(this.plugin.settings.serverUrl);
-    if (this.plugin.settings.backendPreference === 'cli' && !remotePairing) {
-      throw new Error('当前为「仅使用 CLI 模式」，无法通过配对切换至 RPC 实时模式；请先切换为「RPC 优先 + CLI 降级」并保存后再配对。');
-    }
     const manager = this.ensureManager();
-    const paired = await manager.pairWithCode(code, pairingOrigin);
-    if (pairingOrigin && (pairingOrigin !== this.plugin.settings.serverUrl || (remotePairing && this.plugin.settings.backendPreference === 'cli'))) {
+    if (pairingOrigin && pairingOrigin !== this.plugin.settings.serverUrl) {
       const adopt = (this.plugin as { adoptPairedServer?: (origin: string) => Promise<void> }).adoptPairedServer;
       if (typeof adopt === 'function') {
         await adopt.call(this.plugin, pairingOrigin);
       } else {
         this.plugin.settings.serverUrl = pairingOrigin;
-        if (remotePairing) this.plugin.settings.backendPreference = 'auto';
       }
     }
+    await manager.pairWithCode(code, pairingOrigin);
     if (pairingOrigin || remotePairing) {
       // Never report success based on a previous local connection.
+      await this.flushSessionSnapshot();
+      this.resetForBackend(true, true, false);
+      for (const tab of this.tabs) {
+        tab.threadId = undefined;
+        tab.thread = undefined;
+        tab.sessionOrigin = 'new';
+        tab.messages = [];
+        tab.turnItems = [];
+        tab.runtimeRequests = [];
+        tab.activeRunId = undefined;
+        tab.contextUsage = undefined;
+        tab.threadError = undefined;
+      }
+      this.syncActiveTabUI();
+      this.approvalAreaEl.empty();
+      this.approvalAreaEl.hidden = true;
       this.workspaceValidated = false;
       this.ready = false;
     }
     this.actionError = undefined;
-    await this.check(true);
-    const snap = manager.store.getSnapshot();
-    const fallbackReason = this.actionError ?? paired.fallbackReason
-      ?? (manager.activeMode === 'cli' || remotePairing ? snap.connectionError : undefined);
-    if (remotePairing && !(this.ready && manager.activeMode === 'rpc' && snap.connectionPhase === 'connected-rpc')) {
-      throw new Error(fallbackReason ?? '无法连接远程 T3 Code 服务，请检查地址、同 tailnet 连通与配对状态。');
+    if (pairingOrigin || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') {
+      await this.check(true);
     }
-    const mode = this.ready && manager.activeMode === 'rpc' ? 'rpc' : 'cli';
-    return {
-      mode,
-      ...(mode === 'cli' && fallbackReason ? { fallbackReason } : {}),
-    };
+    const snap = manager.store.getSnapshot();
+    if (pairingOrigin) {
+      this.approvalAreaEl.empty();
+      this.approvalAreaEl.hidden = true;
+    }
+    const fallbackReason = this.actionError ?? snap.connectionError;
+    if (!(this.ready && manager.activeMode === 'rpc' && snap.connectionPhase === 'connected-rpc')) {
+      throw new Error(fallbackReason ?? (remotePairing
+        ? '无法连接远程 T3 Code 服务，请检查地址、同 tailnet 连通与配对状态。'
+        : '配对成功但未能建立 T3 Code RPC 连接，请稍后重试。'));
+    }
+    return { mode: 'rpc' };
   }
 
   private handleStoreUpdate(state: T3StoreState): void {
     const providersChanged = this.storeState.providers !== state.providers
       || this.storeState.capabilities !== state.capabilities;
+    if (this.storeState.olderSettled !== state.olderSettled || this.storeState.connectionPhase !== state.connectionPhase) {
+      this.olderRequest = undefined;
+      this.olderError = undefined;
+    }
     this.storeState = state;
     this.cachedThreads = state.threads;
-    if (state.connectionPhase === 'connected-rpc' || state.connectionPhase === 'fallback-cli') {
+    if (state.connectionPhase === 'connected-rpc') {
       this.threadsLoaded = true;
       if (this.workspaceValidated) this.ready = true;
-    } else if (state.connectionPhase === 'disconnected' || state.connectionPhase === 'reconnecting') {
+    } else {
       this.ready = false;
-      if (state.connectionPhase === 'disconnected') {
+      if (state.connectionPhase === 'disconnected' || state.connectionPhase === 'reconnecting') {
+        this.threadsLoaded = false;
         for (const tab of this.tabs) {
+          this.abortTab(tab);
+          tab.runtimeRequests = [];
+          tab.activeRunId = undefined;
+          tab.contextUsage = undefined;
           if (!tab.submitting) {
             tab.busy = false;
             tab.runStartedAt = undefined;
           }
+          if (tab === this.activeTab && this.visible) this.renderApprovalCards(tab);
         }
       }
     }
@@ -679,7 +777,10 @@ export default class ObsidianT3CodeView extends ItemView {
     this.turnItemsEl.hidden = true;
     this.approvalAreaEl = wrap.createDiv({ cls: 't3c-approval-area' });
     this.approvalAreaEl.hidden = true;
-    this.runIndicatorEl = wrap.createDiv({ cls: 't3c-run-indicator' });
+    this.runIndicatorEl = wrap.createDiv({
+      cls: 't3c-run-indicator',
+      attr: { role: 'status', 'aria-live': 'polite' },
+    });
     this.runIndicatorEl.hidden = true;
 
     this.navRailEl = wrap.createDiv({ cls: 't3c-nav-rail' });
@@ -697,10 +798,8 @@ export default class ObsidianT3CodeView extends ItemView {
     this.historyPopover.hidden = true;
     const hHead = this.historyPopover.createDiv({ cls: 't3c-popover-head' });
     this.historySearchInput = hHead.createEl('input', { attr: { type: 'search', placeholder: '搜索会话…', 'aria-label': '搜索会话' } });
-    this.historySearchInput.oninput = () => {
-      this.historyQuery = this.historySearchInput.value;
-      this.renderSessionLists();
-    };
+    this.historySearchInput.value = this.historyQuery;
+    this.historySearchInput.oninput = () => this.setHistoryQuery(this.historySearchInput.value);
     this.historyGroupBtn = this.button(hHead, '时间', () => this.toggleGroupMode());
     this.historyGroupBtn.addClass('t3c-mini-btn');
     this.iconButton(hHead, 'refresh-cw', '刷新会话列表', () => this.refreshThreadList(true));
@@ -767,6 +866,18 @@ export default class ObsidianT3CodeView extends ItemView {
     this.bannerSettingsBtn.setAttribute('title', '打开 T3-Codian 插件设置');
     this.bannerSettingsBtn.hidden = true;
     this.bannerLinkEl = bannerActions.createEl('a', { text: '在 T3 Code 中打开 ↗', attr: { target: '_blank', rel: 'noopener noreferrer' } });
+    this.remoteProjectEl = area.createEl('select', { cls: 't3c-remote-project', attr: { 'aria-label': '选择远程 T3 项目' } });
+    this.remoteProjectEl.hidden = true;
+    this.remoteProjectEl.onchange = () => {
+      const id = this.remoteProjectEl.value;
+      if (!id) return;
+      this.startRemoteProjectSelection(id);
+    };
+    this.remoteProjectErrorEl = area.createDiv({ cls: 't3c-remote-project-status', attr: { role: 'alert' } });
+    this.remoteProjectErrorEl.hidden = true;
+    this.remoteProjectErrorTextEl = this.remoteProjectErrorEl.createSpan({ cls: 't3c-remote-project-status-text' });
+    this.remoteProjectRetryBtn = this.button(this.remoteProjectErrorEl, '重试', () => this.retryRemoteProjectSelection());
+    this.remoteProjectRetryBtn.addClass('t3c-remote-project-retry');
 
     this.draftHintEl = area.createDiv({ cls: 't3c-draft-hint', attr: { role: 'status' } });
     this.draftHintEl.hidden = true;
@@ -783,7 +894,10 @@ export default class ObsidianT3CodeView extends ItemView {
     this.contextTrayEl = wrapper.createDiv({ cls: 't3c-context-tray' });
     this.contextTrayEl.hidden = true;
     this.contextInspectorEl = this.usagePopover.createDiv({ cls: 't3c-context-inspector' });
-    this.contextWarning = wrapper.createEl('button', { cls: 't3c-context-alert', attr: { type: 'button' } });
+    this.contextWarning = wrapper.createEl('button', {
+      cls: 't3c-context-alert',
+      attr: { type: 'button', 'aria-haspopup': 'dialog', 'aria-label': '上下文状态' },
+    });
     this.contextWarning.hidden = true;
     this.contextWarning.onclick = () => this.togglePopover('usage');
 
@@ -916,6 +1030,13 @@ export default class ObsidianT3CodeView extends ItemView {
     this.draftEl.onclick = () => this.syncMentionFromInput();
   }
 
+  private setHistoryQuery(query: string): void {
+    this.historyQuery = query;
+    if (this.historySearchInput.value !== query) this.historySearchInput.value = query;
+    if (this.wideSearchInput.value !== query) this.wideSearchInput.value = query;
+    this.renderSessionLists();
+  }
+
   private openWideSearch(): void {
     this.wideSearchVisible = true;
     this.wideSearchWrapEl.hidden = false;
@@ -935,26 +1056,28 @@ export default class ObsidianT3CodeView extends ItemView {
     addNavAction('新会话', 'square-pen', () => { void this.switchThread(undefined); });
     this.wideNewThreadBtn = this.wideSidebarEl.querySelector('.t3c-wide-nav-btn') as HTMLButtonElement;
     this.wideNewThreadBtn.addClass('t3c-wide-new-session-btn');
-    addNavAction('搜索', 'search', () => {
-      if (this.wideSearchVisible) {
-        this.wideSearchVisible = false;
-        this.wideSearchWrapEl.hidden = true;
-        if (this.historyQuery) {
-          this.historyQuery = '';
-          this.wideSearchInput.value = '';
-          this.renderSessionLists();
-        }
-      } else {
-        this.openWideSearch();
-      }
+    const closeSearch = () => {
+      this.wideSearchVisible = false;
+      this.wideSearchWrapEl.hidden = true;
+      this.setHistoryQuery('');
+      searchButton.focus();
+    };
+    const searchButton = addNavAction('搜索', 'search', () => {
+      if (this.wideSearchVisible) closeSearch();
+      else this.openWideSearch();
     });
 
     this.wideSearchWrapEl = this.wideSidebarEl.createDiv({ cls: 't3c-wide-search' });
     this.wideSearchWrapEl.hidden = true;
     this.wideSearchInput = this.wideSearchWrapEl.createEl('input', { attr: { type: 'search', placeholder: '过滤会话…', 'aria-label': '过滤会话' } });
-    this.wideSearchInput.oninput = () => {
-      this.historyQuery = this.wideSearchInput.value;
-      this.renderSessionLists();
+    this.wideSearchInput.value = this.historyQuery;
+    this.wideSearchVisible = false;
+    this.wideSearchInput.oninput = () => this.setHistoryQuery(this.wideSearchInput.value);
+    this.wideSearchInput.onkeydown = event => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
     };
 
     const projHead = this.wideSidebarEl.createDiv({ cls: 't3c-wide-sec-head' });
@@ -996,6 +1119,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
     const body = this.replyPaletteEl.createDiv({ cls: 't3c-rp-body' });
     this.replyListEl = body.createDiv({ cls: 't3c-rp-list', attr: { id: 't3c-rp-list', role: 'listbox', 'aria-label': '历史回复列表' } });
+    this.replyCountEl = body.createDiv({ cls: 't3c-rp-count', attr: { 'aria-live': 'polite' } });
     const preview = body.createDiv({ cls: 't3c-rp-preview' });
     this.replyPreviewMetaEl = preview.createDiv({ cls: 't3c-rp-preview-meta' });
     this.replyPreviewBodyEl = preview.createDiv({ cls: 't3c-markdown t3c-rp-markdown', attr: { 'aria-live': 'polite' } });
@@ -1003,6 +1127,8 @@ export default class ObsidianT3CodeView extends ItemView {
     const actions = this.replyPaletteEl.createDiv({ cls: 't3c-rp-actions' });
     this.replyInsertBtn = this.button(actions, '插入当前光标处', () => this.insertReplyFromPalette());
     this.replyInsertBtn.addClass('t3c-solid-btn', 't3c-rp-insert');
+    this.replyCopyBtn = this.button(actions, '复制回复', () => { void this.copyReplyFromPalette(); });
+    this.replyCopyBtn.addClass('t3c-rp-copy');
     const cancelBtn = this.button(actions, '取消', () => this.closeReplyPalette(true));
     cancelBtn.addClass('t3c-rp-cancel');
     actions.createSpan({ cls: 't3c-rp-foot', text: '↑↓ 选择 · Enter 插入 · Esc 取消' });
@@ -1110,8 +1236,18 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private renderReplyList(): void {
     this.replyListEl.empty();
+    this.replyCountEl.setText(`${this.replyFiltered.length} / ${this.replyItems.length} 条回复`);
     if (this.replyFiltered.length === 0) {
       this.replyListEl.createEl('p', { cls: 't3c-empty-msg', text: '无匹配回复，试试其他关键词。' });
+      if (this.replySearchEl.value.trim()) {
+        const clearBtn = this.replyListEl.createEl('button', { text: '清除筛选', type: 'button' });
+        clearBtn.onclick = () => {
+          this.replySearchEl.value = '';
+          this.applyReplyFilter();
+          this.replySearchEl.focus();
+        };
+        clearBtn.addClass('t3c-rp-clear-filter');
+      }
       return;
     }
     this.replyFiltered.forEach((item, index) => {
@@ -1147,11 +1283,24 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     const item = this.replyFiltered[this.replySelectedIndex];
     this.replyInsertBtn.disabled = !item;
+    this.replyCopyBtn.disabled = !item;
     const meta = item
       ? [`来自「${item.threadTitle}」`, `${item.charCount} 字`, [item.provider, item.model].filter(Boolean).join(' · ')].filter(Boolean).join(' · ')
       : '未选择回复';
     this.replyPreviewMetaEl.setText(meta);
     this.renderReplyPreview(item);
+  }
+
+  private async copyReplyFromPalette(): Promise<void> {
+    const item = this.replyFiltered[this.replySelectedIndex];
+    if (!item) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('剪贴板不可用');
+      await navigator.clipboard.writeText(item.text);
+      new Notice('已复制历史回复。');
+    } catch {
+      new Notice('复制失败，请检查剪贴板权限。');
+    }
   }
 
   private renderReplyPreview(item?: HistoryReplyItem): void {
@@ -1282,7 +1431,7 @@ export default class ObsidianT3CodeView extends ItemView {
           this.renderContextInspector();
           return;
         }
-        if (!this.openPopover) return;
+        if (!this.openPopover || (this.openPopover === 'tabs' && !isPlainNavigationKey(event))) return;
         event.preventDefault();
         event.stopPropagation();
         this.closePopovers(true);
@@ -1324,16 +1473,24 @@ export default class ObsidianT3CodeView extends ItemView {
 
       if (mode === 'wide') {
         if (this.openPopover === 'history') this.closePopovers(false);
+        if (this.historyQuery) {
+          this.wideSearchVisible = true;
+          this.wideSearchWrapEl.hidden = false;
+        }
         this.clampWideSidebarWidth(this.wideSidebarWidth, width);
         if (!this.threadsLoaded && this.ready) void this.refreshThreadList(false);
       }
+      this.updateOverflowButton();
     };
     if (RO) {
       this.resizeObserver = new RO(entries => {
-        const w = entries.at(-1)?.contentRect.width ?? root.getBoundingClientRect().width;
-        applyWidth(w);
+        const pane = entries.find(entry => entry.target === root);
+        if (pane) applyWidth(pane.contentRect.width);
+        else this.updateOverflowButton();
       });
       this.resizeObserver.observe(root);
+      // Obsidian can load plugin styles after the pane has reached its final size.
+      this.resizeObserver.observe(this.tabBadgesEl);
     }
     applyWidth(root.getBoundingClientRect().width);
   }
@@ -1411,6 +1568,42 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshControls();
   }
 
+  private startRemoteProjectSelection(id: string): void {
+    const selectionSeq = ++this.remoteProjectSelectionSeq;
+    this.remoteProjectErrorId = undefined;
+    this.remoteProjectErrorMessage = undefined;
+    this.remoteProjectSwitching = true;
+    this.remoteProjectSwitchingId = id;
+    this.actionError = undefined;
+    this.resetForRemoteProjectSelection();
+    this.refreshControls();
+    void this.ensureManager().selectRemoteProject(id).then(() => {
+      if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+      this.remoteProjectSwitching = false;
+      this.remoteProjectSwitchingId = undefined;
+      this.remoteProjectErrorId = undefined;
+      this.remoteProjectErrorMessage = undefined;
+      this.actionError = undefined;
+      this.ready = true;
+      this.workspaceValidated = true;
+      this.refreshControls();
+    }).catch(error => {
+      if (selectionSeq !== this.remoteProjectSelectionSeq) return;
+      this.remoteProjectSwitching = false;
+      this.remoteProjectSwitchingId = undefined;
+      this.remoteProjectErrorId = id;
+      this.remoteProjectErrorMessage = redactSensitiveText(error instanceof Error ? error.message : '远程项目选择失败。');
+      this.actionError = undefined;
+      this.refreshControls();
+    });
+  }
+
+  private retryRemoteProjectSelection(): void {
+    const id = this.remoteProjectErrorId;
+    if (!id || this.remoteProjectSwitching) return;
+    this.startRemoteProjectSelection(id);
+  }
+
   backendChanged(): void {
     if (!this.visible) return;
     const nextKey = this.currentSessionKey();
@@ -1418,7 +1611,50 @@ export default class ObsidianT3CodeView extends ItemView {
     this.resetForBackend(true, projectChanged);
   }
 
-  private resetForBackend(resetTabs: boolean, replaceWithSnapshot = false): void {
+  private remoteProjectSelectionRequired(): boolean {
+    return isRemoteServerUrl(this.plugin.settings.serverUrl)
+      && !this.storeState.selectedRemoteProjectId;
+  }
+
+  private resetForRemoteProjectSelection(): void {
+    this.backendRevision++;
+    this.cachedThreads = [];
+    this.threadsLoaded = true;
+    this.olderRequest = undefined;
+    this.olderError = undefined;
+    this.lastSessionListSig = undefined;
+    this.expandedTurnItems.clear();
+    for (const tab of this.tabs) {
+      this.abortTab(tab);
+      tab.threadId = undefined;
+      tab.thread = undefined;
+      tab.sessionOrigin = 'new';
+      tab.messages = [];
+      tab.turnItems = [];
+      tab.runtimeRequests = [];
+      tab.contextUsage = undefined;
+      tab.activeRunId = undefined;
+      tab.threadError = undefined;
+      tab.restoreNotice = undefined;
+      tab.restoredThreadId = undefined;
+      tab.busy = false;
+      tab.checking = false;
+      tab.submitting = false;
+      tab.unread = false;
+      tab.runStartedAt = undefined;
+      tab.lastElapsedMs = undefined;
+      tab.pendingFeedback.clear();
+      tab.selectionRevision++;
+    }
+    this.syncActiveTabUI();
+  }
+
+  private resetForBackend(resetTabs: boolean, replaceWithSnapshot = false, startCheck = true): void {
+    this.remoteProjectSelectionSeq++;
+    this.remoteProjectErrorId = undefined;
+    this.remoteProjectErrorMessage = undefined;
+    this.remoteProjectSwitching = false;
+    this.remoteProjectSwitchingId = undefined;
     this.backendRevision++;
     this.ready = false;
     this.workspaceValidated = false;
@@ -1429,7 +1665,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.lastSessionListSig = undefined;
     this.lastModelIconSig = undefined;
     this.lastSavedSnapshotSig = undefined;
-    this.olderLoading = false;
+    this.olderRequest = undefined;
     this.olderError = undefined;
     this.expandedTurnItems.clear();
     this.closeMention(false);
@@ -1453,6 +1689,7 @@ export default class ObsidianT3CodeView extends ItemView {
         tab.submitting = false;
         tab.threadId = undefined;
         tab.thread = undefined;
+        tab.sessionOrigin = 'new';
         tab.messages = [];
         tab.turnItems = [];
         tab.runtimeRequests = [];
@@ -1489,7 +1726,7 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     this.lastProjectStorageKey = this.currentSessionKey();
     this.syncActiveTabUI();
-    void this.check();
+    if (startCheck) void this.check();
   }
 
   modelsChanged(): void {
@@ -1538,7 +1775,7 @@ export default class ObsidianT3CodeView extends ItemView {
     this.scheduleSessionSnapshot();
   }
 
-  private activateTab(tabId: string): void {
+  private activateTab(tabId: string, focusComposer = true): void {
     const target = this.tabs.find(t => t.id === tabId);
     if (!target) return;
     const current = this.tabs.find(t => t.id === this.activeTabId);
@@ -1549,8 +1786,19 @@ export default class ObsidianT3CodeView extends ItemView {
     this.closeMention(false);
     this.closePopovers(false);
     this.syncActiveTabUI();
-    this.draftEl.focus();
+    if (focusComposer) this.draftEl.focus();
     this.scheduleSessionSnapshot();
+  }
+
+  private selectTabFromNavigation(tabId: string): void {
+    if (tabId !== this.activeTabId) this.activateTab(tabId, false);
+    else if (this.openPopover === 'tabs') this.closePopovers(false);
+    this.focusCurrentTab();
+    this.revealTabBadge();
+  }
+
+  private focusCurrentTab(): void {
+    this.tabBadgesEl.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
   }
 
   private syncActiveTabUI(): void {
@@ -1651,9 +1899,7 @@ export default class ObsidianT3CodeView extends ItemView {
       this.tabOverflowPopover.hidden = false;
       this.tabOverflowBtn.addClass('is-open');
       this.tabOverflowBtn.setAttribute('aria-expanded', 'true');
-      this.renderTabOverflowPopover();
-      this.fitPopoverToViewport(this.tabOverflowPopover);
-      (this.tabOverflowPopover.querySelector('button') ?? this.tabOverflowPopover).focus();
+      this.renderTabOverflowPopover(true);
     } else {
       this.skillsPopover.hidden = false;
       this.skillsBtn.addClass('is-open');
@@ -1700,26 +1946,47 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
-  private renderTabOverflowPopover(): void {
+  private renderTabOverflowPopover(opening = false): void {
     const panel = this.tabOverflowPopover;
+    const focused = panel.ownerDocument.activeElement;
+    const restore = !opening && panel.contains(focused);
+    const focusedId = restore ? focused?.getAttribute('data-tab-id') : null;
+    const cursorId = focusedId && this.tabs.some(tab => tab.id === focusedId) ? focusedId : this.activeTabId;
     panel.empty();
     const head = panel.createDiv({ cls: 't3c-popover-head' });
     head.createEl('strong', { text: '全部标签' });
-    this.createPopoverCloseButton(head, '全部标签');
+    const close = this.createPopoverCloseButton(head, '全部标签');
     const list = panel.createDiv({ cls: 't3c-tab-overflow-list' });
-    for (const tab of this.tabs) {
+    const rows: HTMLButtonElement[] = [];
+    let cursor: HTMLButtonElement | undefined;
+    for (const [index, tab] of this.tabs.entries()) {
       const title = this.tabDisplayTitle(tab);
-      const row = this.button(list, title, () => {
-        this.activateTab(tab.id);
-        this.closePopovers(false);
+      const status = resolveTabBadgeStatus({
+        status: tab.thread?.status, pendingRequestCount: tab.thread?.pendingRequestCount, unread: tab.unread,
       });
+      const label = { idle: '', running: '运行中', action: '待处理', error: '失败', done: '未读' }[status];
+      const row = this.button(list, label ? `${label} · ${title}` : title, () => this.selectTabFromNavigation(tab.id));
+      rows.push(row);
       row.addClass('t3c-tab-overflow-row');
-      row.setAttribute('role', 'menuitem');
+      row.setAttribute('data-tab-id', tab.id);
+      row.setAttribute('tabindex', tab.id === cursorId ? '0' : '-1');
+      if (tab.id === cursorId) cursor = row;
       if (tab.id === this.activeTabId) {
         row.addClass('is-current');
         row.setAttribute('aria-current', 'true');
       }
+      row.onkeydown = event => {
+        const next = tabNavigationIndex(event, index, rows.length, 'vertical');
+        if (next === undefined) return;
+        cursor?.setAttribute('tabindex', '-1');
+        cursor = rows[next];
+        cursor.setAttribute('tabindex', '0');
+        cursor.focus();
+      };
     }
+    this.fitPopoverToViewport(panel);
+    if (restore && focused?.classList.contains('t3c-popover-close')) close.focus();
+    else if (opening || restore) (cursor ?? panel).focus();
   }
 
   private renderCapabilitiesPopover(): void {
@@ -2012,6 +2279,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private renderSessionLists(): void {
     const activeTab = this.activeTab;
     const older = this.storeState.olderSettled;
+    const olderLoading = Boolean(this.olderRequest);
     const sig = [
       this.openPopover === 'history' ? '1' : '0',
       this.threadsLoaded ? '1' : '0',
@@ -2021,9 +2289,9 @@ export default class ObsidianT3CodeView extends ItemView {
       activeTab.submitting ? '1' : '0',
       activeTab.checking ? '1' : '0',
       older ? `${older.before}:${older.asOfSequence}:${older.count}` : '',
-      this.olderLoading ? '1' : '0',
+      olderLoading ? '1' : '0',
       this.olderError ?? '',
-      ...this.cachedThreads.map(t => `${t.threadId}:${t.title}:${t.status}:${t.updatedAt ?? ''}:${t.settled ? 1 : 0}:${t.pinned ? 1 : 0}:${t.snoozed ? 1 : 0}:${t.archived ? 1 : 0}:${t.providerInstanceId ?? ''}:${t.model ?? ''}`),
+      ...this.cachedThreads.map(t => `${t.threadId}:${t.title}:${t.status}:${t.pendingRequestCount ?? 0}:${t.updatedAt ?? ''}:${t.settled ? 1 : 0}:${t.pinned ? 1 : 0}:${t.snoozed ? 1 : 0}:${t.archived ? 1 : 0}:${t.providerInstanceId ?? ''}:${t.model ?? ''}:${(t.tags ?? []).join(',')}`),
     ].join('\u0000');
     if (this.lastSessionListSig === sig) return;
     this.lastSessionListSig = sig;
@@ -2035,15 +2303,29 @@ export default class ObsidianT3CodeView extends ItemView {
       && this.groupMode === 'time'
       && !this.historyQuery.trim()
       && older !== undefined
-      && (remainingOlder > 0 || this.olderLoading || Boolean(this.olderError));
+      && (remainingOlder > 0 || olderLoading || Boolean(this.olderError));
     const renderInto = (container: HTMLElement) => {
       container.empty();
       if (!this.threadsLoaded) {
         container.createEl('p', { cls: 't3c-empty-msg', text: '正在读取会话…' });
         return;
       }
+      if (this.historyQuery.trim() && remainingOlder > 0) {
+        container.createEl('p', { cls: 't3c-empty-msg', text: `仅搜索已加载会话，还有 ${remainingOlder} 条未加载。` });
+      }
       if (!groups.length) {
         container.createEl('p', { cls: 't3c-empty-msg', text: this.historyQuery.trim() ? '无匹配会话。' : '此项目还没有会话。' });
+        if (this.historyQuery.trim()) {
+          this.button(container, '清除筛选', () => {
+            this.setHistoryQuery('');
+            (container === this.wideListEl ? this.wideSearchInput : this.historySearchInput).focus();
+          }).addClass('t3c-clear-filter');
+        } else if (container === this.historyListEl) {
+          this.button(container, '开始新会话', () => {
+            this.closePopovers(false);
+            void this.switchThread(undefined);
+          }).addClass('t3c-history-new-btn');
+        }
       }
       for (const group of groups) {
         container.createDiv({ cls: 't3c-group-label', text: group.label });
@@ -2051,7 +2333,7 @@ export default class ObsidianT3CodeView extends ItemView {
           const btn = this.button(container, '', () => this.switchThread(thread));
           btn.addClass('t3c-session-row');
           btn.disabled = activeTab.submitting || activeTab.checking;
-          btn.title = [thread.providerInstanceId, thread.model].filter(Boolean).join(' · ');
+          btn.title = [thread.title, thread.providerInstanceId, thread.model].filter(Boolean).join(' · ');
           const top = btn.createDiv({ cls: 't3c-session-row-top' });
           top.createSpan({ cls: 't3c-session-title', text: thread.title });
           const status = resolveTabBadgeStatus({ status: thread.status, pendingRequestCount: thread.pendingRequestCount });
@@ -2062,11 +2344,24 @@ export default class ObsidianT3CodeView extends ItemView {
             });
           }
           const metaParts = [
+            this.groupMode === 'inbox' && thread.pinned ? '置顶' : '',
+            thread.snoozed ? '稍后提醒' : '',
             [thread.providerInstanceId, thread.model].filter(Boolean).join(' · '),
             formatRelativeTime(thread.updatedAt ?? thread.createdAt),
           ].filter(Boolean);
           if (metaParts.length > 0) {
             btn.createDiv({ cls: 't3c-session-meta', text: metaParts.join(' · ') });
+          }
+          const tags = (thread.tags ?? []).filter(tag => tag.trim());
+          if (tags.length > 0) {
+            const visibleTags = tags.slice(0, 2);
+            const tagText = visibleTags.map(tag => `#${tag.replace(/^#/, '')}`).join(' ')
+              + (tags.length > visibleTags.length ? ` +${tags.length - visibleTags.length}` : '');
+            btn.createDiv({
+              cls: 't3c-session-tags',
+              text: tagText,
+              attr: { title: tags.map(tag => `#${tag.replace(/^#/, '')}`).join(' ') },
+            });
           }
           if (thread.threadId === activeTab.threadId) btn.setAttribute('aria-current', 'true');
         }
@@ -2078,7 +2373,7 @@ export default class ObsidianT3CodeView extends ItemView {
         }
         const loadBtn = this.button(
           olderArea,
-          this.olderLoading
+          olderLoading
             ? '正在加载更早会话…'
             : this.olderError
               ? '重试加载更早会话'
@@ -2086,7 +2381,7 @@ export default class ObsidianT3CodeView extends ItemView {
           () => this.loadOlderThreads(),
         );
         loadBtn.addClass('t3c-load-older-btn');
-        loadBtn.disabled = this.olderLoading;
+        loadBtn.disabled = olderLoading;
       }
     };
     if (this.openPopover === 'history') renderInto(this.historyListEl);
@@ -2095,26 +2390,23 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async loadOlderThreads(): Promise<void> {
     const info = this.storeState.olderSettled;
-    if (!info || this.olderLoading) return;
-    const rev = this.backendRevision;
-    this.olderLoading = true;
+    if (!info || this.olderRequest) return;
+    const request = Symbol();
+    this.olderRequest = request;
     this.olderError = undefined;
     this.renderSessionLists();
     try {
-      const page: OlderSettledPage = await this.ensureManager().loadOlderThreads({
+      await this.ensureManager().loadOlderThreads({
         before: info.before,
         limit: 20,
         ...(info.threadId ? { threadId: info.threadId } : {}),
       });
-      if (!this.visible || rev !== this.backendRevision) return;
-      void page;
-      this.cachedThreads = this.ensureManager().store.getSnapshot().threads;
     } catch (error) {
-      if (!this.visible || rev !== this.backendRevision) return;
+      if (!this.visible || this.olderRequest !== request || error instanceof LifecycleSupersededError) return;
       this.olderError = redactSensitiveText(error instanceof Error ? error.message : '加载更早会话失败。');
     } finally {
-      if (rev === this.backendRevision) {
-        this.olderLoading = false;
+      if (this.olderRequest === request) {
+        this.olderRequest = undefined;
         if (this.visible) this.renderSessionLists();
       }
     }
@@ -2185,7 +2477,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async switchThread(thread?: CliThread, keepDraft = false): Promise<void> {
     const tab = this.activeTab;
-    if (!this.ready || tab.submitting || tab.checking || (thread && thread.threadId === tab.threadId)) return;
+    if (!this.ready || this.remoteProjectSelectionRequired() || tab.submitting || tab.checking || (thread && thread.threadId === tab.threadId)) return;
     const rev = this.backendRevision;
     const currentDraft = this.draftEl.value;
     const currentNotes = [...tab.notes];
@@ -2243,6 +2535,7 @@ export default class ObsidianT3CodeView extends ItemView {
     tab.restoreNotice = undefined;
     tab.thread = thread;
     tab.threadId = thread?.threadId;
+    tab.sessionOrigin = thread ? 'existing' : 'new';
     tab.knowledgeBinding = { mode: 'none' };
     tab.contextDirty = true;
     tab.contextPack = undefined;
@@ -2359,7 +2652,7 @@ export default class ObsidianT3CodeView extends ItemView {
     if (tab.threadId && !caps.supportsMidThreadModelSwitch) {
       const locked = panel.createDiv({ cls: 't3c-mp-locked' });
       locked.createEl('strong', { text: '当前会话模型已固定' });
-      locked.createEl('p', { text: '本机 CLI 在创建会话时设置 Agent 与模型，暂不支持在已有会话中切换。' });
+      locked.createEl('p', { text: '当前 T3 Code RPC 会话不支持在已有会话中切换模型；可以保留草稿并新开会话。' });
       const btn = this.button(locked, '带着草稿新开会话', async () => {
         await this.switchThread(undefined, true);
         if (!this.activeTab.threadId) {
@@ -2478,7 +2771,19 @@ export default class ObsidianT3CodeView extends ItemView {
         row.createSpan({ cls: 't3c-mp-model-sub', text: item.subtitle });
         if (focusTarget === `model:${item.provider}:${item.model}`) focusElement = row;
       }
-      if (!models.length) modelList.createEl('p', { cls: 't3c-empty-msg', text: '无匹配模型' });
+      if (!models.length) {
+        modelList.createEl('p', { cls: 't3c-empty-msg', text: '无匹配模型' });
+        if (q) {
+          const clearBtn = modelList.createEl('button', { text: '清除筛选', type: 'button' });
+          clearBtn.onclick = () => {
+            this.modelFilterQuery = '';
+            filterInput.value = '';
+            renderModelsList();
+            filterInput.focus();
+          };
+          clearBtn.addClass('t3c-mp-clear-filter');
+        }
+      }
     };
 
     filterInput.oninput = () => {
@@ -2593,10 +2898,10 @@ export default class ObsidianT3CodeView extends ItemView {
     const ctxHead = ctxBlock.createDiv({ cls: 't3c-usage-section' });
     ctxHead.createSpan({ text: '上下文窗口（当前会话）' });
     if (!caps.supportsContextUsage) {
-      ctxHead.createSpan({ cls: 't3c-muted-inline', text: 'CLI 暂未提供数据' });
+      ctxHead.createSpan({ cls: 't3c-muted-inline', text: '当前 RPC 服务暂未提供数据' });
       ctxBlock.createDiv({
         cls: 't3c-muted-note',
-        text: '当前连接模式不返回上下文窗口用量；切换到 RPC 模式后会在每次回复后更新。',
+        text: '当前 RPC 服务未返回上下文窗口用量；收到服务端的下一条回复后可能自动出现。',
       });
       addActions(ctxBlock);
     } else {
@@ -2717,7 +3022,13 @@ export default class ObsidianT3CodeView extends ItemView {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error('无法取得当前知识库的本地目录。');
     const vaultPath = adapter.getBasePath();
-    return realpath(vaultPath).catch(() => { throw new Error('无法访问当前知识库目录。'); });
+    try {
+      return await resolveAccessibleWorkspacePath(vaultPath);
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? `（${error.code}）` : '';
+      throw new Error(`无法访问当前知识库目录${code}。`, { cause: error });
+    }
   }
 
   private currentSessionKey(): string | undefined {
@@ -2751,6 +3062,7 @@ export default class ObsidianT3CodeView extends ItemView {
         draft: saved.draft,
         selection: saved.selection,
         contextOrigin: 'restored',
+        sessionOrigin: saved.threadId ? 'restored' : 'new',
         ...(saved.includeCurrentNote !== undefined ? { includeCurrentNote: saved.includeCurrentNote } : {}),
         ...(saved.contextMode ? { contextMode: saved.contextMode } : {}),
         ...(saved.relationDepth ? { relationDepth: saved.relationDepth } : {}),
@@ -2860,11 +3172,12 @@ export default class ObsidianT3CodeView extends ItemView {
       if (this.cachedThreads.some(thread => thread.threadId === restoredId)) continue;
       tab.threadId = undefined;
       tab.thread = undefined;
+      tab.sessionOrigin = 'new';
       tab.restoreNotice = '上次恢复的会话已不存在，已保留草稿；发送消息将创建新会话。';
     }
   }
 
-  private async check(force = false): Promise<void> {
+  private async check(force = false, keepChecking = false): Promise<void> {
     const tab = this.activeTab;
     if (!force && (tab.checking || tab.submitting || (this.ready && tab.busy))) return;
     const rev = this.backendRevision;
@@ -2885,22 +3198,25 @@ export default class ObsidianT3CodeView extends ItemView {
       this.actionError = undefined;
       this.cachedThreads = manager.store.getSnapshot().threads;
       this.threadsLoaded = true;
-      this.pruneMissingRestoredThreads();
+      const projectSelected = !this.remoteProjectSelectionRequired();
+      if (projectSelected) this.pruneMissingRestoredThreads();
       this.scheduleSessionSnapshot();
       this.renderSessionLists();
-      for (const candidate of this.tabs) {
-        if (!candidate.threadId && !candidate.submitting) {
-          candidate.busy = false;
-          candidate.runStartedAt = undefined;
+      if (projectSelected) {
+        for (const candidate of this.tabs) {
+          if (!candidate.threadId && !candidate.submitting) {
+            candidate.busy = false;
+            candidate.runStartedAt = undefined;
+          }
         }
-      }
-      for (const [target, expectedSelRev] of tabRevisions) {
-        if (!target.threadId || this.isStaleTab(target, rev, expectedSelRev)) continue;
-        try {
-          await this.attachThreadStream(target, target.threadId, rev, expectedSelRev);
-        } catch (error) {
-          if (!this.isStaleTab(target, rev, expectedSelRev)) {
-            target.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+        for (const [target, expectedSelRev] of tabRevisions) {
+          if (!target.threadId || this.isStaleTab(target, rev, expectedSelRev)) continue;
+          try {
+            await this.attachThreadStream(target, target.threadId, rev, expectedSelRev);
+          } catch (error) {
+            if (!this.isStaleTab(target, rev, expectedSelRev)) {
+              target.threadError = redactSensitiveText(error instanceof Error ? error.message : '无法恢复会话。');
+            }
           }
         }
       }
@@ -2916,7 +3232,7 @@ export default class ObsidianT3CodeView extends ItemView {
       }
       this.actionError = redactSensitiveText(error instanceof Error ? error.message : '无法检查 T3 连接。');
     } finally {
-      if (rev === this.backendRevision) {
+      if (!keepChecking && rev === this.backendRevision) {
         tab.checking = false;
         if (this.visible) this.refreshControls();
       }
@@ -2925,6 +3241,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async retryFromBanner(): Promise<void> {
     const tab = this.activeTab;
+    if (tab.checking) return;
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
     if (tab.uncertainCommandId) {
@@ -2933,14 +3250,11 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.checking = true;
       this.refreshControls();
       try {
-        if (manager.activeMode !== 'rpc' && this.plugin.settings.backendPreference !== 'cli') {
-          await manager.retryRpc();
+        if (!this.ready || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') {
+          await this.check(true, true);
         }
         if (this.isStaleTab(tab, rev, selectionRevision)) return;
-        if (manager.activeMode !== 'rpc') {
-          this.actionError = undefined;
-          return;
-        }
+        if (!this.ready || manager.store.getSnapshot().connectionPhase !== 'connected-rpc') return;
         const res = await manager.retryPendingDispatch(cmdId);
         if (this.isStaleTab(tab, rev, selectionRevision)) return;
         const originalDraft = tab.uncertainDraft;
@@ -2957,6 +3271,9 @@ export default class ObsidianT3CodeView extends ItemView {
         }
         tab.notes = tab.notes.filter(note => !originalNotes.includes(note));
         if (tab === this.activeTab) this.renderAttachments();
+        tab.contextDirty = true;
+        this.scheduleSessionSnapshot();
+        this.scheduleContextRefresh();
         this.actionError = undefined;
         await this.attachThreadStream(tab, res.threadId, rev, selectionRevision);
         void manager.refreshThreads().catch(() => undefined);
@@ -3118,16 +3435,18 @@ export default class ObsidianT3CodeView extends ItemView {
           item.path,
           item.kind === 'section' || item.kind === 'block' ? item.anchor : '',
           activePath && item.path === activePath ? '当前笔记' : '',
-          item.reasons.join(' · '),
+          item.reasons.map(mentionReason).join(' · '),
         ].filter(Boolean).join(' · ');
         row.createSpan({ cls: 't3c-mention-path', text: meta });
         if (item.snippet) row.createSpan({ cls: 't3c-mention-snippet', text: item.snippet });
         row.onclick = () => this.chooseMention(item);
       });
     }
+    const anchoredQuery = /^(#|\^|section:|block:|backlink:|backlinks:|link:|outgoing:)/i.test(this.mentionQuery);
+    const bodyRangeHint = this.mentionQuery.trim() && !anchoredQuery ? '正文匹配会检查最近 120 篇笔记 · ' : '';
     panel.createDiv({
       cls: 't3c-mention-foot',
-      text: this.mentionItems.length > 0 ? '↑↓ 选择 · Enter/Tab 挂载 · @#标题 · @^块 · Esc 关闭' : '@#标题 或 @^块 可精确引用 · Esc 关闭',
+      text: `${bodyRangeHint}${this.mentionItems.length > 0 ? '↑↓ 选择 · Enter/Tab 挂载 · @#标题 · @^块 · Esc 关闭' : '@#标题 或 @^块 可精确引用 · Esc 关闭'}`,
     });
   }
 
@@ -3558,6 +3877,10 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private removeContextItem(item: ContextItem): void {
     const tab = this.activeTab;
+    // Invalidate an in-flight pack build before changing its source set. Without
+    // this, a stale async build could finish after a manual removal and briefly
+    // restore the removed item until the debounced rebuild runs.
+    tab.contextBuildSeq += 1;
     tab.contextOrigin = 'manual';
     if (item.ref.kind === 'section' || item.ref.kind === 'block') {
       tab.anchoredRefs = tab.anchoredRefs.filter(ref => !(ref.path === item.ref.path
@@ -3580,6 +3903,23 @@ export default class ObsidianT3CodeView extends ItemView {
     this.renderAttachments();
     this.scheduleContextRefresh();
     this.scheduleSessionSnapshot();
+  }
+
+  private removeOmittedContextItems(): void {
+    const tab = this.activeTab;
+    const pack = tab.contextPack;
+    if (!pack || pack.omittedCount === 0) return;
+    const omitted = pack.items.filter(item => item.omitted);
+    if (omitted.length === 0) return;
+    for (const item of omitted) this.removeContextItem(item);
+    tab.contextPack = {
+      ...pack,
+      items: pack.items.filter(item => !item.omitted),
+      omittedCount: 0,
+    };
+    this.renderAttachments();
+    this.renderContextInspector();
+    this.refreshSendButton();
   }
 
   private bindCurrentNote(): void {
@@ -3764,12 +4104,24 @@ export default class ObsidianT3CodeView extends ItemView {
     if (!this.contextInspectorEl) return;
     const tab = this.activeTab;
     const pack = tab.contextPack;
+    const hasContextSources = tab.notes.length > 0
+      || tab.anchoredRefs.length > 0
+      || tab.includeCurrentNote
+      || tab.knowledgeBinding.mode !== 'none';
     this.contextWarning.hidden = !pack || !(pack.truncatedCount || pack.unavailableCount || pack.omittedCount);
     if (!this.contextWarning.hidden) {
-      this.contextWarning.setText(pack?.unavailableCount ? '引用已失效，点击检查' : pack?.omittedCount ? '引用超出上限，点击检查' : '部分内容已截断，点击查看');
+      const warning = pack?.unavailableCount
+        ? '引用已失效，点击检查'
+        : pack?.omittedCount
+          ? '引用超出上限，点击检查'
+          : '部分内容已截断，点击查看';
+      this.contextWarning.setText(warning);
+      this.contextWarning.setAttribute('aria-label', `${warning}，打开上下文管理`);
+      this.contextWarning.title = `${warning}，点击打开上下文管理`;
+      this.contextWarning.setAttribute('title', this.contextWarning.title);
     }
     this.contextInspectorEl.empty();
-    if (!pack && !tab.contextDirty) {
+    if (!pack && !tab.contextDirty && !hasContextSources) {
       this.contextInspectorEl.hidden = true;
       return;
     }
@@ -3814,7 +4166,7 @@ export default class ObsidianT3CodeView extends ItemView {
         };
       }
     }
-    if (pack && pack.items.length > 0) {
+    if (hasContextSources || (pack?.items.length ?? 0) > 0) {
       const clear = head.createEl('button', {
         cls: 't3c-context-clear',
         text: '清空',
@@ -3840,15 +4192,24 @@ export default class ObsidianT3CodeView extends ItemView {
       const budgetEl = metaRow.createSpan({ cls: 't3c-context-budget', attr: { title: `本轮上下文预算 ${budget.toLocaleString()} 字，约 ${tokens.toLocaleString()} tokens` } });
       budgetEl.createSpan({ text: `${sentChars.toLocaleString()} / ${budget.toLocaleString()} 字` });
       budgetEl.createSpan({ cls: 't3c-context-tokens', text: ` · ~${tokens.toLocaleString()} tokens` });
+      const percent = budget > 0 ? sentChars / budget * 100 : 0;
+      const warning = percent >= 90;
       const bar = this.contextInspectorEl.createDiv({
-        cls: 't3c-context-budget-bar',
+        cls: warning ? 't3c-context-budget-bar t3c-context-budget-warning' : 't3c-context-budget-bar',
         attr: {
           role: 'progressbar',
           'aria-valuemin': '0',
           'aria-valuemax': String(budget),
           'aria-valuenow': String(sentChars),
+          'aria-valuetext': `${Math.round(percent)}%（${sentChars.toLocaleString()} / ${budget.toLocaleString()} 字）`,
         },
       });
+      if (warning) {
+        this.contextInspectorEl.createDiv({
+          cls: 't3c-context-budget-warning',
+          text: percent > 100 ? '已超过上下文预算，发送前请移除部分引用。' : '上下文预算即将用尽。',
+        });
+      }
       bar.createDiv({
         cls: 't3c-context-budget-fill',
         attr: { style: `width:${Math.min(100, budget ? sentChars / budget * 100 : 0)}%` },
@@ -3906,10 +4267,18 @@ export default class ObsidianT3CodeView extends ItemView {
       });
     }
     if (pack && pack.omittedCount > 0) {
-      this.contextInspectorEl.createEl('p', {
-        cls: 't3c-context-warning',
-        text: `有 ${pack.omittedCount} 条上下文因预算被排除，发送已阻止。请移除条目或清空后重试。`,
+      const warning = this.contextInspectorEl.createDiv({ cls: 't3c-context-warning' });
+      warning.createSpan({ text: `有 ${pack.omittedCount} 条上下文因预算被排除，发送已阻止。请移除条目或清空后重试。` });
+      const cleanup = warning.createEl('button', {
+        cls: 't3c-context-remove-omitted',
+        text: '移除超限引用',
+        attr: {
+          type: 'button',
+          'aria-label': `移除 ${pack.omittedCount} 条超限引用`,
+          title: '只移除因预算超限而排除的引用，保留已包含内容',
+        },
       });
+      cleanup.onclick = () => this.removeOmittedContextItems();
     } else if (pack && pack.truncatedCount > 0) {
       this.contextInspectorEl.createEl('p', {
         cls: 't3c-context-warning',
@@ -3952,9 +4321,11 @@ export default class ObsidianT3CodeView extends ItemView {
     const tab = this.activeTab;
     const draft = this.draftEl.value;
     const notes = tab.notes;
-    if (!this.ready || tab.busy || tab.checking || !draft.trim()) return;
+    if (!this.ready || this.remoteProjectSelectionRequired() || tab.busy || tab.checking || tab.uncertainCommandId || !draft.trim()) return;
+    const rev = this.backendRevision;
+    const selectionRevision = tab.selectionRevision;
     const pack = await this.rebuildContextPack(tab);
-    if (!pack) return;
+    if (!pack || this.isStaleTab(tab, rev, selectionRevision) || !this.ready || tab.busy || tab.checking || tab.uncertainCommandId) return;
     if (pack.unavailableCount > 0) {
       this.setActionError(`本轮有 ${pack.unavailableCount} 条上下文无法读取（可能已删除、重命名或读取失败）。请移除条目后再发送。`);
       return;
@@ -3964,8 +4335,6 @@ export default class ObsidianT3CodeView extends ItemView {
       return;
     }
     const wireText = serializeContextPack(pack);
-    const rev = this.backendRevision;
-    const selectionRevision = tab.selectionRevision;
     this.actionError = undefined;
     tab.restoreNotice = undefined;
     tab.busy = true;
@@ -4008,6 +4377,7 @@ export default class ObsidianT3CodeView extends ItemView {
         onThreadReady: async createdThreadId => {
           if (this.isStaleTab(tab, rev, selectionRevision)) return;
           tab.threadId = createdThreadId;
+          tab.sessionOrigin = 'existing';
           this.refreshControls();
           void this.linkKnowledgeSessionForTab(tab, createdThreadId, draft).catch(error => {
             this.setActionError(error instanceof Error ? error.message : '知识会话绑定保存失败。');
@@ -4029,6 +4399,7 @@ export default class ObsidianT3CodeView extends ItemView {
       tab.uncertainNotes = undefined;
       const threadChanged = tab.threadId !== result.threadId;
       tab.threadId = result.threadId;
+      tab.sessionOrigin = 'existing';
       if (tab.draft === draft) {
         tab.draft = '';
         if (tab === this.activeTab) this.draftEl.value = '';
@@ -4056,7 +4427,6 @@ export default class ObsidianT3CodeView extends ItemView {
         tab.uncertainNotes = [...notes];
         this.actionError = undefined;
       } else {
-        if (manager.activeMode === 'cli') this.ready = false;
         this.actionError = redactSensitiveText(error instanceof Error ? error.message : 'T3 请求失败。');
       }
       this.refreshControls();
@@ -4125,7 +4495,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private renderApprovalCards(tab: SidebarTab): void {
     const caps = this.storeState.capabilities;
-    const pending = caps.supportsApprovals
+    const pending = caps.supportsApprovals && this.storeState.connectionPhase === 'connected-rpc' && tab.threadId
       ? tab.runtimeRequests.filter(req => req.status === 'pending')
       : [];
     const sig = pending.map(r => [
@@ -4146,13 +4516,30 @@ export default class ObsidianT3CodeView extends ItemView {
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
     for (const req of pending) {
-      const card = this.approvalAreaEl.createDiv({ cls: 't3c-approval-card', attr: { role: 'region', 'aria-label': '待确认审批' } });
-      card.createEl('strong', { cls: 't3c-approval-title', text: req.title ?? '需要运行审批' });
+      const riskLabel = approvalRiskLabel(req.risk);
+      const riskDescriptionId = approvalRiskDescriptionId(req.id);
+      const title = req.title ?? '需要运行审批';
+      const card = this.approvalAreaEl.createDiv({
+        cls: 't3c-approval-card',
+        attr: {
+          role: 'region',
+          tabindex: '0',
+          'aria-label': `待确认审批：${title}，${riskLabel}`,
+          'aria-describedby': riskDescriptionId,
+          'aria-keyshortcuts': 'Enter Escape',
+        },
+      });
+      card.createEl('strong', { cls: 't3c-approval-title', text: title });
       const meta = card.createDiv({ cls: 't3c-approval-meta' });
       if (req.toolName) meta.createSpan({ text: `工具：${redactSensitiveText(req.toolName)}` });
       if (req.operation) meta.createSpan({ text: `操作：${req.operation}` });
-      if (req.risk) meta.createSpan({ cls: `is-risk-${req.risk}`, text: `风险：${req.risk}` });
+      if (req.risk) meta.createSpan({ cls: `is-risk-${req.risk} t3c-approval-risk-label`, text: riskLabel });
       if (req.cwd) meta.createSpan({ text: `工作区：${redactSensitiveText(req.cwd)}` });
+      card.createEl('p', {
+        cls: 't3c-approval-risk-note',
+        attr: { id: riskDescriptionId },
+        text: `${riskLabel}：${approvalRiskNote(req.operation)}`,
+      });
       if (req.command) {
         card.createEl('code', { cls: 't3c-approval-cmd', text: redactSensitiveText(req.command) });
       } else if (req.detail) {
@@ -4178,22 +4565,83 @@ export default class ObsidianT3CodeView extends ItemView {
 
       const actions = card.createDiv({ cls: 't3c-approval-actions' });
       const respond = async (decision: 'accept' | 'acceptForSession' | 'decline') => {
+        const responseKey = `${req.threadId}:${req.id}`;
+        if (this.pendingApprovalResponses.has(responseKey)) return;
+        const liveDetail = this.storeState.activeThreadDetails.get(tab.threadId ?? '');
+        const liveRequest = liveDetail?.runtimeRequests.find(item => item.id === req.id && item.threadId === req.threadId);
+        if (
+          this.storeState.connectionPhase !== 'connected-rpc'
+          || !liveDetail?.synchronized
+          || liveDetail.thread.threadId !== req.threadId
+          || !liveRequest
+          || liveRequest.status !== 'pending'
+          || this.isStaleTab(tab, rev, selectionRevision)
+        ) {
+          this.approvalAreaEl.empty();
+          this.approvalAreaEl.hidden = true;
+          return;
+        }
+        this.pendingApprovalResponses.add(responseKey);
+        actions.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach(element => { element.disabled = true; });
         const feedback = decision === 'decline' && req.supportsFeedback
           ? (tab.pendingFeedback.get(req.id) ?? feedbackInput?.value ?? '').trim()
           : undefined;
-        await this.ensureManager().respondRuntimeRequest({
-          threadId: req.threadId,
-          requestId: req.id,
-          decision,
-          ...(feedback ? { feedback } : {}),
-        });
-        if (this.isStaleTab(tab, rev, selectionRevision)) return;
-        tab.pendingFeedback.delete(req.id);
+        try {
+          await this.ensureManager().respondRuntimeRequest({
+            threadId: req.threadId,
+            requestId: req.id,
+            decision,
+            ...(feedback ? { feedback } : {}),
+          });
+          if (this.isStaleTab(tab, rev, selectionRevision)) return;
+          tab.pendingFeedback.delete(req.id);
+        } catch (error) {
+          if (!this.isStaleTab(tab, rev, selectionRevision)) {
+            this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '审批响应失败。'));
+          }
+        } finally {
+          this.pendingApprovalResponses.delete(responseKey);
+          if (!this.isStaleTab(tab, rev, selectionRevision) && this.visible) {
+            this.approvalAreaEl.removeAttribute('data-sig');
+            this.renderApprovalCards(tab);
+          }
+        }
       };
-      const acceptBtn = this.button(actions, '允许一次', () => respond('accept'));
+      card.onkeydown = event => {
+        if (!isPlainNavigationKey(event)) return;
+        if (event.target !== card) return;
+        if (event.key !== 'Enter' && event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        void respond(event.key === 'Enter' ? 'accept' : 'decline');
+      };
+      const acceptBtn = actions.createEl('button', {
+        text: '允许一次',
+        type: 'button',
+        attr: {
+          'aria-keyshortcuts': 'Enter',
+          'aria-label': '允许一次（Enter）',
+          title: '允许这次操作（Enter）',
+        },
+      });
+      acceptBtn.onclick = () => { acceptBtn.disabled = true; void respond('accept'); };
       acceptBtn.addClass('t3c-solid-btn');
-      this.button(actions, '本会话允许', () => respond('acceptForSession'));
-      this.button(actions, '拒绝', () => respond('decline'));
+      const acceptSessionBtn = actions.createEl('button', {
+        text: '本会话允许',
+        type: 'button',
+        attr: { 'aria-label': '本会话允许' },
+      });
+      acceptSessionBtn.onclick = () => { acceptSessionBtn.disabled = true; void respond('acceptForSession'); };
+      const declineBtn = actions.createEl('button', {
+        text: '拒绝',
+        type: 'button',
+        attr: {
+          'aria-keyshortcuts': 'Escape',
+          'aria-label': '拒绝（Escape）',
+          title: '拒绝这次操作（Escape）',
+        },
+      });
+      declineBtn.onclick = () => { declineBtn.disabled = true; void respond('decline'); };
     }
   }
 
@@ -4211,16 +4659,22 @@ export default class ObsidianT3CodeView extends ItemView {
   private renderRunIndicator(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
-    const elapsed = tab.busy && tab.runStartedAt !== undefined
+    const elapsed = tab.runStartedAt !== undefined
       ? Date.now() - tab.runStartedAt
       : tab.lastElapsedMs;
     if (elapsed === undefined) {
       this.runIndicatorEl.hidden = true;
       return;
     }
+    if (!tab.busy && tab.runStartedAt !== undefined) {
+      tab.lastElapsedMs = elapsed;
+      tab.runStartedAt = undefined;
+    }
     this.runIndicatorEl.hidden = false;
     this.runIndicatorEl.toggleClass('is-shining', tab.busy);
-    this.runIndicatorEl.setText(formatElapsedMs(elapsed));
+    const elapsedText = formatElapsedMs(elapsed);
+    this.runIndicatorEl.setText(tab.busy ? `运行中，已用时 ${elapsedText}` : `已完成，${elapsedText}`);
+    this.runIndicatorEl.setAttribute('aria-label', tab.busy ? `运行中，已用时 ${elapsedText}` : `已完成，${elapsedText}`);
   }
 
   private newSessionRuntimeMode(tab = this.activeTab): string | undefined {
@@ -4234,19 +4688,33 @@ export default class ObsidianT3CodeView extends ItemView {
     return raw;
   }
 
+  private tabSessionOrigin(tab: SidebarTab): { kind: SidebarTab['sessionOrigin']; label: string } {
+    switch (tab.sessionOrigin) {
+      case 'restored': return { kind: 'restored', label: '已恢复' };
+      case 'existing': return { kind: 'existing', label: '会话' };
+      default: return { kind: 'new', label: '新会话' };
+    }
+  }
+
   private renderTabBadges(): void {
     const sig = [
       this.activeTabId,
       String(this.tabs.length),
-      ...this.tabs.map(t => `${t.id}:${t.badgeNumber}:${t.threadId ?? ''}:${t.thread?.title ?? ''}:${resolveTabBadgeStatus({ status: t.thread?.status, pendingRequestCount: t.thread?.pendingRequestCount, unread: t.unread })}`),
+      ...this.tabs.map(t => `${t.id}:${t.badgeNumber}:${t.threadId ?? ''}:${t.thread?.title ?? ''}:${t.sessionOrigin}:${resolveTabBadgeStatus({ status: t.thread?.status, pendingRequestCount: t.thread?.pendingRequestCount, unread: t.unread })}`),
     ].join('\u0000');
     if (this.lastTabBadgesSig === sig) return;
     this.lastTabBadgesSig = sig;
 
+    const focused = this.tabBadgesEl.ownerDocument.activeElement;
+    const focusedId = this.tabBadgesEl.contains(focused) ? focused?.getAttribute('data-tab-id') : null;
+    const wasClose = focused?.classList.contains('t3c-tab-badge-close');
+    let restore: HTMLButtonElement | undefined;
     this.tabBadgesEl.empty();
-    for (const tab of this.tabs) {
+    for (const [index, tab] of this.tabs.entries()) {
       const isCurrent = tab.id === this.activeTabId;
       const title = this.tabDisplayTitle(tab);
+      const origin = this.tabSessionOrigin(tab);
+      const originSuffix = origin.kind === 'new' ? '' : ` · ${origin.label}`;
       const badge = this.tabBadgesEl.createDiv({
         cls: 't3c-tab-badge',
         attr: {
@@ -4255,15 +4723,18 @@ export default class ObsidianT3CodeView extends ItemView {
             pendingRequestCount: tab.thread?.pendingRequestCount,
             unread: tab.unread,
           }),
+          'data-tab-origin': origin.kind,
         },
       });
       const selectBtn = badge.createEl('button', {
         cls: 't3c-tab-badge-select',
         attr: {
           type: 'button',
+          'data-tab-id': tab.id,
+          tabindex: isCurrent ? '0' : '-1',
           'aria-current': String(isCurrent),
-          'aria-label': isCurrent ? `当前标签：${title}` : `切换到：${title}`,
-          title: isCurrent ? title : `切换到：${title}`,
+          'aria-label': isCurrent ? `当前标签：${title}${originSuffix}` : `切换到：${title}${originSuffix}`,
+          title: isCurrent ? `${title}${originSuffix}` : `切换到：${title}${originSuffix}`,
         },
       });
       if (isCurrent) {
@@ -4272,18 +4743,30 @@ export default class ObsidianT3CodeView extends ItemView {
       } else {
         selectBtn.createSpan({ cls: 't3c-tab-badge-short', text: truncateMiddleText(title, 5) });
       }
+      if (origin.kind !== 'new') {
+        selectBtn.createSpan({ cls: 't3c-tab-origin', text: origin.label });
+      }
       if (this.tabs.length > 1) {
         const closeBtn = badge.createEl('button', {
           cls: 't3c-tab-badge-close',
           text: '×',
-          attr: { type: 'button', 'aria-label': `关闭标签：${title}`, title: `关闭标签：${title}` },
+          attr: { type: 'button', 'data-tab-id': tab.id, 'aria-label': `关闭标签：${title}`, title: `关闭标签：${title}` },
         });
+        if (tab.id === focusedId && wasClose) restore = closeBtn;
         closeBtn.onclick = (event) => {
           event?.stopPropagation?.();
           this.closeTab(tab.id);
         };
       }
-      selectBtn.onclick = () => this.activateTab(tab.id);
+      if (tab.id === focusedId && !wasClose && focused?.getAttribute('aria-current') !== 'true') restore = selectBtn;
+      selectBtn.onclick = event => {
+        if (event.detail === 0) this.selectTabFromNavigation(tab.id);
+        else this.activateTab(tab.id);
+      };
+      selectBtn.onkeydown = event => {
+        const next = tabNavigationIndex(event, index, this.tabs.length, 'horizontal');
+        if (next !== undefined) this.selectTabFromNavigation(this.tabs[next].id);
+      };
       badge.addEventListener('auxclick', event => {
         if (event.button === 1) {
           event.preventDefault();
@@ -4291,14 +4774,43 @@ export default class ObsidianT3CodeView extends ItemView {
         }
       });
     }
+    if (restore) restore.focus({ preventScroll: true });
+    else if (focusedId) this.focusCurrentTab();
+    this.updateOverflowButton();
+    if (this.openPopover === 'tabs') this.renderTabOverflowPopover();
+  }
+
+  private updateOverflowButton(): void {
+    const focused = this.tabBadgesEl.ownerDocument.activeElement;
+    const overflowFocused = focused === this.tabOverflowBtn || this.tabOverflowPopover.contains(focused);
+    if (this.rootEl.hasClass('is-wide')) {
+      if (this.openPopover === 'tabs') this.closePopovers(false);
+      if (overflowFocused || this.tabBadgesEl.contains(focused)) this.draftEl.focus({ preventScroll: true });
+      return;
+    }
+    // Measure the space available without the button and its flex gap.
+    if (this.tabs.length <= 2) this.tabOverflowBtn.hidden = true;
     const overflowed = this.tabs.length > 2
       || Number(this.tabBadgesEl.scrollWidth ?? 0) > Number(this.tabBadgesEl.clientWidth ?? 0) + 1;
     this.tabOverflowBtn.hidden = !overflowed;
-    if (!overflowed && this.openPopover === 'tabs') this.closePopovers(false);
-    if (this.openPopover === 'tabs') {
-      this.renderTabOverflowPopover();
-      this.fitPopoverToViewport(this.tabOverflowPopover);
+    if (!overflowed) {
+      if (this.openPopover === 'tabs') this.closePopovers(false);
+      if (overflowFocused) this.focusCurrentTab();
     }
+    this.revealTabBadge();
+  }
+
+  private revealTabBadge(): void {
+    // Only scroll the strip, never the surrounding note or conversation.
+    const strip = this.tabBadgesEl;
+    if (!strip.clientWidth || strip.scrollWidth <= strip.clientWidth) return;
+    const focused = strip.ownerDocument.activeElement;
+    const badge = strip.contains(focused) ? focused?.parentElement : strip.querySelector('.is-expanded');
+    if (!badge) return;
+    const bounds = strip.getBoundingClientRect();
+    const rect = badge.getBoundingClientRect();
+    if (rect.left < bounds.left) strip.scrollLeft += rect.left - bounds.left;
+    else if (rect.right > bounds.right) strip.scrollLeft += rect.right - bounds.right;
   }
 
   private refreshNoteFooter(): void {
@@ -4327,22 +4839,29 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
+  private composerActivity(tab = this.activeTab): ComposerActivity {
+    if (tab.submitting) return 'submitting';
+    if (tab.uncertainCommandId && tab.checking) return 'verifying';
+    if (tab.uncertainCommandId) return 'uncertain';
+    if (tab.checking) return 'checking';
+    if (tab.busy) return 'busy';
+    return 'ready';
+  }
+
   private refreshBanner(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
+    const activity = this.composerActivity(tab);
     const safeLink = this.safeThreadLink(tab.thread);
-    const fallbackReason = this.storeState.connectionPhase === 'fallback-cli'
-      ? this.storeState.connectionError
-      : undefined;
     const displayError = this.storeState.connectionPhase === 'reconnecting'
       ? (this.storeState.connectionError ?? this.actionError)
       : (this.actionError ?? (this.storeState.connectionPhase === 'disconnected' ? this.storeState.connectionError : undefined));
     const banner = resolveStatusBanner({
       ready: this.ready,
       checking: tab.checking || this.storeState.connectionPhase === 'connecting',
+      activity,
       error: displayError,
       threadError: tab.threadError,
-      fallbackReason,
       connectionPhase: this.storeState.connectionPhase,
       supportsApprovals: this.storeState.capabilities.supportsApprovals,
       hasUncertainDispatch: Boolean(tab.uncertainCommandId),
@@ -4351,10 +4870,11 @@ export default class ObsidianT3CodeView extends ItemView {
     });
     this.bannerEl.hidden = banner === null;
     this.bannerSettingsBtn.hidden = !banner?.showSettings;
+    this.bannerRetryBtn.hidden = !banner?.showRetry;
+    this.bannerRetryBtn.disabled = true;
     if (banner) {
       this.bannerEl.setAttribute('data-tone', banner.tone);
       this.bannerTextEl.setText(banner.message);
-      this.bannerRetryBtn.hidden = !banner.showRetry;
       this.bannerRetryBtn.disabled = tab.checking || (tab.busy && this.ready && !tab.threadError);
       this.bannerLinkEl.hidden = !banner.link;
       if (banner.link) this.bannerLinkEl.href = banner.link;
@@ -4370,16 +4890,41 @@ export default class ObsidianT3CodeView extends ItemView {
     const contextOverflow = (tab.contextPack?.omittedCount ?? 0) > 0;
     const contextUnavailable = (tab.contextPack?.unavailableCount ?? 0) > 0;
     const contextBlocked = contextOverflow || contextUnavailable;
+    const projectBlocked = this.remoteProjectSelectionRequired();
+    const connectionBlocked = this.connectionBlockedReason();
+    const activity = this.composerActivity(tab);
+    const activityCopy: Record<ComposerActivity, { label: string; title: string; busy: boolean }> = {
+      ready: { label: '发送消息', title: '发送', busy: false },
+      submitting: { label: '正在发送消息', title: '正在发送消息，请稍候', busy: true },
+      uncertain: { label: '上一条消息待核对', title: '上一条消息待核对，请先核对', busy: false },
+      verifying: { label: '正在核对上一条消息', title: '正在核对上一条消息，请稍候', busy: true },
+      checking: { label: '正在读取会话', title: '正在读取会话，请稍候', busy: true },
+      busy: { label: 'Agent 正在运行', title: 'Agent 正在运行，可点击停止运行', busy: true },
+    };
+    const copy = activityCopy[activity];
     this.stopBtn.hidden = !canStop;
     this.stopBtn.disabled = !canStop;
+    this.stopBtn.setAttribute('aria-label', activity === 'busy' ? '停止运行：Agent 正在运行' : '停止运行');
+    this.stopBtn.title = activity === 'busy' ? '停止运行：Agent 正在运行' : '停止运行';
+    if (activity === 'busy') this.stopBtn.setAttribute('aria-busy', 'true');
+    else this.stopBtn.removeAttribute('aria-busy');
     this.sendBtn.hidden = !hasDraft || canStop;
-    this.sendBtn.disabled = !this.ready || tab.busy || tab.checking || !hasDraft || contextBlocked;
-    this.sendBtn.title = contextUnavailable
+    this.sendBtn.disabled = !this.ready || projectBlocked || tab.busy || tab.checking || Boolean(tab.uncertainCommandId) || !hasDraft || contextBlocked;
+    const sendTitle = contextUnavailable
       ? '本轮上下文有无法读取的条目，请先移除后再发送。'
       : contextOverflow
         ? '本轮上下文超出预算，请点击用量半圆管理引用。'
-        : '发送';
+        : connectionBlocked
+          ? connectionBlocked
+          : projectBlocked
+            ? '请先选择远程 T3 项目。'
+            : copy.title;
+    this.sendBtn.title = sendTitle;
+    this.sendBtn.setAttribute('aria-label', sendTitle === copy.title ? copy.label : `${copy.label}：${sendTitle}`);
+    if (copy.busy) this.sendBtn.setAttribute('aria-busy', 'true');
+    else this.sendBtn.removeAttribute('aria-busy');
     this.draftEl.readOnly = tab.submitting;
+    this.draftEl.setAttribute('aria-readonly', String(tab.submitting));
     this.contextTrayEl.querySelectorAll('button').forEach(chip => { chip.disabled = tab.submitting; });
   }
 
@@ -4398,9 +4943,23 @@ export default class ObsidianT3CodeView extends ItemView {
   private newSessionBlockedReason(tab = this.activeTab): string | undefined {
     if (this.storeState.connectionPhase === 'connecting' || (!this.ready && tab.checking)) return '正在连接 T3 Code…';
     if (!this.ready) return '本地 T3 Code 未连接，暂时无法新建会话';
+    if (this.remoteProjectSelectionRequired()) return '请先选择远程 T3 项目';
     if (tab.submitting) return '正在发送消息，请稍候';
     if (tab.checking) return '正在读取会话，请稍候';
     return undefined;
+  }
+
+  private connectionBlockedReason(): string | undefined {
+    switch (this.storeState.connectionPhase) {
+      case 'connecting':
+        return '正在连接 T3 Code…';
+      case 'reconnecting':
+        return '连接中断，正在重连…';
+      case 'disconnected':
+        return 'T3 Code 连接已断开，请点击重试。';
+      default:
+        return this.ready ? undefined : 'T3 Code 尚未连接，请先重试连接。';
+    }
   }
 
   private refreshNewSessionActions(tab = this.activeTab): void {
@@ -4445,6 +5004,10 @@ export default class ObsidianT3CodeView extends ItemView {
   private refreshControls(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
+    if (!tab.threadId) {
+      this.approvalAreaEl.empty();
+      this.approvalAreaEl.hidden = true;
+    }
     const adapter = this.app.vault.adapter;
     const vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
     const path = vaultPath;
@@ -4500,6 +5063,48 @@ export default class ObsidianT3CodeView extends ItemView {
     this.refreshNoteFooter();
     this.refreshUsageGauge();
     this.renderSessionLists();
+    this.renderRemoteProjectSelector();
+  }
+
+  private renderRemoteProjectSelector(): void {
+    if (!this.remoteProjectEl) return;
+    const remote = isRemoteServerUrl(this.plugin.settings.serverUrl);
+    this.remoteProjectEl.hidden = !remote;
+    if (!remote) {
+      if (this.remoteProjectErrorEl) this.remoteProjectErrorEl.hidden = true;
+      return;
+    }
+    const projects = this.storeState.remoteProjects;
+    const selected = this.remoteProjectSwitchingId ?? this.storeState.selectedRemoteProjectId ?? '';
+    this.remoteProjectEl.empty();
+    this.remoteProjectEl.createEl('option', {
+      text: projects.length ? '选择远程项目…' : '未发现可用远程项目',
+      value: '',
+    });
+    for (const project of projects) {
+      this.remoteProjectEl.createEl('option', {
+        text: project.title + ' · ' + project.workspaceRoot,
+        value: project.id,
+      });
+    }
+    this.remoteProjectEl.value = selected;
+    this.remoteProjectEl.disabled = this.remoteProjectSwitching
+      || projects.length === 0
+      || this.storeState.connectionPhase !== 'connected-rpc';
+    this.remoteProjectEl.setAttribute('aria-busy', String(this.remoteProjectSwitching));
+    this.remoteProjectEl.title = this.remoteProjectSwitching
+      ? '正在切换远程项目…'
+      : (this.connectionBlockedReason() ?? '选择远程 T3 项目');
+    if (this.remoteProjectErrorEl) {
+      const errorId = this.remoteProjectErrorId;
+      this.remoteProjectErrorEl.hidden = !errorId || !this.remoteProjectErrorMessage;
+      if (errorId && this.remoteProjectErrorMessage) {
+        const project = projects.find(candidate => candidate.id === errorId);
+        const target = project?.title ?? errorId;
+        this.remoteProjectErrorTextEl.setText(`切换远程项目“${target}”失败：${this.remoteProjectErrorMessage}`);
+        this.remoteProjectRetryBtn.disabled = this.remoteProjectSwitching;
+      }
+    }
   }
 
   private renderMessages(messages: Message[]): void {

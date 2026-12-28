@@ -31,7 +31,7 @@
     <circle cx="348" cy="178" r="3.5" fill="#8B5CF6"/>
     <text x="362" y="182" font-size="12" fill="#4C1D95">Backend manager</text>
     <circle cx="348" cy="212" r="3.5" fill="#8B5CF6"/>
-    <text x="362" y="216" font-size="12" fill="#4C1D95">RPC first · CLI fallback</text>
+    <text x="362" y="216" font-size="12" fill="#4C1D95">RPC-only bridge</text>
     <circle cx="348" cy="246" r="3.5" fill="#8B5CF6"/>
     <text x="362" y="250" font-size="12" fill="#4C1D95">Vault safety guard</text>
     <circle cx="348" cy="280" r="3.5" fill="#8B5CF6"/>
@@ -78,7 +78,7 @@
 
     <rect x="48" y="456" width="1104" height="64" rx="14" fill="#F0FDF4" stroke="#BBF7D0" stroke-width="1.5"/>
     <text x="72" y="482" font-size="12.5" font-weight="700" fill="#166534">Vault safety by default</text>
-    <text x="72" y="504" font-size="11.5" fill="#15803D">Overlapping projects stay approval-required; note access is read-only; pairing codes and session tickets never touch disk.</text>
+    <text x="72" y="504" font-size="11.5" fill="#15803D">T3 Code owns permissions; pairing codes and session tickets never touch disk.</text>
 
     <text x="48" y="548" font-size="11" fill="#94A3B8">Illustration — not a screenshot. See docs/ARCHITECTURE.md for the implementation.</text>
   </g>

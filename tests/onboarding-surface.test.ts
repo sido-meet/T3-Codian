@@ -320,13 +320,13 @@ describe('README English/Chinese symmetry', () => {
   const en = readText('README.md');
   const zh = readText('README.zh-CN.md');
 
-  it('has identical heading level sequences (h1 x1, h2 x13, h3 x12)', () => {
+  it('has identical heading level sequences for the bilingual Bridge docs', () => {
     const enHeadings = extractHeadings(en);
     const zhHeadings = extractHeadings(zh);
     expect(enHeadings).toEqual(zhHeadings);
-    expect(enHeadings).toHaveLength(26);
+    expect(enHeadings).toHaveLength(28);
     expect(enHeadings.filter(level => level === '#')).toHaveLength(1);
-    expect(enHeadings.filter(level => level === '##')).toHaveLength(13);
+    expect(enHeadings.filter(level => level === '##')).toHaveLength(15);
     expect(enHeadings.filter(level => level === '###')).toHaveLength(12);
   });
 
@@ -338,10 +338,29 @@ describe('README English/Chinese symmetry', () => {
   });
 
   it('keeps the Configuration and Troubleshooting tables aligned', () => {
-    expect(tableDataRows(sectionBetween(en, '## Configuration'))).toHaveLength(10);
-    expect(tableDataRows(sectionBetween(zh, '## 配置'))).toHaveLength(10);
-    expect(tableDataRows(sectionBetween(en, '## Troubleshooting'))).toHaveLength(8);
-    expect(tableDataRows(sectionBetween(zh, '## 常见问题'))).toHaveLength(8);
+    expect(tableDataRows(sectionBetween(en, '## Configuration'))).toHaveLength(7);
+    expect(tableDataRows(sectionBetween(zh, '## 配置'))).toHaveLength(7);
+    expect(tableDataRows(sectionBetween(en, '## Troubleshooting'))).toHaveLength(7);
+    expect(tableDataRows(sectionBetween(zh, '## 常见问题'))).toHaveLength(7);
+  });
+
+  it('documents the current seven-setting RPC-only onboarding surface', () => {
+    for (const [label, text] of [['README.md', en], ['README.zh-CN.md', zh]] as const) {
+      for (const setting of [
+        '连接方式',
+        'T3 服务地址（可选）',
+        'T3 CLI 路径',
+        '默认 Provider 实例 ID',
+        '默认模型',
+        '本地模型预设',
+        '手动一次性配对码（仅内存有效）',
+      ]) {
+        expect(text, `${label} missing ${setting}`).toContain(setting);
+      }
+      for (const obsolete of ['后端连接模式', 'T3 项目目录', 'T3 项目 ID', 'CLI 降级模型预设', '允许在知识库目录使用非「需要审批」权限（高风险）']) {
+        expect(text, `${label} still documents ${obsolete}`).not.toContain(obsolete);
+      }
+    }
   });
 
   it('documents the community listing, self-check, first-run checklist, and account disclosure', () => {

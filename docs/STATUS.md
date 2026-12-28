@@ -1,6 +1,120 @@
 # Obsidian T3 Code 项目状态
 
+# 2026-12-28 — UX-005 多标签键盘导航与当前标签定位
+
+- **进展**　已在 `fix/ux-005-tab-keyboard-navigation` 完成修复和本地验证。已按两轮审查意见补齐后台刷新、原生键盘激活和 Escape 冲突场景。独立只读复审结论为 Go，未发现 blocker 或 major，待提交和远程检查。
+- **交互**　左右方向键和 Home、End 切换会话。打开“全部标签”后先聚焦当前会话，上下方向键只移动焦点，Enter 选择，Escape 返回入口。后台刷新按标签 ID 恢复正在操作的按钮或列表行，保留输入框和其他面板的焦点。在当前标签按 Enter 或空格保留焦点及展开的工具详情，鼠标点击仍进入输入框。组合输入、修饰键和已处理的导航键由宿主继续处理。
+- **实机验证**　agent-browser 连接独立 Obsidian 1.16.2 进程，仅使用离线 `test-vault`。三个标签时，240 和 300 像素侧栏的当前标题从 0 像素恢复到 46 像素。420 像素侧栏也能完整显示标题和关闭按钮。已验证后台未读更新、插件重载、重新选择滚出视野的标签，以及切换到 680 像素宽屏布局时的焦点去向。
+- **自动验证**　新增 9 条侧栏回归测试。侧栏 84 条、全仓 40 个文件 665 条测试和覆盖率复跑全部通过。语句覆盖率 89.85%，分支覆盖率 83.01%。类型检查、严格 lint、构建、密钥扫描、生产依赖审计和差异检查均通过。生产包 290,944 字节，上限 294,912 字节。密钥扫描 0 违规，生产依赖 0 漏洞。Obsidian lint 仍有 `src/settings-tab.ts:6` 的既有设置搜索警告。
+- [实施计划](superpowers/plans/2026-12-28-ux-005-tab-keyboard-navigation.md) · [复现步骤与验收结果](ux-audit/2026-12-27-experience-roadmap.md)
+
+# 2026-12-28 — UX-006 Composer 发送与核对状态反馈
+
+- **状态**　已完成红测、修复、隔离 Obsidian 1.16.2 实机复测、修复后独立复审和工程门禁，待提交 PR。
+- **问题**　发送中、待确认、核对中、读取会话和运行中共用“发送”按钮文案。核对进行时横幅仍提示点击已禁用的“重试”，发送按钮没有 aria-busy 或当前阻断原因。
+- **证据**　复现记录保存在未纳入仓库的临时隔离环境中，仅包含控件状态投影，不包含真实 Vault 内容或凭据。修复后已验证发送中、待确认、核对中、读取会话、运行中和恢复就绪状态。
+- **计划**　先补红测，再统一按钮、输入框和横幅的状态表达，保持 RPC-only、幂等写入和重试流程不变。审查后的 `aria-label` 已与 tooltip 共享连接、项目和上下文阻断优先级。
+- **验证**　40 个测试文件、667 个测试全部通过。语句覆盖率 89.88%，分支覆盖率 83.12%。类型检查、严格 lint、生产构建、密钥扫描、生产依赖审计和差异检查均通过。生产包 292,557 字节，上限 294,912 字节。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。修复后独立复审结论为 Go，未发现 blocker 或 major。
+- [实施计划](superpowers/plans/2026-12-28-ux-006-composer-state-feedback.md) · [体验审计路线图](ux-audit/2026-12-27-experience-roadmap.md)
+
+# 2026-12-28 — UX-007 Context Pack 超限清理
+
+- **状态**　已完成实现、全量门禁和独立复审，待提交 PR。
+- **问题**　Context Pack 超出预算时，发送被阻止，但恢复路径藏在“上下文与账号额度 → 管理本轮引用”中，只能逐项移除；Composer 上的上下文警告按钮缺少独立的 `aria-label` 和 tooltip。
+- **验收标准**　提供只移除 `omitted` 条目的“移除超限引用”动作；保留已包含、已截断和无法读取条目的既有语义；为警告按钮补充可读名称和 tooltip；无超限条目时隐藏快速清理动作。
+- **实施计划**　[2026-12-28-ux-007-context-cleanup.md](superpowers/plans/2026-12-28-ux-007-context-cleanup.md)
+- **验证**　新增 2 条侧栏回归测试，覆盖快速移除、无障碍属性、usage 弹层打开、重复点击安全性、非 `omitted` 状态保留和无超限条目时隐藏动作。全量 40 个测试文件、669 个测试通过，语句覆盖率 90.02%，分支覆盖率 83.28%。类型检查、严格 lint、生产构建、Obsidian lint、密钥扫描、生产依赖审计和差异检查均通过。生产包 293,514 字节，上限 294,912 字节。独立复审发现的文档状态和测试边界问题已修复，结论为 Go，未发现 blocker 或 major。
+
+# 2026-12-28 — UX-008 审批卡片风险与键盘安全
+
+- **状态**　已完成红测、实现、完整工程门禁和独立只读复审，待提交 PR。
+- **问题**　审批卡片把风险直接显示为英文枚举，缺少操作后果说明和键盘确认入口。卡片只有区域角色，用户在窄栏或键盘场景下难以判断风险，也无法快速完成安全默认动作。
+- **实现**　风险显示为“低风险 / 中风险 / 高风险”，并按读取、写入、网络、执行和其他操作提供后果说明。卡片新增稳定的 `aria-label`、`aria-describedby`、`tabindex=0` 和 `aria-keyshortcuts`。普通 Enter 触发“允许一次”，Escape 触发拒绝，拒绝原因输入框中的 Enter 保留输入语义。按钮补充快捷键提示和无障碍名称，复用现有审批响应幂等锁。
+- **测试**　新增 `explains approval risk and supports safe keyboard defaults` 回归用例，先验证生产代码缺少 `tabindex` 时失败，再验证风险文案、卡片焦点上的 Enter/Escape、按钮事件不覆盖原生语义、输入框 Enter 隔离和单次 RPC 响应。全量 40 个测试文件、670 个测试通过，覆盖率为 90.14% statements / 83.36% branches。类型检查、严格 lint、生产构建、密钥扫描、生产依赖审计和 `git diff --check` 均通过。生产包 294,559 字节，上限 294,912 字节。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。
+- **独立复审**　只读复审结论为 Go，未发现 blocker 或 major。复审确认审批幂等锁、连接代数检查、失败回显、`supportsFeedback` 语义和键盘事件边界均保持不变。
+- **计划**　[2026-12-28-ux-008-approval-card-safety.md](superpowers/plans/2026-12-28-ux-008-approval-card-safety.md)
+
+# 2026-12-28 — UX-004 会话来源视觉区分
+
+- **状态**：[PR #119](https://github.com/sido-meet/T3-Codian/pull/119) 的 `f687706` 已通过全部三项远程检查。
+- **问题与证据**：恢复快照中的历史会话、新会话草稿和从历史列表切入的现有会话都使用同一组标签结构，用户只能依赖标题和 `aria-current` 判断来源，恢复状态在通知消失后没有持续的视觉标识。新增红测先在缺少 `data-tab-origin` 时失败，再在实现后通过。
+- **实现**：为侧栏标签增加独立 `sessionOrigin` 状态，区分 `new`、`restored` 和 `existing`。恢复快照、历史切换、发送创建线程、后端重置和远程配对重置都会更新该状态。标签增加 `data-tab-origin`、来源文本和来源感知的无障碍名称，保留现有新会话标题和 `aria-current` 契约。
+- **测试**：新增 `labels new, restored and existing session origins in tab badges` 回归测试，覆盖恢复标签、新会话标签、历史切换后的现有会话以及新会话发送后转为现有会话。
+- **验证**：40 个测试文件、656 个测试全部通过，覆盖率为 89.75% statements / 82.72% branches。`npm run typecheck`、严格 lint、生产 build、secret scan（0 violations）、生产依赖审计（0 vulnerabilities）和 `git diff --check` 均通过。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。
+- **独立复审**：只读复审结论为 Go，未发现 blocker、major 或实质性 minor。审查确认来源状态转场、无障碍名称、缓存签名失效和现有标签契约均保持正确。关闭按钮继续只包含会话标题，避免重复来源信息。
+- **待办**：等待用户审核与合并。
+
+# 2026-12-27 — 交互与使用体验审计启动
+
+- **审计路线图**：新增 [交互与使用体验审计路线图](ux-audit/2026-12-27-experience-roadmap.md)，按连接、项目、会话、Composer、Context Pack、权限、审批、Obsidian 布局和稳定性等领域累计记录可复现 issue。
+- **UX-001**：远程项目切换缺少进行中反馈。已增加选择器忙碌状态、`aria-busy`、重复操作保护和连接代数失效清理，并新增侧栏回归测试。
+- **验证状态**：UX-001 已完成完整门禁和独立只读复审。40 个测试文件、652 个测试全部通过，覆盖率为 89.64% statements / 82.64% branches，生产包 `main.js` 为 286,098 bytes，secret scan 0 violations，生产依赖审计 0 vulnerabilities。`lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。复审未发现 blocker 或 major finding。[PR #115](https://github.com/sido-meet/T3-Codian/pull/115) 的 `a6cdf60` 已通过三项远程检查。
+- **UX-002**：远程项目切换失败缺少项目级恢复动作。已增加选择器下方的错误区域、失败项目标识和同项目重试按钮，错误文本净化，新增回归测试，并修复切回本机连接时远程错误区域残留的问题。当前分支 `fix/ux-002-remote-project-recovery`，已完成红测复现、修复后定向测试、侧栏回归测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding。[PR #116](https://github.com/sido-meet/T3-Codian/pull/116) 的 `dd45887` 已通过三项远程检查。
+- **UX-003**：断线时发送按钮和远程项目选择器错误地把“选择项目”显示为首要原因，掩盖了连接恢复状态。已让连接阶段优先于项目选择状态，发送按钮和项目选择器在连接中、重连中和断开时显示一致的恢复提示，并新增断线回归测试。当前分支 `fix/ux-003-connection-state-layering`，已完成红测复现、修复后定向测试、完整工程门禁和独立只读复审，未发现 blocker 或 major finding。[PR #118](https://github.com/sido-meet/T3-Codian/pull/118) 的 `3505430` 已通过三项远程检查。
+
+# 2026-12-27 — RPC-only Bridge 一次性重构（当前工作）
+
+- **状态**：生产代码与文档重构已完成，最终门禁和独立复审正在进行。当前分支为 `refactor/rpc-only-bridge`，工作区尚未提交。
+- **产品定位**：T3-Codian 是 T3 Code 的 Obsidian Bridge。T3 Code 是唯一 Agent 后端，RPC 是唯一聊天、会话、审批、停止、模型和状态通道。插件不启动、安装、更新或管理独立 T3 Server。
+- **代码收敛**：`BackendMode` 只保留 `rpc`；移除 CLI backend、CLI-only 设置、RPC 失败自动降级、`fallback-cli` 阶段，以及未被生产引用的 `src/t3/connection.ts`、`src/t3/session.ts` 和旧测试。CLI 仍仅用于本机发现和短期鉴权。
+- **生命周期与安全**：RPC 失败保持 `disconnected`，清理 live providers/threads 投影并保留草稿与待确认写入。待确认写入只能在同一 RPC identity 下查询和幂等重放。远程凭据只在内存中，重载后需重新配对。
+- **远程项目选择**：远程连接只展示服务 shell 返回的未删除、未归档项目，必须在侧栏显式选择项目后才能恢复历史或发送消息。切换项目会清理旧线程订阅、审批详情和历史游标，不把本机 Vault 路径或 cwd 发给远端。
+- **文档同步**：新增并采用 [ADR-0012](adr/0012-t3-codian-rpc-only-bridge.md)，重写 [架构说明](ARCHITECTURE.md)，同步 [PRD](PRD.md)、双语 README、ADR 索引和本状态文档。旧 CLI fallback ADR 保留为历史记录并标记为 Superseded。
+- **验收标准**：`typecheck`、`lint`、`lint:obsidian`、全量 Vitest、生产 build、secret scan、`git diff --check` 全部通过；独立只读 Code Review 无 blocker 或未处理的高风险发现；不修改真实 Obsidian Vault；不合并 PR。
+- **说明**：下面较早条目记录历史分支和历史架构，不能作为当前 RPC-only 实现的能力声明。
+
+# 2026-12-27 — 会话生命周期第一阶段第二轮复审（Issue #112）
+
+- [PR #113](https://github.com/sido-meet/T3-Codian/pull/113) 沿用 `refactor/112-session-lifecycle` 分支。`28f3f86` 的三个远程检查已通过，本轮修复已通过独立复审，推送后需重新验证。
+- 侧栏新会话省略项目 ID 时，管理器保存 RPC 解析出的实际项目。重试在核查前后确认服务、环境和项目，项目未知或发生切换时保留待确认记录。创建线程后若连接或项目改变，停止后续派发。
+- 完整快照按项目与会话分别合并，较新的无关事件不会阻止项目重新匹配。解析期间继续显示上次确认的列表，本地 Skills 路径跟随已确认的本地项目。历史分页、计数和侧栏加载状态只跟随当前连接、项目与游标。
+- 同序号完整快照会替换旧快照记录，保留实时编辑、删除和已加载的历史页。新版快照移除历史页后，分页会从新游标开始，避免因计数序号较新而跳过会话。
+- 凭据签发仅在同一服务和环境内共用。旧 401 与迟到的 HTTP 正文不能覆盖新配对。清除凭据后停止后续配对校验。配对失败保留有效凭据和 CLI 轮询，初始化中断也计入最多五次自动重连。
+- 显式切换 RPC 连接时清理旧订阅与会话详情，避免向新环境自动发送旧线程 ID。原连接内的自动重连仍按序号续传。旧的取消操作不能关闭新连接中同名线程的订阅。
+- 本地 lint 与类型检查通过。完整测试和覆盖率复跑均为 44 个文件、670 个用例全部通过，语句覆盖率 89.57%，分支覆盖率 82.87%。另以种子 112 打乱执行鉴权、管理器、RPC 共 121 条用例，全部通过。生产包 `main.js` 为 293,599 字节，低于 294,912 字节上限。密钥扫描 0 违规，生产依赖审计 0 漏洞。Obsidian lint 仅报告 `src/settings-tab.ts:6` 已有的设置搜索警告。
+- 最终独立复审确认同序号快照、项目目录与历史页恢复的修复有效，未发现阻塞或重大回归。审查者复跑 69 个 RPC 用例、类型检查和差异检查均通过。
+- 待办为本轮提交的远程 Windows 和 Ubuntu 验证。用户负责合并。错误分类、审批恢复及草稿与上下文的控制器迁移留在 [#112](https://github.com/sido-meet/T3-Codian/issues/112) 后续阶段。
+
+# 2026-12-26 — 连接与会话生命周期竞态复审（Issue #112）
+
+- 第一轮复审修复已随 `28f3f86` 推送至 [PR #113](https://github.com/sido-meet/T3-Codian/pull/113)。
+- **修复**：保留已确认 `thread.create` 的待确认线程 ID并绑定服务 origin、environment 和 project 身份；服务切换后拒绝旧消息核查或重放；为自动重连引入独立 transport attempt generation，旧 shell/provider/subscription 回调不能写入新连接；为鉴权续签引入 session operation generation，旧 HTTP 401 续签不能覆盖新配对凭据；历史分页按 shell sequence 维护实时更新和删除 tombstone，旧分页不能覆盖 `thread.updated` 或复活 `thread.removed`。
+- **回归测试**：新增 `tests/auth.test.ts`、`tests/backend-manager.test.ts` 和 `tests/rpc-backend.test.ts` 的稳定竞态用例，覆盖同服务重试、服务身份不匹配、并发重连、鉴权续签和历史分页实时事件；`tests/lifecycle.test.ts` 继续验证请求终态幂等性。
+- **本地验证**：`npm run typecheck`、`npm run lint`、`npm test`、`npm run test:coverage`、`npm run build`、`npm run scan:secrets` 和 `npm audit --omit=dev --audit-level=high` 均通过。当前全量测试为 44 个文件、610 条测试，语句覆盖率 89.26%，`main.js` 为 294,884 bytes，低于 294,912 bytes 体积门禁；`npm run lint:obsidian` 仅保留 `src/settings-tab.ts:6` 的既有 settings search warning。
+- **独立复审**：独立只读审查已完成，未发现 blocker 或 major；审查者复跑 `npm run typecheck`、`npm test -- --run`（44 个文件、610 条测试）和 `git diff --check` 均通过。
+- 该提交的 Windows、Ubuntu 和密钥扫描检查均通过。
+
+# 2026-12-26 — 连接与会话生命周期第一阶段（Issue #112）
+
+- **状态**：已完成第一阶段实现与本地测试，分支为 `refactor/112-session-lifecycle`，尚未创建 PR，合并由用户执行。
+- **实现**：新增纯函数 lifecycle generation、request token 和请求状态转移模型；`T3BackendManager` 现在会拒绝过期连接完成结果并使 `dispose()` 失效所有未完成连接；`T3Store` 会忽略旧 token 对 pending dispatch 的覆盖和终态清理。
+- **设计记录**：[ADR-0011](adr/0011-session-lifecycle-state-machine.md)、[设计文档](superpowers/specs/2026-12-26-session-lifecycle-design.md)、[实施计划](superpowers/plans/2026-12-26-session-lifecycle-state-machine.md)。
+- **验证**：新增 lifecycle、并发连接、stale pairing、旧 dispatch 完成、刷新结果和未确认重试竞态回归测试。当前 `npm test` 已通过（44 个测试文件、579 条测试），`npm run test:coverage` 全局语句覆盖率 88.99%，`npm run build` 生成 `main.js` 290,152 bytes，`npm run scan:secrets` 0 violations。`npm run lint:obsidian` 仍只有 `src/settings-tab.ts:6` 的既有 settings search warning。
+- **审查修复**：独立审查指出并已修复旧 RPC transport exhaustion 回调、刷新 providers/threads 的旧 backend 写入，以及 `retryPendingDispatch()` 在核查期间被同 command 替换的 TOCTOU 竞态。旧回调现在携带并校验 RPC transport epoch，pending 重试使用原 request token。
+- **复审补充**：复审发现 RPC backend 的读取方法本身会同步 Store。`getProviders()`、`listThreads()` 与 shell snapshot 现在接受并校验 transport epoch，过期读取在内部提交前直接停止，避免旧 refresh 短暂污染 Store。
+- **追加修复**：补充审查发现 CLI `openThread()` 的旧 poller 仍可能在重连后提交 `thread.detail`。Manager 现在为 thread 回调捕获 generation 和 backend 身份，过期回调会在写入 Store 或转发 UI 前丢弃，并新增回归测试。
+- **待办**：完成完整门禁，独立审查后再决定是否推送和创建 PR。第二阶段再迁移错误分类、审批恢复和草稿/上下文切换。
+
+# 2026-12-26 — 后续交互与可访问性优化（Issue #101–#110）
+
+- **状态**：已完成实现、本地验证和独立只读代码审查，已推送分支并创建 [PR #111](https://github.com/sido-meet/T3-Codian/pull/111)，合并由用户执行。
+- **Issue 与实现**：模型筛选空状态提供清除动作（#101）；历史回复显示结果计数、清除筛选并支持复制（#102、#110）；审批响应在请求期间幂等且禁用重复操作（#103）；Context Pack 生成前也可清空引用（#104）；上下文预算显示可读百分比、90% 预警和超限状态（#105）；`@` 正文搜索提示最近 120 篇笔记范围（#106）；空历史提供开始新会话入口（#107）；运行计时器补充 `status`、实时播报和完成状态（#108）；历史会话展示后端标签（#109）。
+- **测试与门禁**：新增 8 个侧栏回归用例覆盖全部 10 个 Issue。`npm run typecheck` 通过，`npm run lint` 通过，`npm run lint:obsidian` 通过（保留 `src/settings-tab.ts:6` 的既有设置搜索 warning），`npm test` 通过（43 个测试文件、568 条测试），`npm run test:coverage` 通过（全局语句覆盖率 88.97%），`npm run build` 通过（`main.js` 287,735 B，bundle 校验通过），`npm run scan:secrets` 通过（0 violation）。
+- **CI 修复**：修正 `realpath` 失败时的工作区回退，保留已验证的原始路径，避免 Linux runner 将 Windows 路径错误拼接到当前目录。
+
+# 2026-12-25 — Windows 工作区访问修复
+
+- 修复工作区检查将 `realpath` 失败误判为目录不可访问的问题。现在先用 `stat` 验证目录，再把 `realpath` 作为可选规范化步骤，Windows 驱动器或 junction 规范化失败时继续使用原路径。
+- 新增回归测试覆盖 `E:\Projects\T3-Codian` 这类 Windows 路径，以及真实不存在路径和非目录路径。`npm run typecheck`、`npm run lint`、`npm test`（43 个测试文件、560 条测试）和 `npm run build` 均已通过。
+
 **2026-11-26** · MVP v0.1 已实现，剩余首字时延目标和远端 CI 验收。
+
+## 2026-12-23 — 侧栏搜索、会话状态与标签交互
+
+- 通过 agent-browser 查看 [Claudian](https://github.com/YishenTu/claudian) 的双栏、单栏和提及设计，以及 [Copilot](https://github.com/logancyang/obsidian-copilot) 的多轮任务与权限说明。结合 test-vault 实测和代码检查创建 #90–99。
+- 分支 `feat/90-sidebar-ux` 已实现搜索同步、Esc 退出、无结果恢复、分页范围说明、审批刷新、完整标题、置顶和稍后提醒标识、全部标签状态、宽度重测及提及原因翻译。待用户合并。
+- 回归用例在修改前 5 个失败。独立审查指出按钮自身占宽导致误判，补测复现后修正并通过复审。lint、typecheck、43 个文件 558 条测试和生产构建通过，main.js 284,265 字节。Obsidian 1.16.2 隔离测试库实测 300 → 640px 查询同步、Esc 回焦、窄栏清空恢复。
+- #60 已在 GitHub 记录新版复核，详见 [ADR-0006](adr/0006-native-tool-bridge-blocker.md)。会话级服务注册仍阻塞，未实现工具原型或执行模型与性能验收。
 
 ## 当前状态
 
@@ -543,7 +657,7 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
   - 安全修复后 run-2（`minimax-run-2.json`）：23938 ms；`commandSource=turn-item:nativeItemRef`；accept 18 ms；kv Turn1 15054/128=0.85% → Turn2 18423/15104=81.98%；tool providerTurn 16939/16843=99.43%，聚合 33783/17033=50.42%；清理 5/5。
   - 口径：`ttftSource=stream` 但全部 `streamed=false` → `ttftMs` 为 dispatch→首个非空 `assistant_message` 事件（≈响应到达延迟，非 token 级 TTFT）；`cachedInputTokens` 为提示缓存命中 token（计入 inputTokens），非内部 KV cache 直接测量；`providerTurn.tokenUsage`（最后响应）与 `turnTokenUsage`（整轮累计）分开记录。
 - **测试与文档**：新增 `tests/t3-eval.test.ts` 112 条（白名单/关联 fail-closed/脱敏/比率/参数/CLI 离线模式，私有临时目录断言零副作用）；`EVALUATION.md` 第 7 轮章节（含复跑一致性）；研究报告 34–44、46–50；plan `2026-12-20-r7-minimax-eval.md`；BACKLOG 新增 BL-063～BL-069；DECISIONS D-010；LESSONS L-024～L-026。
-- **独立复核**：20 子 Agent（Wave A 9 研究/审计 → Wave B 4 实现/文档 → Wave C 7 Reviewer/QA/事实/清理/指标/UX/发布）。Reviewer 首轮 approve-with-fixes（高危：校验前剥离 `\ncwd` 可绕过；中危：approval 无关联时启发式回退）→ 修复（nativeItemRef 强关联 fail-closed、sessionVerified 计入 ok、waitCode 保留、project UUID 提前记录、动态配额、摘要图例/streamed、help 扩充等）→ 复核 approve-with-fixes（仅文档，已修）；QA 首轮 pass-with-gaps（H1：48 报告含 session UUID）→ 脱敏/重建报告 38/47 → 复核 **pass-with-gaps**（无提交阻断，最终扫描干净）；事实核查/指标复算/清理/UX/发布卫生均关闭阻断。
+- **独立复核**：20 子 Agent（Wave A 9 研究/审计 → Wave B 4 实现/文档 → Wave C 7 Reviewer/QA/事实/清理/指标/UX/发布）。Reviewer 首轮 approve-with-fixes（高危：校验前剥离 `cwd` 可绕过；中危：approval 无关联时启发式回退）→ 修复（nativeItemRef 强关联 fail-closed、sessionVerified 计入 ok、waitCode 保留、project UUID 提前记录、动态配额、摘要图例/streamed、help 扩充等）→ 复核 approve-with-fixes（仅文档，已修）；QA 首轮 pass-with-gaps（H1：48 报告含 session UUID）→ 脱敏/重建报告 38/47 → 复核 **pass-with-gaps**（无提交阻断，最终扫描干净）；事实核查/指标复算/清理/UX/发布卫生均关闭阻断。
 - **门禁（PowerShell 7.6.11 实跑）**：typecheck 0；lint 0；lint:obsidian 0 errors / 1 既有 warning；test:coverage **40 文件 / 481 用例全过**，**87.39% Stmts / 80.48% Branch / 90.07% Funcs / 87.39% Lines**；build + verify-bundle `main.js` **282,801 B**（< 294,912 B，余量 12,111 B / 4.11%），version 0.3.2，0 运行时依赖；`--self-test` 106 passed。
 - **下一步**：BL-066 用量 UI（提示缓存命中率 + 整轮聚合，承接本轮评测）或 BL-004 配置错误横幅「打开设置」（25.33）/ BL-006 Plan 入口（20.00）/ BL-012 标题祖先链（19.00）；BL-056 稳定版协议实测；PR #82 合并权归用户；应用内 Browse 安装与隔离 Obsidian 实测留待后续。
 

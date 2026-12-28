@@ -1,11 +1,13 @@
 import {
-  CLI_BACKEND_CAPABILITIES,
+  DISCONNECTED_RPC_CAPABILITIES,
   type BackendCapabilities,
   type BackendModelSelection,
   type ConnectionPhase,
   type ProviderDescriptor,
+  type RemoteProjectDescriptor,
   type ThreadDetail,
 } from './backend';
+import { isCurrentRequest, type RequestToken } from './lifecycle';
 import type { CliThread } from './cli';
 
 export interface PendingDispatch {
@@ -15,11 +17,15 @@ export interface PendingDispatch {
   createdNewThread?: boolean;
   projectId: string;
   text: string;
+  title?: string;
   runtimeMode?: string;
   modelSelection?: BackendModelSelection;
   interactionMode?: 'default' | 'plan';
+  backendOrigin?: string;
+  backendEnvironmentId?: string;
   status: 'sending' | 'uncertain';
   createdAt: number;
+  token?: RequestToken;
 }
 
 export interface StoreOlderSettled {
@@ -34,6 +40,8 @@ export interface T3StoreState {
   connectionError?: string;
   capabilities: BackendCapabilities;
   providers: ProviderDescriptor[];
+  remoteProjects: RemoteProjectDescriptor[];
+  selectedRemoteProjectId?: string;
   threads: CliThread[];
   activeThreadDetails: ReadonlyMap<string, ThreadDetail>;
   pendingDispatches: ReadonlyMap<string, PendingDispatch>;
@@ -41,6 +49,18 @@ export interface T3StoreState {
 }
 
 export type StoreListener = (state: T3StoreState) => void;
+
+function emptyProjection() {
+  return {
+    capabilities: { ...DISCONNECTED_RPC_CAPABILITIES },
+    providers: [],
+    remoteProjects: [],
+    selectedRemoteProjectId: undefined,
+    threads: [],
+    activeThreadDetails: new Map<string, ThreadDetail>(),
+    olderSettled: undefined,
+  };
+}
 
 /**
  * Single client-side projection cache holding backend connection state, providers,
@@ -50,10 +70,7 @@ export class T3Store {
   private readonly listeners = new Set<StoreListener>();
   private state: T3StoreState = {
     connectionPhase: 'idle',
-    capabilities: { ...CLI_BACKEND_CAPABILITIES },
-    providers: [],
-    threads: [],
-    activeThreadDetails: new Map(),
+    ...emptyProjection(),
     pendingDispatches: new Map(),
   };
 
@@ -79,12 +96,18 @@ export class T3Store {
     this.commit({
       connectionPhase,
       ...(capabilities ? { capabilities } : {}),
+      // Only an automatic reconnect can resume the existing service projections.
+      ...(connectionPhase === 'disconnected' || connectionPhase === 'connecting' ? emptyProjection() : {}),
       connectionError,
     });
   }
 
   setProviders(providers: ProviderDescriptor[]): void {
     this.commit({ providers: [...providers] });
+  }
+
+  setRemoteProjects(projects: RemoteProjectDescriptor[], selectedRemoteProjectId?: string): void {
+    this.commit({ remoteProjects: [...projects], selectedRemoteProjectId });
   }
 
   setThreads(threads: CliThread[]): void {
@@ -110,6 +133,14 @@ export class T3Store {
 
   upsertPendingDispatch(pending: PendingDispatch): void {
     const next = new Map(this.state.pendingDispatches);
+    const previous = next.get(pending.commandId);
+    if (
+      previous?.token
+      && pending.token
+      && previous.token.generation > pending.token.generation
+    ) {
+      return;
+    }
     next.set(pending.commandId, pending);
     this.commit({ pendingDispatches: next });
   }
@@ -121,15 +152,20 @@ export class T3Store {
     this.commit({ pendingDispatches: next });
   }
 
+  clearPendingDispatchIfCurrent(token: RequestToken): boolean {
+    const pending = this.state.pendingDispatches.get(token.requestId);
+    if (!pending?.token || !isCurrentRequest(pending.token, token)) return false;
+    const next = new Map(this.state.pendingDispatches);
+    next.delete(token.requestId);
+    this.commit({ pendingDispatches: next });
+    return true;
+  }
+
   reset(clearDispatches = false): void {
     this.commit({
       connectionPhase: 'idle',
       connectionError: undefined,
-      capabilities: { ...CLI_BACKEND_CAPABILITIES },
-      providers: [],
-      threads: [],
-      activeThreadDetails: new Map(),
-      olderSettled: undefined,
+      ...emptyProjection(),
       ...(clearDispatches ? { pendingDispatches: new Map() } : {}),
     });
   }

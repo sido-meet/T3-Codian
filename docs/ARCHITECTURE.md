@@ -1,227 +1,127 @@
-# Obsidian T3 Code 系统架构设计说明书
+# T3-Codian 架构说明
 
-> **系统名称**：Obsidian T3 Code
-> **文档版本**：v1.0.0 (MVP 阶段定稿)  
-> **状态**：架构定稿 (Approved Architecture)  
-> **日期**：2026-11-18  
-> **责任人**：Obsidian T3 Code 技术负责人
+> **状态**：Accepted
+> **更新日期**：2026-12-27
+> **适用范围**：RPC-only Bridge 重构后的实现
 
----
+## 1. 定位
 
-## 1. 架构定位与设计哲学
+T3-Codian 是 T3 Code 的 Obsidian Bridge。它把 Obsidian 的笔记上下文、草稿、渲染和显式编辑动作连接到一个已经运行的 T3 Code Server。
 
-Obsidian T3 Code 是连接 **Obsidian 本地双链知识库** 与 **T3 Code 分布式智能体编排引擎** 的专属桥梁。
+插件不启动、安装、更新或管理 T3 Server，不复制 T3 数据库，不实现 Agent Runtime，也不维护第二套聊天协议。T3 Code 负责 Agent、Provider 鉴权、工具执行、审批、线程和运行状态。插件负责 Obsidian 原生交互、安全边界和本地投影。
 
-### 核心设计原则：
-1. **轻量客户端，后端重计算 (Lightweight Client, Heavy Server)**：
-   - 彻底摒弃在插件内启动重量级子进程（Child Process）的方案，坚决不重写 Agent 状态机与工具执行器。
-   - 插件作为一个轻量的高性能网络客户端，通过标准 HTTP 与 WebSocket 协议连接本地已运行的 T3 Code 实例。
-2. **零破坏与 Vault 安全第一 (Zero-Disruption & Vault Safety)**：
-   - 严格落实非接触式上下文提取（只读探测），禁止 Agent 在后台自动篡改 Markdown 笔记。
-   - 所有回写操作必须经过用户显式触发（“插入当前光标处”），且完全进入 Obsidian 原生撤销栈（Ctrl+Z 可一键撤回）。
-3. **原生体验与极致性能 (Obsidian-Native & Zero Bloat)**：
-   - 采用 Obsidian 原生 DOM API 与隔离的 Markdown 渲染 构建侧边栏面板，零第三方重型 UI 框架依赖，打包体积 `< 200KB`，样式 100% 自动适配用户当前主题。
-4. **协议驱动与版本解耦 (Protocol-Driven)**：
-   - 基于成熟的 **T3 Orchestrator V2 协议**（`T3_PROTOCOL_VERSION = 2`），实现请求、流式事件分发与错误恢复的标准化。
-
----
-
-## 2. 系统整体分层架构
+## 2. 运行边界
 
 ```text
-┌────────────────────────────────────────────────────────────────────────┐
-│                        Obsidian 表现层 (Presentation Layer)            │
-│  ┌───────────────────────┐  ┌───────────────────┐  ┌────────────────┐  │
-│  │    ObsidianT3CodeView       │  │  EditorContext    │  │ SettingTab     │  │
-│  │  (Sidebar Chat Panel) │  │  Bridge (Active/  │  │ (Server URL &  │  │
-│  │  - Header & Status    │  │   Selection)      │  │  Connection)   │  │
-│  │  - Message Stream     │  │                   │  │                │  │
-│  │  - Composer & Actions │  │                   │  │                │  │
-│  └───────────┬───────────┘  └─────────┬─────────┘  └───────┬────────┘  │
-└──────────────┼────────────────────────┼────────────────────┼───────────┘
-               │                        │                    │
-┌──────────────▼────────────────────────▼────────────────────▼───────────┐
-│                    插件业务与状态层 (Core & State Layer)               │
-│  ┌────────────────────────┐  ┌───────────────────┐  ┌────────────────┐  │
-│  │    SessionController   │  │ ContextInjection  │  │ Settings &     │  │
-│  │    - Thread & Turn FSM │  │ Service           │  │ Storage Store  │  │
-│  └───────────┬────────────┘  └─────────┬─────────┘  └───────┬────────┘  │
-└──────────────┼─────────────────────────┼────────────────────┼───────────┘
-               │                         │                    │
-┌──────────────▼─────────────────────────▼────────────────────▼───────────┐
-│                    T3 Code 通信与协议层 (Connection & Protocol)         │
-│  ┌────────────────────────┐  ┌───────────────────┐  ┌────────────────┐  │
-│  │  T3ConnectionManager   │  │ T3WebSocketClient │  │ DPoPToken      │  │
-│  │  - FSM State Machine   │  │ - JSON-RPC 2.0    │  │ Broker         │  │
-│  │  - Auto-reconnect      │  │ - Stream Decoder  │  │ (@noble/hashes)│  │
-│  └────────────────────────┴──────────┬───────────┴───────────────────┘  │
-└──────────────────────────────────────┼──────────────────────────────────┘
-                                       │ HTTP REST & WebSocket
-┌──────────────────────────────────────▼──────────────────────────────────┐
-│                   本地 T3 Code 服务端 (http://127.0.0.1:3425)            │
-│  ┌────────────────────────┐  ┌───────────────────┐  ┌────────────────┐  │
-│  │ Multi-Agent Swarm      │  │ ChatGPT-Auth      │  │ Git Worktree   │  │
-│  │ (Codex, Antigravity)   │  │ Codex Runtime     │  │ & Checkpoints  │  │
-│  └────────────────────────┘  └───────────────────┘  └────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────┘
+Obsidian
+  ├─ ObsidianT3CodeView       侧栏交互、上下文、草稿、渲染、显式插入
+  ├─ T3BackendManager         RPC 生命周期、身份校验、幂等写入、重试
+  ├─ T3Store                  providers、threads、详情、连接和待确认写入投影
+  └─ RpcBackend               HTTP 发现/鉴权 + WebSocket Effect-RPC v2
+          │
+          │ HTTP + WebSocket RPC
+          ▼
+已经运行的 T3 Code Server
+  ├─ Agent Provider 与模型
+  ├─ threads、runs、turn items
+  ├─ 工具调用与审批
+  └─ 服务端项目与权限
 ```
 
----
+`src/t3/cli.ts` 和 `src/t3/auth.ts` 中的 CLI 代码只服务于本机发现和短期鉴权命令。CLI 不创建聊天线程、不派发消息、不轮询回复，也不作为 RPC 失败后的替代后端。
 
-## 3. 核心子系统架构设计
+## 3. 分层设计
 
-### 3.1 Obsidian 插件表现层 (`src/ui/`)
-1. **`ObsidianT3CodePlugin`**：
-   - 继承自 Obsidian `Plugin` 基类，管理插件生命周期：
-     - `onload()`：初始化配置、注册命令、添加侧边栏图标、注册 `ObsidianT3CodeView` 视图、启动后台连接健康探测。
-     - `onunload()`：断开 WebSocket 连接，释放定时器，清理事件监听，保证**零进程与句柄残留**。
-2. **`ObsidianT3CodeView`**：
-   - 继承自 `ItemView`（ViewType: `obsidian-t3-code-chat-view`），挂载在右侧边栏。
-   - 内部由三部分组成：
-     - **Header**：展示 T3 Code 连接状态绿灯/红灯、当前模型指示器（Codex）、一键新建会话按钮；
-     - **Message Container**：气泡式展示用户与 Agent 对话，集成思考过程展开/折叠、Markdown 代码高亮；
-     - **Composer**：Prompt 输入框、选区附件开关、发送/停止生成控制。
-3. **`EditorContextBridge`**：
-   - 安全读取 `app.workspace.getActiveViewOfType(MarkdownView)`：
-     - 提取当前文件名称、路径与前言；
-     - 提取用户选中的文本片段（`editor.getSelection()`）；
-     - 将上下文格式化为 Markdown 引用块追加在用户 Prompt 前端。
+### 3.1 Obsidian 适配层
 
----
+- `src/main.ts` 管理插件生命周期、设置保存、视图注册和后端重载。
+- `src/settings.ts` 只保存连接地址、CLI 辅助路径、默认模型和本地模型预设等客户端配置。
+- `src/settings-tab.ts` 提供连接说明、服务地址、CLI 辅助路径和一次性配对入口。配对输入在提交后立即清空，访问令牌只保存在内存。
+- `src/ui/ObsidianT3CodeView.ts` 管理标签页、会话选择、Context Pack、草稿、流式渲染、审批卡片、停止操作和显式插入。
+- `src/ui/sidebar-model.ts` 把状态投影为横幅、模型目录、用量和权限提示。连接失败只显示断开或重试语义。
 
-### 3.2 T3 Code 连接与通信层 (`src/connection/`)
-1. **`T3ConnectionManager` 连接状态机**：
-   ```text
-   [DISCONNECTED] ──(探测成功)──► [CONNECTING] ──(WS握手)──► [CONNECTED]
-         ▲                              │                          │
-         │ (探测失败/服务未开启)        │ (连接出错)               │ (连接中断)
-         └── [PROBING / IDLE] ◄─────────┴──────────────────────────┘
-                     │ (退避重试: 1s, 2s, 4s...)
-                     ▼
-             [RECONNECTING]
-   ```
-2. **协议端点契约**：
-   - **握手探测**：`GET /.well-known/t3/environment`
-     - 校验返回值中 `orchestrationProtocolVersion === 2`。
-   - **配对认证**：向 `POST /oauth/token` 提交一次性配对码，仅请求 `orchestration:read` 与 `orchestration:operate`。凭据只保存在内存中。
-   - **实时数据流**：通过 `POST /api/auth/websocket-ticket` 取得一次性票据，建立 `/ws` 连接。使用 Effect RPC 的 `orchestration.dispatchCommand` 和 `orchestration.subscribeThread`，并通过 Ping/Pong 检测断线。
----
+### 3.2 状态与生命周期层
 
-### 3.3 会话与运行控制层 (`src/session/`)
-1. **`SessionController`**：
-   - 维护当前活跃的 `activeThreadId`。
-   - 调用 T3 Code 的 `thread.create` 创建会话，或复用已有会话。
-   - 提供 `resetSession()` 一键清空上下文并开辟新 Thread。
-2. **`TurnController`**：
-   - 跟踪单次回答的生命周期：
-     - 发送 Prompt 时创建临时的 Assistant 消息占位符；
-     - 接收增量 Token 时，通过节流函数（`requestAnimationFrame`）更新 UI；
-     - 点击“停止”时，向服务端派发 `run.interrupt`。
+`T3Store` 是唯一的客户端投影存储。它保存连接阶段和能力集合、Provider 与模型目录、当前项目的线程列表、活跃线程详情、历史分页游标、删除 tombstone，以及待确认的 RPC 写入记录。
 
----
+`T3BackendManager` 是唯一的后端协调器。它负责：
 
-### 3.4 安全沙箱与 Vault 保护体系 (`src/security/`)
-- **只读探测原则**：除 Obsidian 官方公开只读 API（`editor.getSelection`、`file.vault.read`）外，插件不直接扫描或写入未受保护的文件。
-- **用户显式操作写入**：
-  - 点击“插入当前光标处”：调用 `editor.replaceRange(content, cursor)`，该操作完全在 Obsidian 编辑器事务内完成，直接纳入本地撤销树（Ctrl+Z）。
-- **本地回环网络锁定**：
-  - 默认仅允许连接 `127.0.0.1` 与 `localhost`，禁止向非受信的远程公网端点推送笔记上下文。
+1. 为每次连接建立 lifecycle generation，并拒绝过期结果。
+2. 只创建和管理一个 `RpcBackend` 实例。
+3. 在服务身份、environment、project 或 transport epoch 发生变化时阻止旧回调写入 Store。
+4. 在发送前记录幂等写入，在不确定结果时保留 pending record。
+5. 只通过同一 RPC identity 查询和重放不确定写入。连接断开时不会改走 CLI。
+6. 在显式断开或插件卸载时清空 live projection 并释放 RPC、定时器和鉴权会话。
 
----
+### 3.3 RPC 传输层
 
-## 4. 技术选型判定表
+`RpcBackend` 通过以下步骤建立连接：
 
-| 核心问题 | 最终选型 | 理由与依据 |
-| :--- | :--- | :--- |
-| **编程语言** | TypeScript 5.x (`strict: true`) | 与 Obsidian API 深度契合，配合 `@effect/schema` 类型契约。 |
-| **UI 渲染框架** | 原生 DOM API 与隔离的 Markdown 渲染 | 零 React 开销，打包体积极小（`<200KB`），无缝适配主题 CSS 变量。 |
-| **通信机制** | 原生 `fetch` + 原生 `WebSocket` | 纯 Web 标准，跨平台高度一致，无任何 Node 平台原生绑定。 |
-| **配对** | 本地回环服务的 OAuth token exchange | 仅使用一次性配对码和内存会话。 |
-| **构建体系** | `esbuild` | 毫秒级打包，构建产物仅为单个 `main.js`。 |
-| **测试套件** | `vitest` | 支持快速单元测试、模拟 WebSocket 服务端测试与 Obsidian 内存 Mock。 |
+1. 读取本机 `server-runtime.json`，或使用设置中的显式 origin。
+2. 请求 `/.well-known/t3/environment`，验证 Orchestration Protocol v2 和 environment identity。
+3. 本机需要鉴权时，通过 `t3 auth session issue` 获取短期 session。远程连接使用一次性配对码兑换内存 Bearer token。
+4. 调用 `/api/auth/websocket-ticket/rpc`，服务端不支持时回退到兼容端点 `/api/auth/websocket-ticket`。
+5. 建立 `/ws` WebSocket，并通过 Effect-RPC v2 的 request、chunk、ack、interrupt、ping 和 pong 帧通信。
+6. 订阅 shell、provider、thread 和 server config 流，按 sequence 归约快照与增量事件。
 
----
+RPC 写入包括 `thread.create`、`message.dispatch`、`thread.stop`、`run.interrupt`、模型/权限/交互模式变更、`runtime-request.respond` 和线程标签。每个写入使用稳定的 `commandId` 与 `messageId`，避免断线重试产生重复消息。
 
-## 5. 核心接口与数据结构设计
+### 3.4 协议归约层
 
-### 5.1 基础数据结构
-```typescript
-/** 连接状态枚举 */
-export enum ConnectionStatus {
-  Disconnected = 'disconnected',
-  Connecting = 'connecting',
-  Connected = 'connected',
-  Reconnecting = 'reconnecting',
-  Error = 'error',
-}
+- `src/t3/protocol-v2.ts` 解析 provider、model、usage、thread、run、turn item、runtime request 和 snapshot 事件。
+- 完整快照按项目和线程身份替换或合并，增量事件使用全局 sequence 和 tombstone 保持单调性。
+- `provider-turn.updated` 缺少 token usage 时保留已有实时用量，避免后继事件清空前置数据。
+- `snapshot-required` 会触发 HTTP bounded 读取或受保护的重新同步。
+- `src/t3/transcript.ts` 作为消息类型和归约辅助模块，生产会话由 `RpcBackend` 与 `T3Store` 管理。
 
-/** 插件持久化配置 */
-export interface T3CodianSettings {
-  serverUrl: string;          // 默认: "http://127.0.0.1:3425"
-  autoAttachContext: boolean; // 默认: true (自动包含活动笔记/选区)
-  maxContextLength: number;   // 默认: 8000
-  defaultProvider: string;    // 默认: "codex"
-  defaultModel: string;       // 默认: ""
-}
+## 4. 连接状态
 
-/** 消息气泡结构 */
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  thought?: string;           // 思考链路文本
-  createdAt: number;
-  isStreaming?: boolean;
-}
-
-/** T3 Code 环境描述符 */
-export interface T3EnvironmentDescriptor {
-  environmentId: string;
-  label: string;
-  orchestrationProtocolVersion: number;
-}
+```text
+idle ── connect ──> connecting ── success ──> connected-rpc
+  ▲                    │                           │
+  │                    │ failure                   │ transport loss
+  │                    ▼                           ▼
+  └──── retry ─── disconnected <──────────── reconnecting
 ```
 
-### 5.2 核心服务接口契约
-```typescript
-/** T3 Code 传输连接服务 */
-export interface IT3ConnectionService {
-  readonly status: ConnectionStatus;
-  connect(): Promise<void>;
-  disconnect(): void;
-  sendRequest<T>(method: string, params: unknown): Promise<T>;
-  onNotification(method: string, handler: (params: unknown) => void): () => void;
-  onStatusChange(handler: (status: ConnectionStatus) => void): () => void;
-}
+- `connected-rpc` 表示 RPC transport、服务身份和初始 providers/threads 投影均已确认。
+- `reconnecting` 只用于同一 RPC backend 的自动重连窗口。
+- `disconnected` 表示当前没有可用 RPC。live providers、threads 和详情被清理，草稿与待确认写入保留。
+- 重试必须重新确认 origin、environment、project 和 transport generation。旧连接完成结果不能恢复到新连接。
 
-/** 会话调度服务 */
-export interface ISessionService {
-  readonly currentThreadId: string | null;
-  readonly isRunning: boolean;
-  startNewThread(): Promise<string>;
-  sendPrompt(prompt: string, context?: string): Promise<void>;
-  stopCurrentTurn(): Promise<void>;
-  onMessageUpdate(handler: (message: ChatMessage) => void): () => void;
-}
-```
+## 5. 鉴权与凭据
 
----
+- 配对码只用于服务端 token exchange，输入框提交后立即清空。
+- Bearer token、WebSocket ticket、session id 和配对 URL 不写入 `data.json`、Vault 或日志。
+- 本机 session 由 `t3 auth session issue/revoke` 辅助签发和撤销。插件卸载、显式断开和服务身份变更都会清理本地持有的 session。
+- 远程 token 只存在内存。插件重载后需要重新配对，插件不会实现自研 token refresh、DPoP 或系统钥匙串持久化。
+- 所有错误和诊断文本经过 `redactSensitiveText` 处理。
 
-## 6. 异常与错误恢复矩阵
+## 6. 安全边界
 
-| 异常类型 | 触发场景 | 表现与用户反馈 | 系统恢复动作 |
-| :--- | :--- | :--- | :--- |
-| **`ServerOfflineError`** | T3 Code 桌面端未运行，端口拒绝连接 | 侧边栏展示醒目橙色卡片：“T3 Code 服务未开启” | 进入低频探测模式（每 5s 探测一次），恢复后自动重连。 |
-| **`ProtocolMismatchError`**| 服务端协议版本不为 2 | 提示“请升级 T3 Code 桌面端到最新版本” | 停止握手尝试，阻断消息发送，避免脏数据写入。 |
-| **`TurnInterruptedError`** | 用户点击“停止生成”或关闭 Obsidian | 消息气泡标记“生成已取消”，保留已生成的片段 | 向服务端发送取消信号，安全关闭当前流监听。 |
-| **`VaultAccessError`** | 当前未打开任何笔记却尝试插入 | 弹窗提示“请先在编辑器中打开一篇笔记” | 拦截插入动作，保护剪贴板内容。 |
+- 默认只连接本机回环地址。非回环 origin 必须使用 HTTPS，WebSocket 必须使用 WSS。
+- 远程连接完成配对后，插件展示服务返回的项目列表，用户必须显式选择项目。远程 workspace root 只用于展示和项目身份，不参与本机 Vault 重叠判断或本地 Skills 路径计算。
+- 运行模式、审批和 Provider 权限由 T3 Code RPC 决定。插件不再维护 Vault overlap 或高风险解锁设置。
+- Agent 编辑通过 `t3c-edit` 提案、Diff 预览、版本校验和用户批准后写入。插件没有后台静默写入路径。
+- Context Pack 只包含用户主动发送的笔记内容、选区和引用，且受统一字符预算约束。
 
-## MVP 实施协议说明
+## 7. 故障与恢复
 
-桌面插件以实际验证的 T3 Orchestrator v2 服务契约为准。客户端发现服务后，通过 `/oauth/token` 交换一次性配对码，仅申请编排读取和操作权限，再通过 `/api/auth/websocket-ticket` 取得一次性连接票据。实时通信使用 `/ws` 上的 Effect RPC，通过 `orchestration.dispatchCommand` 创建线程和派发消息，通过 `orchestration.subscribeThread` 应用快照和增量事件。文中的接口命名与时序图用于说明设计，具体请求与模块见 `src/t3/`。
+| 场景 | 客户端行为 |
+| --- | --- |
+| T3 Code 未运行 | 状态为 `disconnected`，清除 live projection，保留草稿，显示重试 |
+| 协议版本不匹配 | 拒绝连接并显示升级提示，不发送消息 |
+| WebSocket 断开 | 在同一 RPC identity 内自动重连并按 sequence 追平 |
+| 发送结果不确定 | 保留 pending record，恢复同一 identity 后先核对再决定是否重放 |
+| 服务 identity 变化 | 拒绝旧线程和旧写入，要求重新连接或重新配对 |
+| 插件卸载 | 取消订阅、断开 WebSocket、撤销本机短期 session、释放所有资源 |
 
-已完成的模型回复通过不调用 Vault 处理器的 Markdown 渲染器展示。代码围栏只用于显示和语法高亮，HTML 与图片嵌入保持静态。复制和显式插入仍使用原始 Markdown。
+## 8. 设计取舍
 
-## CLI 迁移
+RPC-only 方案减少了两套会话状态、两种权限语义、两套重试机制和一组无法等价实现的 CLI 能力。代价是 T3 Code Server 必须由用户预先运行，服务不可用时插件只能显示断开和重试。这个代价符合 T3-Codian 作为 Bridge 的定位，也避免在 Obsidian 内复制 T3 Code 的进程和 Agent 生命周期。
 
-`feat/6-sidebar-layout` 的桌面侧栏执行 [ADR 0002](adr/0002-t3-cli-backend.md)。本文件中的 WebSocket、配对和流式投影设计描述 PR #13 基线。
+## 9. 相关决策
+
+- [ADR-0012 RPC-only Bridge](adr/0012-t3-codian-rpc-only-bridge.md)
+- [ADR-0010 T3 Code 后端方向](adr/0010-t3-code-backend-adaptation-direction.md)
+- [ADR-0011 会话生命周期状态模型](adr/0011-session-lifecycle-state-machine.md)

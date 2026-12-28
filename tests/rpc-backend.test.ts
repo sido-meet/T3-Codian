@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
-import { RpcBackend, UncertainWriteError, type RpcSocketLike } from '../src/t3/rpc-backend';
+import { T3BackendManager } from '../src/t3/backend-manager';
+import { RpcBackend, UncertainWriteError, type RpcBackendOptions, type RpcSocketLike } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
+import { LifecycleSupersededError } from '../src/t3/lifecycle';
 
 class MockRpcSocket extends EventTarget implements RpcSocketLike {
   sent: Array<Record<string, unknown>> = [];
@@ -24,6 +26,12 @@ class MockRpcSocket extends EventTarget implements RpcSocketLike {
   receive(frame: unknown): void {
     this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   }
+
+  shell(...values: unknown[]): void {
+    const request = this.sent.find(frame => frame.tag === 'orchestration.subscribeShell');
+    if (!request) throw new Error('Missing shell subscription');
+    this.receive({ _tag: 'Chunk', requestId: request.id, values });
+  }
 }
 
 function createHarness(options: {
@@ -31,9 +39,14 @@ function createHarness(options: {
   socketResponder?: (socket: MockRpcSocket, req: Record<string, unknown>, connIndex: number) => void;
   boundedOverride?: () => Record<string, unknown>;
   onTicketAttempt?: (url: string, count: number) => Response | null;
-  shellHttp?: (url: string, call: number) => Record<string, unknown> | null;
+  shellHttp?: (url: string, call: number) => Record<string, unknown> | null | Promise<Record<string, unknown>>;
+  realpathFn?: (path: string) => Promise<string>;
+  discoverFn?: RpcBackendOptions['discoverFn'];
   origin?: string;
   serverUrl?: string;
+  onBounded?: () => Promise<Response>;
+  onPair?: () => Promise<Response>;
+  onReconnectExhausted?: RpcBackendOptions['onReconnectExhausted'];
 } = {}) {
   const sockets: MockRpcSocket[] = [];
   const store = new T3Store();
@@ -44,6 +57,7 @@ function createHarness(options: {
   const fetcher = vi.fn<typeof fetch>(async input => {
     const url = String(input);
     if (url.endsWith('/oauth/token')) {
+      if (options.onPair) return options.onPair();
       return new Response(JSON.stringify({ token_type: 'Bearer', access_token: 'tok-remote', expires_in: 3600 }), { status: 200 });
     }
     if (url.endsWith('/api/auth/session')) {
@@ -57,7 +71,7 @@ function createHarness(options: {
     }
     if (url.includes('/api/orchestration/shell')) {
       httpShellCalls++;
-      const customShell = options.shellHttp?.(url, httpShellCalls);
+      const customShell = await options.shellHttp?.(url, httpShellCalls);
       if (customShell) return new Response(JSON.stringify(customShell), { status: 200 });
       if (url.includes('resumeFrom=')) {
         return new Response(JSON.stringify({ resumable: true }), { status: 200 });
@@ -69,6 +83,7 @@ function createHarness(options: {
       }), { status: 200 });
     }
     if (url.includes('/bounded')) {
+      if (options.onBounded) return options.onBounded();
       const payload = options.boundedOverride?.() ?? {
         snapshotSequence: 150,
         projection: {
@@ -95,16 +110,16 @@ function createHarness(options: {
     auth,
     store,
     fetcher,
-    discoverFn: async () => ({
+    discoverFn: options.discoverFn ?? (async () => ({
       origin,
       environmentId: 'env-1',
       serverVersion: '0.1.13',
       orchestrationProtocolVersion: 2,
       capabilities: options.serverCapabilities ?? { threadStop: true, modelCatalogRefresh: true },
-    }),
+    })),
     discoverCliFn: () => '/usr/bin/t3',
     resolveT3HomeFn: () => '/home/user/.t3',
-    realpathFn: async p => p,
+    realpathFn: options.realpathFn ?? (async p => p),
     createWebSocket: () => {
       const connIndex = sockets.length;
       const socket = new MockRpcSocket();
@@ -150,12 +165,902 @@ function createHarness(options: {
     },
     randomId: () => `uuid-${++ids}`,
     randomFn: () => 0.5,
+    onReconnectExhausted: options.onReconnectExhausted,
   });
 
   return { backend, store, sockets, fetcher, runCli, auth, getHttpShellCalls: () => httpShellCalls };
 }
 
 describe('RpcBackend', () => {
+  it('retains a created thread identity across a transient disconnect and reuses it on retry', async () => {
+    let dispatchCount = 0;
+    const { backend, sockets } = createHarness({
+      socketResponder: (socket, frame) => {
+        const respond = (value: unknown) => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } });
+        if (frame.tag === 'server.getConfig') respond({ providers: [] });
+        if (frame.tag !== 'orchestration.dispatchCommand') return;
+        const payload = frame.payload as { type?: string };
+        if (payload.type === 'thread.create') {
+          respond({ sequence: 1 });
+          return;
+        }
+        dispatchCount++;
+        if (dispatchCount === 1) socket.close();
+        else respond({ sequence: 2 });
+      },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+    await expect(backend.sendMessage({
+      projectId: 'proj-1', commandId: 'cmd-retry', messageId: 'msg-retry', text: 'retry once',
+    })).rejects.toBeInstanceOf(UncertainWriteError);
+    const firstThread = backend.getPendingThreadIdForCommand('cmd-retry');
+    expect(firstThread).toBeTruthy();
+
+    await backend.disconnect();
+    await backend.connect('E:\\Repo', 'proj-1');
+    await backend.sendMessage({
+      projectId: 'proj-1', commandId: 'cmd-retry', messageId: 'msg-retry', text: 'retry once',
+    });
+
+    const commands = sockets.flatMap(socket => socket.sent)
+      .filter(frame => frame.tag === 'orchestration.dispatchCommand')
+      .map(frame => frame.payload as { type?: string; threadId?: string });
+    expect(commands.filter(command => command.type === 'thread.create')).toHaveLength(1);
+    expect(commands.filter(command => command.type === 'message.dispatch').at(-1)?.threadId).toBe(firstThread);
+    await backend.disconnect();
+  });
+
+  it.each(['direct', 'after disconnect'])('does not carry old thread subscriptions or details into an explicit replacement connection (%s)', async replacement => {
+    let environment = 0;
+    const { backend, sockets, store } = createHarness({
+      discoverFn: async () => ({
+        origin: 'http://127.0.0.1:3773', environmentId: String(++environment),
+        serverVersion: '0.1.13', orchestrationProtocolVersion: 2, capabilities: {},
+      }),
+    });
+    const listener = vi.fn();
+    const publish = (socket: MockRpcSocket, title: string) => {
+      const request = socket.sent.find(frame => frame.tag === 'orchestration.subscribeThread')!;
+      socket.receive({
+        _tag: 'Chunk', requestId: request.id, values: [{
+          kind: 'snapshot', snapshotSequence: 100, projection: { thread: { id: 'shared', title }, messages: [] },
+        }],
+      });
+    };
+    await backend.connect('/repo', 'proj-1');
+    const previous = await backend.openThread('shared', listener);
+    publish(sockets[0], 'Previous');
+    expect(store.getSnapshot().activeThreadDetails.get('shared')?.thread.title).toBe('Previous');
+    listener.mockClear();
+    if (replacement === 'after disconnect') await backend.disconnect();
+    await backend.connect('/repo', 'proj-1');
+    expect(backend.getConnectionIdentity()?.environmentId).toBe('2');
+    expect(sockets[1].sent.some(frame => frame.tag === 'orchestration.subscribeThread')).toBe(false);
+    expect(store.getSnapshot().activeThreadDetails.has('shared')).toBe(false);
+    await backend.openThread('shared', listener);
+    expect(listener).not.toHaveBeenCalled();
+    previous.unsubscribe();
+    publish(sockets[1], 'Current');
+    expect(listener).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().activeThreadDetails.get('shared')?.thread.title).toBe('Current');
+    await backend.disconnect();
+  });
+
+  it('resumes automatic reconnect after an overlapping pairing fails', async () => {
+    let fail!: () => void;
+    const { backend, sockets, store, auth, runCli } = createHarness({
+      onPair: () => new Promise(resolve => { fail = () => resolve(new Response(null, { status: 403 })); }),
+    });
+    await backend.connect('/vault', 'proj-1');
+    const session = auth.getCachedSession()!;
+    vi.useFakeTimers();
+    try {
+      const pairing = auth.pairWithCode({ origin: session.origin, environmentId: session.environmentId, pairingCode: 'old' });
+      sockets[0].close();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.getSnapshot().connectionPhase).toBe('reconnecting');
+      expect(sockets).toHaveLength(1);
+      fail();
+      await expect(pairing).rejects.toThrow('403');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.getSnapshot().connectionPhase).toBe('connected-rpc');
+      expect(sockets).toHaveLength(2);
+      expect(auth.getCachedSession()).toBe(session);
+      expect(runCli).toHaveBeenCalledOnce();
+    } finally {
+      await backend.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a newer explicit connection supersede a pending pairing without losing the current session', async () => {
+    let finish!: () => void;
+    const { backend, sockets, store, auth, runCli } = createHarness({
+      onPair: () => new Promise(resolve => {
+        finish = () => resolve(Response.json({ token_type: 'Bearer', access_token: 'late' }));
+      }),
+    });
+    const manager = new T3BackendManager({
+      getSettings: () => ({ cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '' }),
+      rpcBackend: backend, auth, store,
+      discoverFn: async () => ({
+        origin: 'http://127.0.0.1:3773', environmentId: 'env-1',
+        serverVersion: '0.1.13', orchestrationProtocolVersion: 2, capabilities: {},
+      }),
+    });
+    await manager.connect('E:\\Repo');
+    const original = auth.getCachedSession();
+    const pairing = manager.pairWithCode('old');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await manager.retryRpc();
+    finish();
+    await expect(pairing).rejects.toBeInstanceOf(LifecycleSupersededError);
+    expect(manager.activeMode).toBe('rpc');
+    expect(sockets).toHaveLength(2);
+    expect(auth.getCachedSession()).toBe(original);
+    expect(runCli).toHaveBeenCalledOnce();
+    await manager.dispose();
+  });
+
+  it('does not attach duplicate shell subscriptions when an older reconnect attempt finishes late', async () => {
+    let releaseFirstShell!: () => void;
+    let shellCalls = 0;
+    const { backend, sockets } = createHarness({
+      shellHttp: (_url, call) => {
+        shellCalls = call;
+        if (call === 2) return new Promise<Record<string, unknown>>(resolve => {
+          releaseFirstShell = () => resolve({ resumable: true });
+        });
+        return null;
+      },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const first = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    await vi.waitFor(() => expect(shellCalls).toBe(2));
+    const second = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    await vi.waitFor(() => expect(sockets).toHaveLength(3));
+    await second;
+    releaseFirstShell();
+    await first;
+
+    const latest = sockets[2];
+    expect(latest.sent.filter(frame => frame.tag === 'orchestration.subscribeShell')).toHaveLength(1);
+    await backend.disconnect();
+  });
+
+  it.each([
+    ['updated', 11], ['removed', 11], ['updated', 10], ['removed', 10],
+  ] as const)('preserves thread.%s at sequence %i when loading page 10', async (kind, sequence) => {
+    let shellRequestId = '';
+    const { backend, store } = createHarness({
+      serverCapabilities: { shellOlderSettled: true },
+      shellHttp: () => ({
+        snapshotSequence: 5,
+        projects: [{ id: 'p', title: 'Vault', workspaceRoot: 'E:\\Repo' }],
+        threads: [],
+        olderSettled: { before: '2026-12-12T00:00:00Z', asOfSequence: 5, counts: [{ projectId: 'p', count: 1 }] },
+      }),
+      socketResponder: (socket, frame) => {
+        const respond = (value: unknown) => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } });
+        if (frame.tag === 'server.getConfig') respond({ providers: [] });
+        if (frame.tag === 'orchestration.subscribeShell') {
+          shellRequestId = String(frame.id);
+          return;
+        }
+        if (frame.tag !== 'orchestration.getOlderSettledThreads') return;
+        const payload = frame.payload as { limit: number };
+        if (payload.limit > 0) {
+          respond({ snapshotSequence: 10, threads: [{ id: 'older', projectId: 'p', title: 'Older page', status: 'completed', settledAt: '2026-12-01T00:00:00Z' }], counts: [] });
+          return;
+        }
+        socket.receive({ _tag: 'Chunk', requestId: shellRequestId, values: [{
+          kind: kind === 'updated' ? 'thread.updated' : 'thread.removed',
+          sequence,
+          ...(kind === 'updated'
+            ? { thread: { id: 'older', projectId: 'p', title: 'Realtime title', status: 'completed', settledAt: '2026-12-01T00:00:00Z' } }
+            : { threadId: 'older' }),
+        }] });
+        respond({ snapshotSequence: 11, threads: [], counts: [{ projectId: 'p', count: 0 }] });
+      },
+    });
+    await backend.connect('E:\\Repo', 'p');
+    expect(shellRequestId).toBeTruthy();
+    await backend.loadOlderThreads({ before: '2026-12-12T00:00:00Z', limit: 1 });
+    const older = store.getSnapshot().threads.find(thread => thread.threadId === 'older');
+    if (kind === 'updated') expect(older?.title).toBe('Realtime title');
+    else expect(older).toBeUndefined();
+    await backend.disconnect();
+  });
+
+  it.each([110, 120])('prevents merged snapshot %i from overwriting live threads or resurrecting tombstones', async sequence => {
+    const { backend, store, sockets } = createHarness();
+    await backend.connect('E:\\Repo', 'proj-1');
+    sockets[0].shell(
+      { kind: 'thread.updated', sequence: 120, thread: { id: 'live', projectId: 'proj-1', title: 'Live' } },
+      { kind: 'thread.removed', sequence: 120, threadId: 'gone' },
+      {
+        kind: 'snapshot',
+        resolvedRepositoryIdentityRoots: ['E:\\Repo'],
+        snapshot: {
+          snapshotSequence: sequence,
+          projects: [],
+          threads: [
+            { id: 'live', projectId: 'proj-1', title: 'Stale' },
+            { id: 'gone', projectId: 'proj-1', title: 'Resurrected' },
+            { id: 'other', projectId: 'proj-1', title: 'Additional' },
+          ],
+        },
+      },
+    );
+    await vi.waitFor(() => expect(store.getSnapshot().threads.some(t => t.threadId === 'other')).toBe(true));
+    expect(store.getSnapshot().threads.find(t => t.threadId === 'live')?.title).toBe('Live');
+    expect(store.getSnapshot().threads.some(t => t.threadId === 'gone')).toBe(false);
+    sockets[0].shell({ kind: 'thread.updated', sequence: 121, thread: { id: 'gone', projectId: 'proj-1', title: 'Restored' } });
+    expect(store.getSnapshot().threads.find(t => t.threadId === 'gone')?.title).toBe('Restored');
+    await backend.disconnect();
+  });
+
+  it.each(['snapshot', 'project.updated'])('keeps a newer project root when a stale %s arrives', async kind => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('/repo', 'proj-1');
+    const project = { id: 'proj-1', workspaceRoot: '/stale' };
+    sockets[0].shell({ kind: 'project.updated', sequence: 120, project: { ...project, workspaceRoot: '/live' } });
+    await vi.waitFor(() => expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/live'));
+    sockets[0].shell(kind === 'snapshot'
+      ? { kind, resolvedRepositoryIdentityRoots: ['/stale'], snapshot: { snapshotSequence: 110, projects: [project], threads: [] } }
+      : { kind, sequence: 110, project });
+    await flushMicrotasks();
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/live');
+    await backend.disconnect();
+  });
+
+  it.each([105, 112])('does not replace live state with a delayed full HTTP shell refresh at %i', async snapshotSequence => {
+    let finish!: () => void;
+    const { backend, sockets, store } = createHarness({
+      shellHttp: (_url, call) => call === 1 ? null : new Promise(resolve => {
+        finish = () => resolve({
+          snapshotSequence, projects: [{ id: 'proj-1', workspaceRoot: '/old' }],
+          threads: [{ id: 'th-1', projectId: 'proj-1', title: 'Old' }],
+        });
+      }),
+    });
+    await backend.connect('/repo', 'proj-1');
+    sockets[0].shell({ kind: 'snapshot-required' });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    sockets[0].shell(
+      { kind: 'project.updated', sequence: 112, project: { id: 'proj-1', workspaceRoot: '/live' } },
+      { kind: 'thread.removed', sequence: 112, threadId: 'th-1' },
+      { kind: 'thread.updated', sequence: 112, thread: { id: 'new', projectId: 'proj-1', title: 'Live' } },
+    );
+    finish();
+    await flushMicrotasks();
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/live');
+    expect(store.getSnapshot().threads.map(t => t.threadId)).toEqual(['new']);
+    await backend.disconnect();
+  });
+
+  it('replaces an equal-sequence full snapshot and removes omitted threads from the store and list', async () => {
+    const projects = [{ id: 'p', workspaceRoot: '/repo' }];
+    const { backend, store, sockets } = createHarness({
+      shellHttp: () => ({
+        snapshotSequence: 100, projects,
+        threads: ['a', 'b'].map(id => ({ id, projectId: 'p', title: 'Original' })),
+      }),
+    });
+    await backend.connect('/repo', 'p');
+    expect(store.getSnapshot().threads.map(t => t.threadId)).toEqual(['a', 'b']);
+    sockets[0].shell({
+      kind: 'snapshot',
+      snapshot: { snapshotSequence: 100, projects, threads: [{ id: 'a', projectId: 'p', title: 'Revised' }] },
+    });
+    expect(store.getSnapshot().threads.map(t => [t.threadId, t.title])).toEqual([['a', 'Revised']]);
+    expect(await backend.listThreads('p')).toEqual(store.getSnapshot().threads);
+    await backend.disconnect();
+  });
+
+  it.each(['omitted', 'moved'])('reassigns the Vault when an equal-sequence full snapshot leaves the old project %s', async change => {
+    const { backend, sockets } = createHarness({
+      shellHttp: () => ({
+        snapshotSequence: 100, projects: [{ id: 'p', workspaceRoot: '/repo' }], threads: [],
+      }),
+    });
+    await backend.connect('/repo', '');
+    expect(backend.getConnectionIdentity()?.projectId).toBe('p');
+    sockets[0].shell({
+      kind: 'snapshot',
+      snapshot: {
+        snapshotSequence: 100,
+        projects: [
+          ...(change === 'moved' ? [{ id: 'p', workspaceRoot: '/other' }] : []),
+          { id: 'q', workspaceRoot: '/repo' },
+        ],
+        threads: [],
+      },
+    });
+    await flushMicrotasks();
+    expect(backend.getConnectionIdentity()?.projectId).toBe('q');
+    await backend.disconnect();
+  });
+
+  it('preserves equal-sequence live changes and removals across repeated full snapshots', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/repo', 'proj-1');
+    const snapshot = {
+      kind: 'snapshot',
+      snapshot: {
+        snapshotSequence: 100, projects: [{ id: 'proj-1', workspaceRoot: '/stale' }],
+        threads: ['th-1', 'gone'].map(id => ({ id, projectId: 'proj-1', title: 'Stale' })),
+      },
+    };
+    sockets[0].shell(
+      { kind: 'project.updated', sequence: 100, project: { id: 'proj-1', workspaceRoot: '/live' } },
+      { kind: 'thread.updated', sequence: 100, thread: { id: 'th-1', projectId: 'proj-1', title: 'Live' } },
+      { kind: 'thread.removed', sequence: 100, threadId: 'gone' },
+      snapshot, snapshot,
+    );
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/live');
+    expect(store.getSnapshot().threads.map(t => [t.threadId, t.title])).toEqual([['th-1', 'Live']]);
+    await backend.disconnect();
+  });
+
+  it('keeps current thread stream details in the shell across an equal-sequence full snapshot', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/repo', 'proj-1');
+    await backend.openThread('th-1', vi.fn());
+    const request = sockets[0].sent.find(frame => frame.tag === 'orchestration.subscribeThread')!;
+    sockets[0].receive({
+      _tag: 'Chunk', requestId: request.id, values: [{
+        kind: 'snapshot', snapshotSequence: 102,
+        projection: { thread: { id: 'th-1', projectId: 'proj-1', title: 'Current' }, messages: [] },
+      }],
+    });
+    expect(store.getSnapshot().threads[0]?.title).toBe('Current');
+    sockets[0].shell({
+      kind: 'snapshot',
+      snapshot: {
+        snapshotSequence: 102, projects: [{ id: 'proj-1', workspaceRoot: '/repo' }],
+        threads: [{ id: 'th-1', projectId: 'proj-1', title: 'Stale' }],
+      },
+    });
+    expect(store.getSnapshot().threads[0]?.title).toBe('Current');
+    await backend.disconnect();
+  });
+
+  it('reconciles equal-sequence full snapshot cursors without restarting an unchanged page', async () => {
+    const base = { snapshotSequence: 100, projects: [{ id: 'p', workspaceRoot: '/repo' }], threads: [] };
+    const olderSettled = { before: '2026-12-07T00:00:00Z', asOfSequence: 100, counts: [{ projectId: 'p', count: 3 }] };
+    const { backend, sockets, store } = createHarness({ shellHttp: () => ({ ...base, olderSettled }) });
+    await backend.connect('/repo', 'p');
+    const cursor = store.getSnapshot().olderSettled;
+    expect(cursor?.count).toBe(3);
+    sockets[0].shell({ kind: 'snapshot', snapshot: { ...base, olderSettled } });
+    expect(store.getSnapshot().olderSettled).toBe(cursor);
+    sockets[0].shell({ kind: 'snapshot', snapshot: {
+      ...base, olderSettled: { ...olderSettled, counts: [{ projectId: 'p', count: 1 }] },
+    } });
+    expect(store.getSnapshot().olderSettled?.count).toBe(1);
+    sockets[0].shell({ kind: 'snapshot', snapshot: base });
+    expect(store.getSnapshot().olderSettled).toBeUndefined();
+    await backend.disconnect();
+  });
+
+  it('applies a delayed project reassignment even after unrelated live thread events', async () => {
+    let finish!: () => void;
+    const { backend, sockets, store } = createHarness({
+      shellHttp: (_url, call) => call === 1 ? {
+        snapshotSequence: 100, projects: [{ id: 'p', workspaceRoot: '/repo' }],
+        threads: [{ id: 'old', projectId: 'p', title: 'Old project' }],
+      } : new Promise(resolve => {
+        finish = () => resolve({
+          snapshotSequence: 105, projects: [{ id: 'q', workspaceRoot: '/repo' }],
+          threads: ['recent', 'live', 'gone'].map(id => ({ id, projectId: 'q', title: 'Snapshot' })),
+        });
+      }),
+    });
+    await backend.connect('/repo', '');
+    sockets[0].shell({ kind: 'snapshot-required' });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    sockets[0].shell(
+      { kind: 'thread.updated', sequence: 110, thread: { id: 'live', projectId: 'q', title: 'Latest' } },
+      { kind: 'thread.removed', sequence: 111, threadId: 'gone' },
+    );
+    finish();
+    await flushMicrotasks();
+    await backend.sendMessage({ projectId: '', commandId: 'new', messageId: 'msg', text: 'hello' });
+    const create = sockets[0].sent.find(f => f.tag === 'orchestration.dispatchCommand');
+    expect(create?.payload).toMatchObject({ type: 'thread.create', projectId: 'q' });
+    expect(backend.getConnectionIdentity()?.projectId).toBe('q');
+    expect(store.getSnapshot().threads.map(t => t.threadId).sort()).toEqual(['live', 'recent']);
+    expect(store.getSnapshot().threads.find(t => t.threadId === 'live')?.title).toBe('Latest');
+    expect(await backend.listThreads('p')).toEqual([]);
+    await backend.disconnect();
+  });
+
+  it('updates the local workspace root when a different project alias matches the Vault', async () => {
+    const { backend, sockets, store, auth } = createHarness({
+      realpathFn: async path => path.startsWith('/alias-') ? '/vault' : path,
+      shellHttp: () => ({
+        snapshotSequence: 100, projects: [{ id: 'p', workspaceRoot: '/alias-one' }], threads: [],
+      }),
+    });
+    const manager = new T3BackendManager({
+      getSettings: () => ({ cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '' }),
+      rpcBackend: backend, store, auth,
+    });
+    await manager.connect('/vault');
+    expect(manager.getResolvedWorkspaceRoot()).toBe('/alias-one');
+    sockets[0].shell({ kind: 'project.updated', sequence: 101, project: { id: 'p', workspaceRoot: '/moved' } });
+    await vi.waitFor(() => expect(backend.getConnectionIdentity()?.projectId).toBe(''));
+    expect(manager.getResolvedWorkspaceRoot()).toBe('/vault');
+    sockets[0].shell({ kind: 'project.updated', sequence: 102, project: { id: 'q', workspaceRoot: '/alias-two' } });
+    await vi.waitFor(() => expect(backend.getConnectionIdentity()?.projectId).toBe('q'));
+    expect(manager.getResolvedWorkspaceRoot()).toBe('/alias-two');
+    await manager.dispose();
+  });
+
+  it.each(['full', 'enrichment', 'event'])('does not restore records omitted by a newer full snapshot from an older %s', async source => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/repo', 'proj-1');
+    sockets[0].shell({ kind: 'snapshot', snapshot: { snapshotSequence: 120, projects: [], threads: [] } });
+    const project = { id: 'proj-1', workspaceRoot: '/old' };
+    const thread = { id: 'th-1', projectId: 'proj-1', title: 'Old' };
+    if (source === 'event') {
+      sockets[0].shell({ kind: 'thread.updated', sequence: 110, thread }, { kind: 'project.updated', sequence: 111, project });
+    } else {
+      sockets[0].shell({
+        kind: 'snapshot', ...(source === 'enrichment' ? { resolvedRepositoryIdentityRoots: ['/old'] } : {}),
+        snapshot: { snapshotSequence: 110, projects: [project], threads: [thread] },
+      });
+    }
+    await flushMicrotasks();
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBeUndefined();
+    expect(store.getSnapshot().threads).toEqual([]);
+    await backend.disconnect();
+  });
+
+  it('keeps the same history cursor during unrelated project refreshes but replaces it on project change', async () => {
+    const { backend, sockets, store } = createHarness({
+      shellHttp: () => ({
+        snapshotSequence: 100, projects: [{ id: 'p', workspaceRoot: '/repo' }], threads: [],
+        olderSettled: {
+          before: '2026-12-07T00:00:00Z', asOfSequence: 100,
+          counts: ['p', 'q'].map(projectId => ({ projectId, count: 3 })),
+        },
+      }),
+    });
+    await backend.connect('/repo', '');
+    const cursor = store.getSnapshot().olderSettled;
+    expect(cursor?.count).toBe(3);
+    sockets[0].shell({ kind: 'project.updated', sequence: 110, project: { id: 'q', workspaceRoot: '/other' } });
+    await flushMicrotasks();
+    expect(store.getSnapshot().olderSettled).toBe(cursor);
+    sockets[0].shell(
+      { kind: 'project.updated', sequence: 111, project: { id: 'p', workspaceRoot: '/moved' } },
+      { kind: 'project.updated', sequence: 112, project: { id: 'q', workspaceRoot: '/repo' } },
+    );
+    await vi.waitFor(() => expect(backend.getConnectionIdentity()?.projectId).toBe('q'));
+    expect(store.getSnapshot().olderSettled).toEqual(cursor);
+    expect(store.getSnapshot().olderSettled).not.toBe(cursor);
+    await backend.disconnect();
+  });
+
+  it('counts sockets that close during configuration toward the reconnect limit', async () => {
+    const exhausted = vi.fn();
+    const { backend, sockets, store } = createHarness({
+      onReconnectExhausted: exhausted,
+      socketResponder: (socket, frame, index) => {
+        if (frame.tag !== 'server.getConfig') return;
+        if (index > 0) socket.close();
+        else socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+      },
+    });
+    await backend.connect('/vault', 'proj-1');
+    vi.useFakeTimers();
+    try {
+      sockets[0].close();
+      await vi.advanceTimersByTimeAsync(32_000);
+      expect(sockets).toHaveLength(6);
+      expect(exhausted).toHaveBeenCalledOnce();
+      expect(store.getSnapshot()).toMatchObject({ connectionPhase: 'disconnected', threads: [], providers: [] });
+    } finally {
+      await backend.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a socket that closes after config but before the initial shell arrives', async () => {
+    let finish!: () => void;
+    const { backend, sockets, store } = createHarness({
+      shellHttp: () => new Promise(resolve => {
+        finish = () => resolve({ snapshotSequence: 100, projects: [],
+          threads: [{ id: 'stale', projectId: 'proj-1', title: 'Obsolete' }] });
+      }),
+    });
+    const connecting = backend.connect('/vault', 'proj-1');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    sockets[0].close();
+    finish();
+    await expect(connecting).rejects.toThrow();
+    expect(backend.getConnectionIdentity()).toBeUndefined();
+    expect(store.getSnapshot().threads).toEqual([]);
+    await backend.disconnect();
+  });
+
+  it('discards the shell response of a transport that already failed to load its providers', async () => {
+    let finishShell!: () => void;
+    let failConfig!: () => void;
+    const { backend, sockets, store } = createHarness({
+      shellHttp: () => new Promise(resolve => {
+        finishShell = () => resolve({
+          snapshotSequence: 101, projects: [{ id: 'proj-1', workspaceRoot: '/vault' }],
+          threads: [{ id: 'stale', projectId: 'proj-1', title: 'Obsolete' }],
+        });
+      }),
+      socketResponder: (socket, frame) => {
+        if (frame.tag === 'server.getConfig') {
+          failConfig = () => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: {
+            _tag: 'Failure', cause: { _tag: 'Fail', error: { message: 'Config failed' } },
+          } });
+        }
+      },
+    });
+    const connecting = backend.connect('/vault', 'proj-1');
+    await vi.waitFor(() => expect(finishShell).toBeDefined());
+    failConfig();
+    await expect(connecting).rejects.toThrow('Config failed');
+    expect(sockets[0].closed).toBe(true);
+    finishShell();
+    await flushMicrotasks();
+    expect(store.getSnapshot().threads).toEqual([]);
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBeUndefined();
+    await backend.disconnect();
+  });
+
+  it('preserves remote workspace handling when an older local discovery finishes late', async () => {
+    const remote = 'https://workspace.example.test';
+    let finish!: () => void;
+    let calls = 0;
+    const { backend, auth, sockets, runCli } = createHarness({
+      discoverFn: async () => {
+        const first = ++calls === 1;
+        if (first) await new Promise<void>(resolve => { finish = resolve; });
+        return {
+          origin: first ? 'http://127.0.0.1:3773' : remote,
+          environmentId: 'env-1', serverVersion: '0.1.13', orchestrationProtocolVersion: 2,
+          capabilities: { modelCatalogRefresh: true },
+        };
+      },
+    });
+    await auth.pairWithCode({ origin: remote, environmentId: 'env-1', pairingCode: 'fixture' });
+    const first = backend.connect('/first', '');
+    await backend.connect('/local-files', 'proj-1');
+    finish();
+    await expect(first).rejects.toThrow('取消或替代');
+    await backend.getProviders(true);
+    const refresh = sockets[0].sent.find(f => f.tag === 'server.refreshProviders')!;
+    expect(refresh.payload).not.toHaveProperty('cwd');
+    await backend.disconnect();
+    expect(runCli).not.toHaveBeenCalled();
+    expect(auth.getCachedSession()?.origin).toBe(remote);
+  });
+
+  it('does not start an obsolete HTTP read after a delayed session lookup', async () => {
+    const { backend, auth, fetcher } = createHarness();
+    await backend.connect('/old', 'proj-1');
+    const firstSession = auth.getCachedSession()!;
+    let finish!: () => void;
+    vi.spyOn(auth, 'ensureSession').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(firstSession);
+    }));
+    const inspection = backend.inspectPendingWrite('th-1', 'msg-1');
+    expect(finish).toBeDefined();
+    await backend.connect('/new', 'proj-2');
+    finish();
+    await expect(inspection).resolves.toBe('unknown');
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/bounded'))).toBe(false);
+    await backend.disconnect();
+  });
+
+  it('never renews a new session in response to an obsolete HTTP 401', async () => {
+    let finish!: () => void;
+    const { backend, auth } = createHarness({
+      onBounded: () => new Promise(resolve => {
+        finish = () => resolve(new Response(null, { status: 401 }));
+      }),
+    });
+    await backend.connect('/old', 'proj-1');
+    const renew = vi.spyOn(auth, 'renewOnUnauthorized');
+    const inspection = backend.inspectPendingWrite('th-1', 'msg-1');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'proj-2');
+    finish();
+    await expect(inspection).resolves.toBe('unknown');
+    expect(renew).not.toHaveBeenCalled();
+    await backend.disconnect();
+  });
+
+  it.each(['pending pairing', 'completed pairing', 'same token', 'reconnect'] as const)(
+    'does not renew an obsolete same-epoch 401 after %s', async change => {
+      let releaseRequest: (() => void) | undefined;
+      let releasePair!: () => void;
+      const { backend, auth, sockets, runCli } = createHarness({
+        onBounded: () => new Promise(resolve => {
+          if (releaseRequest) return resolve(new Response(null, { status: 404 }));
+          releaseRequest = () => resolve(new Response(null, { status: 401 }));
+        }),
+        onPair: () => new Promise(resolve => {
+          releasePair = () => resolve(Response.json({ token_type: 'Bearer', access_token: token }));
+        }),
+      });
+      await backend.connect('/old', 'proj-1');
+      const original = auth.getCachedSession()!;
+      const token = change === 'same token' ? original.token : 'replacement';
+      const renew = vi.spyOn(auth, 'renewOnUnauthorized');
+      const inspection = backend.inspectPendingWrite('th-1', 'msg-1');
+      await vi.waitFor(() => expect(releaseRequest).toBeDefined());
+      let pairing: ReturnType<T3AuthManager['pairWithCode']> | undefined;
+      if (change === 'reconnect') {
+        await reconnect(backend, sockets);
+      } else {
+        pairing = auth.pairWithCode({ origin: original.origin, environmentId: original.environmentId, pairingCode: 'new' });
+        if (change !== 'pending pairing') {
+          releasePair();
+          await pairing;
+        }
+      }
+      releaseRequest!();
+      await expect(inspection).resolves.toBe('unknown');
+      if (change === 'pending pairing') releasePair();
+      const expected = await pairing ?? original;
+      expect(renew).not.toHaveBeenCalled();
+      expect(runCli).toHaveBeenCalledOnce();
+      expect(auth.getCachedSession()).toBe(expected);
+      await backend.disconnect();
+    },
+  );
+
+  it.each(['success', 'failure'] as const)('keeps the new socket open after a stale shell %s', async outcome => {
+    let finish!: () => void;
+    const { backend, sockets } = createHarness({
+      shellHttp: (_url, call) => call === 1 ? new Promise<Record<string, unknown>>((resolve, reject) => {
+        finish = () => outcome === 'failure' ? reject(new Error('old shell failed')) : resolve({ resumable: true });
+      }) : null,
+    });
+    const first = backend.connect('/old', 'proj-1');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'proj-1');
+    expect(sockets[0].closed).toBe(true);
+    finish();
+    await expect(first).rejects.toThrow();
+    expect(sockets[1].closed).toBe(false);
+    await expect(backend.getProviders(true)).resolves.toHaveLength(1);
+    await backend.disconnect();
+  });
+
+  it.each(['workspace', 'project'] as const)('ignores superseded %s path normalization', async stage => {
+    let finish!: () => void;
+    let lookups = 0;
+    const { backend } = createHarness({
+      realpathFn: async path => {
+        if (++lookups !== (stage === 'workspace' ? 1 : 2)) return path;
+        return new Promise<string>(resolve => { finish = () => resolve(path); });
+      },
+      shellHttp: (_url, call) => ({
+        snapshotSequence: call,
+        projects: [{ id: 'project-' + call, title: 'Vault', workspaceRoot: call === 1 ? '/old' : '/new' }],
+        threads: [{ id: 'thread-' + call, projectId: 'project-' + call, title: 'Thread', status: 'idle' }],
+      }),
+    });
+    const first = backend.connect('/old', '');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await backend.connect('/new', 'project-2');
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/new');
+    finish();
+    await expect(first).rejects.toThrow();
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/new');
+    expect((await backend.listThreads('')).map(t => t.threadId)).toEqual(['thread-2']);
+    await backend.disconnect();
+  });
+
+  it('requires explicit remote project selection and clears the previous project projection', async () => {
+    const origin = 'https://remote.example.test';
+    const { backend, store, auth } = createHarness({
+      origin,
+      serverUrl: origin,
+      shellHttp: () => ({
+        snapshotSequence: 20,
+        projects: [
+          { id: 'remote-a', title: 'Alpha', workspaceRoot: '/srv/alpha' },
+          { id: 'remote-b', title: 'Beta', workspaceRoot: '/srv/beta' },
+        ],
+        threads: [
+          { id: 'thread-a', projectId: 'remote-a', title: 'Alpha thread', status: 'idle' },
+          { id: 'thread-b', projectId: 'remote-b', title: 'Beta thread', status: 'idle' },
+        ],
+      }),
+    });
+
+    await auth.pairWithCode({ origin, environmentId: 'env-1', pairingCode: 'remote-code' });
+    await backend.connect('C:\\Vault', '');
+    expect(backend.getRemoteProjects().map(project => project.id)).toEqual(['remote-a', 'remote-b']);
+    expect(backend.getConnectionIdentity()?.projectId).toBeUndefined();
+    await expect(backend.sendMessage({ projectId: '', commandId: 'before-select', messageId: 'before-select-msg', text: 'blocked' }))
+      .rejects.toThrow('未匹配到当前知识库项目');
+
+    store.setThreadDetail('thread-a', {
+      thread: { threadId: 'thread-a', projectId: 'remote-a', title: 'Alpha thread', status: 'idle' },
+      messages: [], turnItems: [], runtimeRequests: [], contextUsage: { status: 'unknown' },
+      runIds: [], lastSequence: 1, synchronized: true,
+    });
+    await backend.selectRemoteProject('remote-b');
+
+    expect(backend.getConnectionIdentity()?.projectId).toBe('remote-b');
+    expect(store.getSnapshot().selectedRemoteProjectId).toBe('remote-b');
+    expect(store.getSnapshot().threads.map(thread => thread.threadId)).toEqual(['thread-b']);
+    expect(store.getSnapshot().activeThreadDetails.has('thread-a')).toBe(false);
+    await backend.disconnect();
+  });
+
+  it.each(['reconnect', 'project update'] as const)('ignores delayed project resolution after a newer %s', async change => {
+    let finishRoot!: () => void;
+    const { backend, sockets, store } = createHarness({
+      shellHttp: (_url, call) => call === 1 ? null : {
+        snapshotSequence: 120,
+        projects: [{ id: 'proj-1', workspaceRoot: '/fresh' }],
+        threads: [{ id: 'latest', projectId: 'proj-1', title: 'New' }],
+      },
+      realpathFn: async path => {
+        if (path === '/stale') {
+          return new Promise<string>(resolve => { finishRoot = () => resolve(path); });
+        }
+        return path === '/fresh' ? 'E:\\Repo' : path;
+      },
+    });
+    await backend.connect('E:\\Repo', '');
+    sockets[0].shell({ kind: 'project.updated', sequence: 110, project: { id: 'proj-1', workspaceRoot: '/stale' } });
+    await vi.waitFor(() => expect(finishRoot).toBeDefined());
+    expect(backend.getConnectionIdentity()?.projectId).toBeFalsy();
+    if (change === 'reconnect') await reconnect(backend, sockets);
+    else sockets[0].shell({ kind: 'project.updated', sequence: 120, project: { id: 'proj-1', workspaceRoot: '/fresh' } });
+    await vi.waitFor(() => expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/fresh'));
+    finishRoot();
+    await flushMicrotasks();
+    expect(backend.getResolvedProjectWorkspaceRoot()).toBe('/fresh');
+    expect(backend.getConnectionIdentity()?.projectId).toBe('proj-1');
+    expect(store.getSnapshot().threads.map(t => t.threadId)).toEqual([change === 'reconnect' ? 'latest' : 'th-1']);
+    await backend.disconnect();
+  });
+
+  it.each(['reconnect', 'pairing'] as const)('ignores a pending write response body delayed across %s', async change => {
+    const response = Response.json({});
+    let finish!: () => void;
+    vi.spyOn(response, 'json').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ projection: { thread: { id: 'th-1' }, messages: [{ id: 'msg-1', role: 'user', text: 'hi' }] } });
+    }));
+    const { backend, sockets, auth } = createHarness({ onBounded: async () => response });
+    await backend.connect('/old', 'proj-1');
+    const inspection = backend.inspectPendingWrite('th-1', 'msg-1');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    if (change === 'reconnect') await reconnect(backend, sockets);
+    else await auth.pairWithCode({ origin: 'http://127.0.0.1:3773', environmentId: 'env-1', pairingCode: 'new' });
+    finish();
+    await expect(inspection).resolves.toBe('unknown');
+    await backend.disconnect();
+  });
+
+  it('ignores delayed HTTP thread resync while the socket is disconnected', async () => {
+    let finish!: () => void;
+    const response = Response.json({});
+    vi.spyOn(response, 'json').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ snapshotSequence: 151, projection: { thread: { id: 'th-1', title: 'Obsolete' } } });
+    }));
+    const { backend, sockets, store } = createHarness({ onBounded: async () => response });
+    await backend.connect('/old', 'proj-1');
+    const events: string[] = [];
+    await backend.openThread('th-1', event => events.push(event.type));
+    const request = sockets[0].sent.find(frame => frame.tag === 'orchestration.subscribeThread')!;
+    sockets[0].receive({ _tag: 'Chunk', requestId: request.id, values: [{ kind: 'snapshot-required' }] });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    sockets[0].close();
+    await vi.waitFor(() => expect(store.getSnapshot().connectionPhase).toBe('reconnecting'));
+    finish();
+    await flushMicrotasks();
+    expect(events).toEqual(['thread.resync-required']);
+    expect(store.getSnapshot().activeThreadDetails.has('th-1')).toBe(false);
+    await backend.disconnect();
+  });
+
+  it('stops a provider refresh if its socket closes before the configuration read', async () => {
+    const { backend } = createHarness({
+      socketResponder: (socket, frame) => {
+        if (frame.tag === 'server.getConfig' || frame.tag === 'server.refreshProviders') {
+          socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+        }
+      },
+    });
+    await backend.connect('/old', 'proj-1');
+    const refresh = backend.getProviders(true);
+    const rejected = expect(refresh).rejects.toBeInstanceOf(LifecycleSupersededError);
+    await backend.disconnect();
+    await rejected;
+  });
+
+  it.each(['replacement', 'reconnect', 'project change'] as const)('blocks message dispatch after %s during thread creation', async change => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('E:\\Repo', '');
+    let finish!: () => void;
+    const sending = backend.sendMessage({
+      projectId: 'proj-1', commandId: 'create', messageId: 'msg', text: 'original workspace only',
+      onThreadReady: () => new Promise<void>(resolve => { finish = resolve; }),
+    });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    if (change === 'replacement') await backend.connect('/new', 'proj-2');
+    else if (change === 'reconnect') await reconnect(backend, sockets);
+    else {
+      sockets[0].shell({ kind: 'project.updated', sequence: 101, project: { id: 'proj-1', workspaceRoot: '/moved' } });
+      await vi.waitFor(() => expect(backend.getConnectionIdentity()?.projectId).toBe(''));
+    }
+    finish();
+    await expect(sending).rejects.toBeInstanceOf(LifecycleSupersededError);
+    const commands = sockets.flatMap(s => s.sent).filter(f => f.tag === 'orchestration.dispatchCommand');
+    expect(commands.map(f => (f.payload as { type: string }).type)).toEqual(['thread.create']);
+    expect(backend.getPendingThreadIdForCommand('create')).toBe('uuid-1');
+    await backend.disconnect();
+  });
+
+  it('refuses to reuse a pending thread while the connected project is unknown', async () => {
+    const { backend, sockets } = createHarness();
+    const input = { projectId: 'proj-1', commandId: 'create', messageId: 'msg', text: 'original only' };
+    await backend.connect('/old', 'proj-1');
+    await expect(backend.sendMessage({ ...input, onThreadReady: () => backend.disconnect() }))
+      .rejects.toBeInstanceOf(LifecycleSupersededError);
+    await backend.connect('/unmatched', '');
+    await expect(backend.sendMessage(input)).rejects.toThrow('已阻止重试');
+    expect(sockets[1].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toEqual([]);
+    await backend.disconnect();
+  });
+
+  it.each(['disconnect', 'reconnect', 'project switch'] as const)('rejects a history page if %s interrupts the count read', async change => {
+    let finishCount!: () => void;
+    const { backend, sockets, store } = createHarness({
+      serverCapabilities: { shellOlderSettled: true },
+      shellHttp: () => ({
+        snapshotSequence: 10, projects: [{ id: 'p', workspaceRoot: '/repo' }], threads: [],
+        olderSettled: { before: '2026-12-12T00:00:00Z', asOfSequence: 10, counts: [{ projectId: 'p', count: 2 }] },
+      }),
+      socketResponder: (socket, frame) => {
+        const respond = (value: unknown) => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } });
+        if (frame.tag === 'server.getConfig') respond({ providers: [] });
+        if (frame.tag !== 'orchestration.getOlderSettledThreads') return;
+        if ((frame.payload as { limit: number }).limit === 0) {
+          finishCount = () => respond({ snapshotSequence: 11, threads: [], counts: [] });
+          return;
+        }
+        respond({ snapshotSequence: 11, threads: [
+          { id: 'old', projectId: 'p', title: 'Older', status: 'completed', settledAt: '2026-12-01T00:00:00Z' },
+        ], counts: [] });
+      },
+    });
+    await backend.connect('/repo', '');
+    const loading = backend.loadOlderThreads({ before: '2026-12-12T00:00:00Z' }).catch(error => error);
+    await vi.waitFor(() => expect(finishCount).toBeDefined());
+    if (change === 'disconnect') await backend.disconnect();
+    else if (change === 'reconnect') await reconnect(backend, sockets);
+    else {
+      sockets[0].shell(
+        { kind: 'project.updated', sequence: 12, project: { id: 'p', workspaceRoot: '/moved' } },
+        { kind: 'project.updated', sequence: 13, project: { id: 'q', workspaceRoot: '/repo' } },
+      );
+      await vi.waitFor(() => expect(backend.getConnectionIdentity()?.projectId).toBe('q'));
+      finishCount();
+    }
+    expect(await loading).toBeInstanceOf(LifecycleSupersededError);
+    if (change === 'disconnect') expect(store.getSnapshot().olderSettled).toBeUndefined();
+    else expect(store.getSnapshot().olderSettled?.before).toBe('2026-12-12T00:00:00Z');
+    expect(store.getSnapshot().threads).toEqual([]);
+    await backend.disconnect();
+  });
+
   it('connects over ticket fallback /ws, hydrates shell/providers, streams threads, and reconnects with afterSequence + HTTP resync', async () => {
     const subPayloads: Array<Record<string, unknown>> = [];
     const harness = createHarness({
@@ -225,6 +1130,49 @@ describe('RpcBackend', () => {
     sub.unsubscribe();
     await harness.backend.disconnect();
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
+  });
+
+  it('checks live synchronized requests and thread ownership before approving after reconnect', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', () => undefined);
+    const respond = () => backend.respondRuntimeRequest({
+      commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+    });
+    function emit(...values: unknown[]) {
+      const socket = sockets.at(-1)!;
+      const request = socket.sent.find(f => f.tag === 'orchestration.subscribeThread')!;
+      socket.receive({ _tag: 'Chunk', requestId: request.id, values });
+    }
+    const snapshot = (sequence: number, projectId: string, status: string) => ({
+      kind: 'snapshot', snapshotSequence: sequence, projection: {
+        thread: { id: 'th-1', status: 'waiting', projectId },
+        runtimeRequests: [{ id: 'req', status, kind: 'command' }],
+      },
+    });
+    const sync = { kind: 'synchronized' };
+    emit(snapshot(1, 'proj-1', 'pending'), sync);
+    expect(store.getSnapshot().activeThreadDetails.get('th-1')?.synchronized).toBe(true);
+    vi.useFakeTimers();
+    try {
+      sockets[0].close();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(sockets).toHaveLength(2);
+      await expect(respond()).rejects.toThrow('审批');
+      emit(snapshot(2, 'proj-1', 'resolved'), sync);
+      await expect(respond()).rejects.toThrow('审批');
+      emit(snapshot(3, 'other', 'pending'), sync);
+      await expect(respond()).rejects.toThrow('审批');
+      emit(snapshot(4, 'proj-1', 'pending'));
+      await expect(respond()).rejects.toThrow('审批');
+      emit(sync);
+      await respond();
+      sub.unsubscribe();
+      expect(sockets[1].sent.filter(f => f.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await backend.disconnect();
+    }
   });
 
   it('keeps remote servers RPC-only: pairing auth, no local cwd, explicit projectId required', async () => {
@@ -510,6 +1458,45 @@ describe('RpcBackend', () => {
       asOfSequence: 151,
       count: 1,
     });
+    const cursor = harness.store.getSnapshot().olderSettled;
+    harness.sockets[0].shell({
+      kind: 'snapshot',
+      snapshot: {
+        snapshotSequence: 140, projects: [{ id: 'proj-1', workspaceRoot: 'E:\\Repo' }],
+        threads: [{ id: 'th-1', title: 'Refreshed', projectId: 'proj-1' }],
+        olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 140, counts: [{ projectId: 'proj-1', count: 2 }] },
+      },
+    });
+    await vi.waitFor(() => expect(harness.store.getSnapshot().threads.find(t => t.threadId === 'th-1')?.title).toBe('Refreshed'));
+    expect(harness.store.getSnapshot().olderSettled).toBe(cursor);
+    expect(harness.store.getSnapshot().threads.some(t => t.threadId === 'th-old')).toBe(true);
+    await reconnect(harness.backend, harness.sockets);
+    const resume = harness.sockets[1].sent.find(f => f.tag === 'orchestration.subscribeShell');
+    expect(resume?.payload).toMatchObject({ afterSequence: 140 });
+    harness.sockets[1].shell({
+      kind: 'snapshot',
+      snapshot: {
+        snapshotSequence: 150, projects: [{ id: 'proj-1', workspaceRoot: 'E:\\Repo' }],
+        threads: [{ id: 'th-1', title: 'Current', projectId: 'proj-1' }],
+      },
+    });
+    await vi.waitFor(() => expect(harness.store.getSnapshot().threads.find(t => t.threadId === 'th-1')?.title).toBe('Current'));
+    expect(harness.store.getSnapshot().threads.some(t => t.threadId === 'th-old')).toBe(true);
+    expect(harness.store.getSnapshot().olderSettled).toBe(cursor);
+    // The count was refreshed at 151, but the actual page only covered 150.
+    harness.sockets[1].shell({
+      kind: 'snapshot',
+      snapshot: {
+        snapshotSequence: 151, projects: [{ id: 'proj-1', workspaceRoot: 'E:\\Repo' }],
+        threads: [{ id: 'th-1', title: 'Newer', projectId: 'proj-1' }],
+        olderSettled: { before: '2026-12-07T00:00:00.000Z', asOfSequence: 151, counts: [{ projectId: 'proj-1', count: 2 }] },
+      },
+    });
+    await vi.waitFor(() => expect(harness.store.getSnapshot().threads.find(t => t.threadId === 'th-1')?.title).toBe('Newer'));
+    expect(harness.store.getSnapshot().threads.some(t => t.threadId === 'th-old')).toBe(false);
+    expect(harness.store.getSnapshot().olderSettled).toEqual({
+      before: '2026-12-07T00:00:00.000Z', asOfSequence: 151, count: 2,
+    });
     await harness.backend.disconnect();
   });
 
@@ -583,7 +1570,7 @@ describe('RpcBackend', () => {
 
     // Strict feedback guard: omit feedback when supportsFeedback is false or decision !== 'decline'
     harness.store.setThreadDetail('th-1', {
-      thread: { threadId: 'th-1', title: 'T', status: 'waiting' },
+      thread: { threadId: 'th-1', projectId: 'proj-1', title: 'T', status: 'waiting' },
       messages: [],
       turnItems: [],
       runtimeRequests: [
@@ -787,6 +1774,7 @@ describe('RpcBackend', () => {
       activeSocket!.close();
       await vi.runAllTimersAsync();
       expect(exhausted).toHaveBeenCalledTimes(1);
+      expect(exhausted).toHaveBeenCalledWith(expect.any(String), expect.any(Number));
     } finally {
       vi.useRealTimers();
     }
@@ -1271,6 +2259,21 @@ describe('RpcBackend', () => {
     await harness.backend.disconnect();
   });
 });
+
+async function reconnect(backend: RpcBackend, sockets: MockRpcSocket[]): Promise<void> {
+  const epoch = backend.getConnectionEpoch();
+  const count = sockets.length;
+  vi.useFakeTimers();
+  try {
+    sockets[count - 1].close();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(sockets).toHaveLength(count + 1);
+    expect(sockets[count].sent.some(frame => frame.tag === 'orchestration.subscribeShell')).toBe(true);
+    expect(backend.getConnectionEpoch()).toBe(epoch);
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 function flushMicrotasks(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 10));

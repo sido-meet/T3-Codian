@@ -514,7 +514,6 @@ describe('Headless loopback HTTP/WS Mock Server E2E (#12)', () => {
         model: 'gpt-5',
         modelPresets: '',
         serverUrl: baseUrl,
-        backendPreference: 'auto',
       }),
       store,
       auth,

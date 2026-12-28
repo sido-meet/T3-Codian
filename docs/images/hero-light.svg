@@ -80,7 +80,7 @@
     <path d="M540 348h56" stroke="#94A3B8" stroke-width="1.6" marker-end="url(#hero-arrow)"/>
     <text x="606" y="352" font-size="11" fill="#64748B">WebSocket RPC (preferred)</text>
     <path d="M790 348h40" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#hero-arrow)"/>
-    <text x="840" y="352" font-size="11" fill="#64748B">CLI fallback</text>
+    <text x="840" y="352" font-size="11" fill="#64748B">RPC-only bridge</text>
   </g>
 
   <text x="64" y="386" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#94A3B8">Illustration — not a screenshot.</text>

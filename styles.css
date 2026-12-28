@@ -258,6 +258,7 @@
 
 .t3c-input-nav-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -270,7 +271,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 112px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -294,9 +295,7 @@
 .t3c-tab-badge[data-tab-status="action"] { border-color: var(--text-warning); }
 .t3c-tab-badge[data-tab-status="error"] { border-color: var(--text-error); }
 .t3c-tab-badge.is-expanded {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 200px;
+  max-width: min(200px, 100%);
   border-color: var(--interactive-accent);
   color: var(--text-normal);
 }
@@ -321,7 +320,8 @@
   justify-content: flex-start;
 }
 .obsidian-t3-code .t3c-tab-badge-select:focus-visible,
-.obsidian-t3-code .t3c-tab-badge-close:focus-visible {
+.obsidian-t3-code .t3c-tab-badge-close:focus-visible,
+.obsidian-t3-code .t3c-tab-overflow-row:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: -2px;
 }
@@ -336,6 +336,15 @@
   max-width: 76px;
   font-size: 11px;
 }
+.t3c-tab-origin {
+  flex: 0 0 auto;
+  margin-left: 3px;
+  color: var(--text-faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.t3c-tab-badge[data-tab-origin="restored"] .t3c-tab-origin { color: var(--text-accent); }
+.t3c-tab-badge[data-tab-origin="existing"] .t3c-tab-origin { color: var(--text-muted); }
 .obsidian-t3-code .t3c-tab-badge-close {
   appearance: none;
   display: inline-flex;
@@ -378,7 +387,7 @@
 .obsidian-t3-code .t3c-tab-overflow-row:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .obsidian-t3-code .t3c-tab-overflow-row.is-current { color: var(--text-accent); background: var(--background-modifier-hover); }
 
-.t3c-nav-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.t3c-nav-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; margin-inline-start: auto; }
 
 /* 恢复提示与暂存草稿提示条 */
 .t3c-restore-notice {
@@ -430,6 +439,15 @@
 .t3c-banner[data-tone="error"] { border-color: var(--text-error); }
 .t3c-banner-text { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; color: var(--text-normal); }
 .t3c-banner-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; flex-shrink: 1; min-width: 0; }
+.t3c-remote-project-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+}
+.t3c-remote-project-status-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 
 /* 带边框主输入盒与弹层锚点 */
 .t3c-composer-dock {
@@ -950,6 +968,16 @@
 .t3c-mp-missing-card .t3c-mp-missing { margin: 0; color: var(--text-warning); font-size: var(--font-ui-smaller); white-space: normal; }
 .t3c-mp-missing-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .obsidian-t3-code .t3c-mp-missing-actions button { height: auto; min-height: 22px; padding: 2px 6px; font-size: 11px; box-shadow: none; }
+.obsidian-t3-code .t3c-mp-clear-filter,
+.obsidian-t3-code .t3c-rp-clear-filter,
+.obsidian-t3-code .t3c-history-new-btn {
+  align-self: flex-start;
+  height: auto;
+  min-height: 23px;
+  padding: 2px 8px;
+  color: var(--text-accent);
+  box-shadow: none;
+}
 .t3c-mp-recommend-btn { color: var(--text-accent); border: 1px solid var(--background-modifier-border); }
 .obsidian-t3-code .t3c-solid-btn {
   align-self: flex-start;
@@ -1008,6 +1036,13 @@
 .t3c-session-dot[data-status="done"] { background: var(--color-green); }
 .t3c-session-meta {
   color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3c-session-tags {
+  color: var(--text-accent);
   font-size: var(--font-ui-smaller);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1186,6 +1221,10 @@
   border: 1px solid var(--text-warning);
   background: var(--background-secondary);
 }
+.t3c-approval-card:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
 .t3c-approval-title { font-size: var(--font-ui-small); color: var(--text-normal); }
 .t3c-approval-cmd {
   display: block;
@@ -1199,6 +1238,7 @@
 }
 .t3c-approval-feedback { width: 100%; font-size: var(--font-ui-smaller); }
 .t3c-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.t3c-approval-risk-note { margin: 0; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .t3c-usage-block { display: flex; flex-direction: column; gap: 3px; }
 .t3c-usage-val { font-weight: var(--font-semibold); color: var(--text-normal); }
 .obsidian-t3-code .t3c-perm-row.is-interactive {
@@ -1363,6 +1403,11 @@
   flex-direction: column;
   gap: 2px;
   padding-right: 2px;
+}
+.t3c-rp-count {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
 }
 .obsidian-t3-code .t3c-rp-item {
   display: flex;
@@ -1547,6 +1592,11 @@
   border-radius: inherit;
   background: var(--interactive-accent);
 }
+.t3c-context-budget-warning {
+  margin-top: 2px;
+  color: var(--text-warning);
+  font-size: var(--font-ui-smaller);
+}
 .t3c-context-depth {
   margin: 2px 0 4px;
   color: var(--text-muted);
@@ -1594,7 +1644,18 @@
   line-height: 1;
 }
 .t3c-context-item-remove:hover { color: var(--text-error); background: var(--background-modifier-hover); }
-.t3c-context-warning { margin: 5px 0 0; color: var(--color-orange); }
+.t3c-context-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 5px 0 0; color: var(--color-orange); }
+.t3c-context-remove-omitted {
+  min-height: 22px;
+  padding: 1px 7px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-warning);
+  font-size: var(--font-ui-smaller);
+}
+.t3c-context-remove-omitted:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .t3c-note-sessions { display: flex; flex-direction: column; gap: 3px; margin-top: 5px; }
 .t3c-note-sessions-title { color: var(--text-faint); font-size: 11px; }
 .t3c-note-session {
