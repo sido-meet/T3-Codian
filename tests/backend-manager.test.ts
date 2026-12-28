@@ -53,6 +53,27 @@ describe('T3BackendManager', () => {
     expect(store.getSnapshot().connectionPhase).toBe('disconnected');
   });
 
+  it('does not issue a thread refresh before the RPC connection is ready', async () => {
+    const { manager, rpc, store } = createRaceHarness();
+    let finishConnect!: () => void;
+    rpc.connect.mockImplementationOnce(() => new Promise(resolve => {
+      finishConnect = () => resolve({ ...DISCONNECTED_RPC_CAPABILITIES, mode: 'rpc' as const });
+    }));
+    const connecting = manager.connect('/repo');
+    await vi.waitFor(() => expect(rpc.connect).toHaveBeenCalledTimes(1));
+    expect(store.getSnapshot().connectionPhase).toBe('connecting');
+    await expect(manager.refreshThreads()).resolves.toEqual([]);
+    expect(rpc.listThreads).not.toHaveBeenCalled();
+    finishConnect();
+    await connecting;
+    expect(rpc.listThreads).toHaveBeenCalledTimes(1);
+    await expect(manager.refreshThreads()).resolves.toEqual([
+      { threadId: 'current', title: 'Current', status: 'idle' },
+    ]);
+    expect(rpc.listThreads).toHaveBeenCalledTimes(2);
+    await manager.dispose();
+  });
+
   it.each(['before', 'during'])('blocks replay when RPC reconnects %s inspection', async when => {
     const { manager, rpc, store } = createRaceHarness();
     await manager.connect('/repo');

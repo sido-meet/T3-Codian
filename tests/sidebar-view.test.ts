@@ -2946,7 +2946,6 @@ describe('ObsidianT3CodeView V2 UI', () => {
       }),
       listThreads: vi.fn(async () => {
         const threads = options.threads ?? [];
-        store.setThreads(threads);
         return threads;
       }),
       openThread: vi.fn(async (_id: string, cb: (ev: BackendEvent) => void) => {
@@ -3208,6 +3207,171 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await waitUntil(() => h.root.querySelector('.t3c-older-error') !== null);
     expect(h.root.querySelector('.t3c-older-error')!.textContent).toContain('Current request failed');
     expect(button().disabled).toBe(false);
+    await h.view.onClose();
+  });
+
+  it.each(['close', 'reconnect'] as const)('drops a history refresh still validating the vault on %s', async action => {
+    const h = createRpcHarness();
+    await h.view.onOpen();
+    await waitReady(h.view);
+
+    let finishValidation!: (path: string) => void;
+    const validation = new Promise<string>(resolve => { finishValidation = resolve; });
+    const validate = vi.spyOn(h.view as unknown as { resolveVaultPath: () => Promise<string> }, 'resolveVaultPath')
+      .mockReturnValueOnce(validation);
+    const opening = h.view.openHistoryReplyPicker();
+    await waitUntil(() => validate.mock.calls.length === 1);
+    if (action === 'close') {
+      await h.view.onClose();
+    } else {
+      h.view.backendChanged();
+      await waitReady(h.view);
+    }
+
+    const listThreads = vi.mocked(h.rpc.listThreads);
+    listThreads.mockClear().mockResolvedValueOnce([makeThread({ threadId: 'late-result' })]);
+    finishValidation(vaultDir);
+    await opening;
+    expect(h.store.getSnapshot().threads).toEqual([]);
+    expect(listThreads).not.toHaveBeenCalled();
+    expect(h.root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
+    if (action === 'reconnect') await h.view.onClose();
+  });
+
+  it.each(['close', 'reconnect'] as const)('ignores history results already being read on %s', async action => {
+    const h = createRpcHarness();
+    await h.view.onOpen();
+    await waitReady(h.view);
+
+    let finishRead!: (threads: CliThread[]) => void;
+    const current = [makeThread({ threadId: 'new-connection' })];
+    vi.mocked(h.rpc.listThreads)
+      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }))
+      .mockResolvedValue(current);
+    const opening = h.view.openHistoryReplyPicker();
+    await waitUntil(() => typeof finishRead === 'function');
+    if (action === 'close') {
+      await h.view.onClose();
+    } else {
+      h.view.backendChanged();
+      await waitReady(h.view);
+    }
+    const expected = action === 'close' ? [] : current;
+    expect(h.store.getSnapshot().threads).toEqual(expected);
+    finishRead([makeThread({ threadId: 'stale-connection' })]);
+    await opening;
+    expect(h.store.getSnapshot().threads).toEqual(expected);
+    expect(h.root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
+    if (action === 'reconnect') await h.view.onClose();
+  });
+
+  it('captures the latest draft while immediately invalidating a close-time history refresh', async () => {
+    const h = createRpcHarness();
+    await h.view.onOpen();
+    await waitReady(h.view);
+    let finishValidation!: (path: string) => void;
+    vi.spyOn(h.view as unknown as { resolveVaultPath: () => Promise<string> }, 'resolveVaultPath')
+      .mockImplementationOnce(() => new Promise(resolve => { finishValidation = resolve; }));
+    const opening = h.view.openHistoryReplyPicker();
+    await waitUntil(() => typeof finishValidation === 'function');
+    h.root.querySelector('.t3c-textarea')!.value = 'last edit';
+    let finishSave!: () => void;
+    h.saveSessionSnapshot.mockImplementationOnce(() => new Promise<void>(resolve => { finishSave = resolve; }));
+    const closing = h.view.onClose();
+    await waitUntil(() => typeof finishSave === 'function');
+    const listThreads = vi.mocked(h.rpc.listThreads).mockClear();
+    finishValidation(vaultDir);
+    await opening;
+    finishSave();
+    await closing;
+    expect(h.saveSessionSnapshot).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+      tabs: [expect.objectContaining({ draft: 'last edit' })],
+    }));
+    expect(listThreads).not.toHaveBeenCalled();
+    expect(h.root.querySelector('.t3c-reply-palette')!.hidden).toBe(true);
+  });
+
+  it.each(['committed', 'thread-only', 'missing'] as const)('drops a %s uncertain-write retry after the view starts closing', async status => {
+    const h = createRpcHarness();
+    await h.view.onOpen();
+    await waitReady(h.view);
+    const state = h.view as unknown as {
+      activeTab: { uncertainCommandId?: string };
+      retryFromBanner: () => Promise<void>;
+    };
+    state.activeTab.uncertainCommandId = 'pending';
+    h.store.upsertPendingDispatch({
+      commandId: 'pending', messageId: 'msg', threadId: 'th', projectId: 'proj-1',
+      backendOrigin: 'http://127.0.0.1:3773', backendEnvironmentId: 'env-1',
+      text: 'keep', status: 'uncertain', createdAt: 1,
+    });
+    h.root.querySelector('.t3c-textarea')!.value = 'keep';
+    h.rpc.getConnectionIdentity = vi.fn(() => ({
+      origin: 'http://127.0.0.1:3773', environmentId: 'env-1', projectId: 'proj-1',
+    }));
+    let finishInspect!: () => void;
+    h.rpc.inspectPendingWrite = vi.fn((_threadId: string, _messageId: string) => new Promise<'committed' | 'thread-only' | 'missing' | 'unknown'>(resolve => {
+      finishInspect = () => resolve(status);
+    }));
+    const retry = state.retryFromBanner();
+    await waitUntil(() => typeof finishInspect === 'function');
+    let finishSave!: () => void;
+    h.saveSessionSnapshot.mockImplementationOnce(() => new Promise<void>(resolve => { finishSave = resolve; }));
+    const closing = h.view.onClose();
+    await waitUntil(() => typeof finishSave === 'function');
+    const listThreads = vi.mocked(h.rpc.listThreads).mockClear().mockResolvedValue([makeThread()]);
+    finishInspect();
+    await retry;
+    finishSave();
+    await closing;
+    expect(listThreads).not.toHaveBeenCalled();
+    expect(h.store.getSnapshot().threads).toEqual([]);
+    expect(h.rpc.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not start a stale refresh after the view is closed during thread attachment', async () => {
+    const h = createRpcHarness();
+    await h.view.onOpen();
+    await waitReady(h.view);
+    let finishAttach!: () => void;
+    vi.mocked(h.rpc.openThread).mockImplementationOnce(() => new Promise(resolve => {
+      finishAttach = () => resolve({ unsubscribe: vi.fn() });
+    }));
+    const draft = h.root.querySelector('.t3c-textarea')!;
+    draft.value = 'new message';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sending = (h.view as unknown as { send: () => Promise<void> }).send();
+    await waitUntil(() => typeof finishAttach === 'function');
+    await h.view.onClose();
+    const listThreads = vi.mocked(h.rpc.listThreads).mockClear();
+    finishAttach();
+    await sending;
+    expect(listThreads).not.toHaveBeenCalled();
+  });
+
+  it('keeps the history list loading when a refresh lands before the RPC connection is ready', async () => {
+    const h = createRpcHarness({ threads: [makeThread({ threadId: 'th-loaded', title: '已加载会话' })] });
+    const caps = await vi.mocked(h.rpc.connect).getMockImplementation()!('', '');
+    let finishConnect!: () => void;
+    vi.mocked(h.rpc.connect).mockImplementationOnce(() => new Promise(resolve => {
+      finishConnect = () => resolve(caps);
+    }));
+    vi.spyOn(h.view as unknown as { resolveVaultPath: () => Promise<string> }, 'resolveVaultPath')
+      .mockResolvedValue(vaultDir);
+    await h.view.onOpen();
+    await waitUntil(() => typeof finishConnect === 'function');
+    expect(h.store.getSnapshot().connectionPhase).toBe('connecting');
+    (h.view as unknown as { togglePopover: (target: 'history') => void }).togglePopover('history');
+    await flush();
+    await flush();
+    const popover = h.root.querySelector('.t3c-history-popover')!;
+    expect(popover.hidden).toBe(false);
+    expect(popover.textContent).toContain('正在读取会话');
+    expect(h.rpc.listThreads).not.toHaveBeenCalled();
+    finishConnect();
+    await waitReady(h.view);
+    await waitUntil(() => popover.textContent!.includes('已加载会话'));
+    expect(h.rpc.listThreads).toHaveBeenCalledTimes(1);
     await h.view.onClose();
   });
 
