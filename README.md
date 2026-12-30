@@ -186,10 +186,10 @@ The sidebar is responsive. At 600 px or wider it opens a persistent session list
 
 ### Context from your notes
 
-- The composer footer has a toggle for **Include current note**. With a selection, the selection is sent; otherwise the note body is sent (up to 8,000 characters).
+- The composer footer has a toggle for **Include current note**. The current note is sent as a Vault-relative path. With a selection, the same reference also carries the selected text and line range. The agent can read the full note by path when it needs the body.
 - Type `@` to open an inline note picker. Keep typing to filter, use `↑`/`↓` to move, `Enter`/`Tab` to attach, and `Esc` to close.
 - Attached notes appear as removable chips. The current note is listed first and labelled.
-- Attaching the current note while a selection is active keeps the full note body, so the agent sees more than the selection.
+- Attaching the current note while a selection is active keeps the path reference alongside the selection. Ordinary `@` note, heading, and block references also send their relative path and locator, while Related sources may include body text within the shared budget.
 
 ### Agents, models, and permissions
 

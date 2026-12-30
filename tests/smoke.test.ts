@@ -1,4 +1,5 @@
 import ObsidianT3CodePlugin from '../src/main';
+import { MAX_SNAPSHOT_DRAFT_CHARS } from '../src/ui/session-snapshot';
 import { App } from 'obsidian';
 import { registeredIcons } from './__mocks__/obsidian';
 import type { PluginManifest } from 'obsidian';
@@ -155,6 +156,19 @@ it('reveals an existing chat when older Obsidian returns void', async () => {
 });
 
 describe('T3-Codian session snapshot storage and history reply command', () => {
+  it('persists the full live draft across snapshot map updates and backend settings changes', async () => {
+    const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+    const save = vi.spyOn(plugin, 'saveData').mockResolvedValue(undefined);
+    await plugin.onload();
+    const key = 'vault::project';
+    const draft = 'x'.repeat(MAX_SNAPSHOT_DRAFT_CHARS) + '末尾';
+    await plugin.saveSessionSnapshot(key, { version: 1, key, tabs: [{ draft, notePaths: [] }] });
+    expect(plugin.getSessionSnapshot(key)?.tabs[0].draft.endsWith('末尾')).toBe(true);
+    await plugin.updateSettings({ serverUrl: 'http://127.0.0.1:3773' });
+    const saved = save.mock.calls.at(-1)?.[0] as { sessionSnapshots: Record<string, { tabs: { draft: string }[] }> };
+    expect(saved.sessionSnapshots[key].tabs[0].draft.length).toBe(draft.length);
+  });
+
   it('restores sanitized snapshots on load and preserves them across settings saves', async () => {
     const { normalizeSettings } = await import('../src/settings');
     const plugin = new ObsidianT3CodePlugin(new App(), manifest);

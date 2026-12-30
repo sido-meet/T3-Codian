@@ -19,17 +19,29 @@ function isMarkdownFile(file: TAbstractFile | null | undefined): file is TFile {
 }
 
 function aliasesOf(frontmatter: Record<string, unknown> | undefined): string[] {
-  const raw = frontmatter?.aliases ?? frontmatter?.alias;
-  if (typeof raw === 'string') return [raw];
-  if (Array.isArray(raw)) return raw.filter((item): item is string => typeof item === 'string');
-  return [];
+  if (!frontmatter) return [];
+  const values = Object.entries(frontmatter)
+    .filter(([key]) => key.toLocaleLowerCase() === 'aliases' || key.toLocaleLowerCase() === 'alias')
+    .map(([, raw]) => raw)
+    .flatMap(raw => typeof raw === 'string'
+      ? [raw]
+      : Array.isArray(raw)
+        ? raw.filter((item): item is string => typeof item === 'string')
+        : []);
+  const unique = new Map<string, string>();
+  for (const value of values.map(item => item.trim()).filter(Boolean)) {
+    const key = value.toLocaleLowerCase();
+    if (!unique.has(key)) unique.set(key, value);
+  }
+  return [...unique.values()];
 }
 
 function propertyStrings(frontmatter: Record<string, unknown> | undefined): Record<string, string> {
   const result: Record<string, string> = {};
   if (!frontmatter) return result;
   for (const [key, value] of Object.entries(frontmatter)) {
-    if (key === 'aliases' || key === 'alias') continue;
+    const normalizedKey = key.toLocaleLowerCase();
+    if (normalizedKey === 'aliases' || normalizedKey === 'alias' || normalizedKey === 'tags') continue;
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       result[key] = String(value);
     } else if (Array.isArray(value)) {
@@ -67,32 +79,39 @@ function linkReference(app: App, sourcePath: string, link: string): {
 
 function indexRecord(app: App, file: TFile): NoteMetadataIndex {
   const metadata = app.metadataCache?.getFileCache(file);
-  const frontmatterTags: unknown = metadata?.frontmatter?.tags;
+  const frontmatterTags = Object.entries<unknown>(metadata?.frontmatter ?? {})
+    .filter(([key]) => key.toLocaleLowerCase() === 'tags')
+    .map(([, value]) => value);
   const tags = (metadata?.tags ?? [])
     .map(tag => tag.tag.replace(/^#/, ''))
-    .concat(
-      Array.isArray(frontmatterTags)
-        ? frontmatterTags.filter((tag: unknown): tag is string => typeof tag === 'string')
-        : typeof frontmatterTags === 'string'
-          ? frontmatterTags.split(/[,\s]+/).filter(Boolean)
-          : [],
-    );
+    .concat(frontmatterTags.flatMap(value => Array.isArray(value)
+      ? value.filter((tag: unknown): tag is string => typeof tag === 'string')
+      : typeof value === 'string'
+        ? value.split(/[,\s]+/).filter(Boolean)
+        : []));
+  const uniqueTags = [...new Map(tags
+    .map(tag => tag.replace(/^#/, '').trim())
+    .filter(Boolean)
+    .map(tag => [tag.toLocaleLowerCase(), tag] as const)).values()];
+  const metadataLinks = [...(metadata?.links ?? []), ...(metadata?.frontmatterLinks ?? [])];
+  const references = metadataLinks.flatMap(link => {
+    const reference = linkReference(app, file.path, link.link);
+    return reference ? [reference] : [];
+  });
+  const uniqueReferences = [...new Map(references.map(reference => [
+    `${reference.path}\0${reference.kind}\0${reference.anchor ?? ''}`,
+    reference,
+  ] as const)).values()];
   return {
     path: file.path,
     basename: file.basename,
     aliases: aliasesOf(metadata?.frontmatter),
-    tags: [...new Set(tags.map(tag => tag.replace(/^#/, '')))],
+    tags: uniqueTags,
     headings: (metadata?.headings ?? []).map(heading => heading.heading),
     blocks: Object.keys(metadata?.blocks ?? {}),
     properties: propertyStrings(metadata?.frontmatter),
-    links: (metadata?.links ?? []).flatMap(link => {
-      const target = resolveLinkTarget(app, file.path, link.link);
-      return target ? [target] : [];
-    }),
-    references: (metadata?.links ?? []).flatMap(link => {
-      const reference = linkReference(app, file.path, link.link);
-      return reference ? [reference] : [];
-    }),
+    links: [...new Set(uniqueReferences.map(reference => reference.path))],
+    references: uniqueReferences,
     mtime: file.stat?.mtime ?? 0,
   };
 }
@@ -126,9 +145,11 @@ function metadataRevision(app: App): number {
   if (!metadataListeners.has(app)) {
     metadataListeners.add(app);
     try {
-      app.metadataCache?.on?.('changed', () => {
+      const invalidate = () => {
         metadataRevisions.set(app, (metadataRevisions.get(app) ?? 0) + 1);
-      });
+      };
+      app.metadataCache?.on?.('changed', invalidate);
+      app.metadataCache?.on?.('resolved', invalidate);
     } catch {
       // Some hosts may not expose metadataCache events; mtime/link signatures remain in use.
     }
@@ -138,11 +159,14 @@ function metadataRevision(app: App): number {
 
 function indexSignature(app: App, files: TFile[]): string {
   const resolved = app.metadataCache?.resolvedLinks ?? {};
-  let linkCount = 0;
-  for (const targets of Object.values(resolved)) linkCount += Object.keys(targets).length;
-  let mtimeSum = 0;
-  for (const file of files) mtimeSum += file.stat?.mtime ?? 0;
-  return `${files.length}:${linkCount}:${mtimeSum}:${metadataRevision(app)}`;
+  const fileSignature = files
+    .map(file => `${file.path}\0${file.stat?.mtime ?? 0}\0${file.stat?.size ?? 0}`)
+    .join('|');
+  const linkSignature = Object.entries(resolved)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([source, targets]) => `${source}\0${Object.keys(targets).sort().join(',')}`)
+    .join('|');
+  return `${fileSignature}:${linkSignature}:${metadataRevision(app)}`;
 }
 
 function loadVaultIndex(app: App): NoteMetadataIndex[] {
@@ -159,7 +183,7 @@ function bodyScanCandidates(records: NoteMetadataIndex[], query: string): NoteMe
   const q = query.trim().toLocaleLowerCase();
   if (q.length < 2) return [];
   return [...records]
-    .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0))
+    .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.path.localeCompare(b.path))
     .slice(0, MAX_BODY_SCAN_FILES);
 }
 
@@ -186,9 +210,11 @@ export async function searchVaultMentions(
   excludePaths: Set<string> = new Set(),
   limit = MAX_RESULTS,
 ): Promise<MentionMatch[]> {
-  const records = loadVaultIndex(app).filter(record => !excludePaths.has(record.path));
-  const bodyByPath = await scanBodies(app, records, query);
-  return searchRecords(records, query, bodyByPath, limit);
+  const allRecords = loadVaultIndex(app);
+  const records = allRecords.filter(record => !excludePaths.has(record.path));
+  const metadataQuery = /^(#|\^|section:|block:|backlink:|backlinks:|link:|outgoing:)/i.test(query.trim());
+  const bodyByPath = metadataQuery ? new Map<string, string>() : await scanBodies(app, records, query);
+  return searchRecords(records, query, bodyByPath, limit, allRecords);
 }
 
 export function searchVaultMentionsSync(
@@ -197,8 +223,9 @@ export function searchVaultMentionsSync(
   excludePaths: Set<string> = new Set(),
   limit = MAX_RESULTS,
 ): MentionMatch[] {
-  const records = loadVaultIndex(app).filter(record => !excludePaths.has(record.path));
-  return searchRecords(records, query, undefined, limit);
+  const allRecords = loadVaultIndex(app);
+  const records = allRecords.filter(record => !excludePaths.has(record.path));
+  return searchRecords(records, query, undefined, limit, allRecords);
 }
 
 function searchRecords(
@@ -206,6 +233,7 @@ function searchRecords(
   query: string,
   bodyByPath: Map<string, string> | undefined,
   limit: number,
+  relationRecords: NoteMetadataIndex[] = records,
 ): MentionMatch[] {
   const normalized = query.trim().toLocaleLowerCase();
   const backlinkTarget = normalized.startsWith('backlink:')
@@ -214,20 +242,25 @@ function searchRecords(
       ? normalized.slice('backlinks:'.length).trim()
       : '';
   if (backlinkTarget) {
-    const sourcePaths = new Set(records.flatMap(record => (
-      record.path.toLocaleLowerCase().includes(backlinkTarget)
-        ? record.backlinks ?? []
-        : []
-    )));
+    const targetsBySource = new Map<string, string[]>();
+    for (const target of relationRecords) {
+      if (!target.path.toLocaleLowerCase().includes(backlinkTarget)) continue;
+      for (const sourcePath of target.backlinks ?? []) {
+        const targets = targetsBySource.get(sourcePath);
+        if (targets) targets.push(target.path);
+        else targetsBySource.set(sourcePath, [target.path]);
+      }
+    }
     return records
-      .filter(record => sourcePaths.has(record.path))
+      .filter(record => targetsBySource.has(record.path))
       .map(record => ({
         path: record.path,
         basename: record.basename,
         score: 100,
         reasons: [`backlink:${backlinkTarget}`],
-        snippet: [...sourcePaths].filter(path => path === record.path).join(', '),
+        snippet: [...new Set(targetsBySource.get(record.path) ?? [])].sort().join(', '),
       }))
+      .sort((a, b) => a.path.localeCompare(b.path))
       .slice(0, Math.max(0, limit));
   }
   const outgoingTarget = normalized.startsWith('link:') || normalized.startsWith('outgoing:')
@@ -243,7 +276,7 @@ function searchRecords(
         reasons: [`link:${outgoingTarget}`],
         snippet: record.links.filter(path => path.toLocaleLowerCase().includes(outgoingTarget)).join(', '),
       }];
-    }).slice(0, Math.max(0, limit));
+    }).sort((a, b) => a.path.localeCompare(b.path)).slice(0, Math.max(0, limit));
   }
   return searchMentionIndex(records, query, limit, bodyByPath);
 }
@@ -259,7 +292,8 @@ export async function readAnchoredExcerpt(
   const metadata = app.metadataCache.getFileCache(file);
   const content = await app.vault.cachedRead(file);
   if (kind === 'block') {
-    const block = metadata?.blocks?.[anchor];
+    const blockId = anchor.trim().replace(/^\^+/, '');
+    const block = metadata?.blocks?.[blockId];
     if (!block) throw new Error(`未找到块引用：${path}#^${anchor}`);
     return content.slice(block.position.start.offset, block.position.end.offset);
   }
@@ -338,22 +372,34 @@ export async function relatedContextSources(
   depth: number,
   excludedPaths: Set<string>,
 ): Promise<ContextSource[]> {
-  const candidates = getRelatedNotes(app, path, depth, 8)
-    .filter(candidate => !excludedPaths.has(candidate.path));
+  const candidates = getRelatedNotes(app, path, depth, 8 + excludedPaths.size)
+    .filter(candidate => !excludedPaths.has(candidate.path))
+    .slice(0, 8);
   const sources: ContextSource[] = [];
   for (const candidate of candidates) {
     const file = app.vault.getAbstractFileByPath(candidate.path);
-    if (!isMarkdownFile(file)) continue;
+    const relations = candidate.relations.map(relation => ({
+      ...relation,
+      ...(relation.path ? { path: relation.path } : { path: candidate.relationPath }),
+    }));
+    if (!isMarkdownFile(file)) {
+      sources.push({
+        ref: { kind: 'note', path: candidate.path },
+        content: '',
+        retrievalReason: [...candidate.retrievalReason, 'read-error'],
+        relations,
+        trust: 'vault',
+        unavailable: true,
+      });
+      continue;
+    }
     try {
       const content = await app.vault.cachedRead(file);
       sources.push({
         ref: { kind: 'note', path: candidate.path },
         content,
         retrievalReason: candidate.retrievalReason,
-        relations: candidate.relations.map(relation => ({
-          ...relation,
-          path: candidate.relationPath,
-        })),
+        relations,
         trust: 'vault',
       });
     } catch {
@@ -361,10 +407,7 @@ export async function relatedContextSources(
         ref: { kind: 'note', path: candidate.path },
         content: '',
         retrievalReason: [...candidate.retrievalReason, 'read-error'],
-        relations: candidate.relations.map(relation => ({
-          ...relation,
-          path: candidate.relationPath,
-        })),
+        relations,
         trust: 'vault',
         unavailable: true,
       });

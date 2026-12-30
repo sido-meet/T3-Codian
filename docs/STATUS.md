@@ -1,5 +1,37 @@
 # Obsidian T3 Code 项目状态
 
+## 2026-12-30　0.4.2 发布候选：100 项问题闭环与真机评测
+
+- **状态**　`0.4.2` 发布候选已在 feat/context-injection-eval-round-1 完成，待提交、推送、PR 检查、合并和 tag 发布。正式 Obsidian Vault 未访问，所有桌面操作均在 .autonomous-dev/test-vault-round2 隔离库中完成。
+- **Issue 台账**　docs/ux-audit/context-injection-issue-ledger.md 已记录 **100** 个独立跟踪、可复现并完成修复的产品契约/入口问题。新增 36 项均对应独立红绿测试和源码证据。该数量是行级契约计数，不宣称 100 个互不共享底层 helper 的根因，入口和回归契约不同的共享 helper 变体会保留为独立条目。
+- **审查后硬化**　按独立只读审查补齐了知识绑定恢复的 `contextBuildSeq` 失效、成功重试后的 `uncertainAnchoredRefs` 状态清理、创建笔记链接的 frontmatter/代码围栏/评论语义判断，以及 Windows ADS 和 DEL/C1 控制字符路径拒绝。对应回归测试均完成红测和绿测。
+- **评测**　DeepSeek commandcode/deepseek/deepseek-v4.1-flash 8 轮 Context Pack 实验通过，8/8 回复、来源、无工具和清理校验通过。实验覆盖空包、选区、修订、路径、Related、移除和清空，报告为 .autonomous-dev/eval/deepseek-context-markers-1.json。
+- **真机**　最新构建包体 `main.js` 为 292,518 B，低于 294,912 B 门禁。隔离 Vault `E:\Projects\T3-Codian\.autonomous-dev\test-vault-round2` 已重新部署并核对 SHA-256 为 `879DE74781E302758FBA5328C3DC470C183B0EC9C9D2D9138054501B60E989F7`。Obsidian 1.16.2 + agent-browser 已复测 input-only `@` 联想、Shift+Enter 换行、关系 1 跳正文注入、Inspector 清空和清空后无旧来源复用。
+- **上下文契约**　线程级字段通过 thread.create 发送，每轮 prompt 和 Context Pack 通过 message.dispatch 发送。provider cachedInputTokens 只作为 prompt-cache 观测，不能直接代表内部 KV cache。
+- **当前验证**　全量测试 41 个文件、905 条通过。覆盖率为 Statements 91.99%、Branches 85.12%。`npm run typecheck`、通用 lint、Obsidian lint、生产构建、bundle 复核、secret scan、评测定向测试 146/146 和 self-test 106/106 均通过。Obsidian lint 保留 1 个既有 `settings-tab.ts` settings search warning。独立只读审查无 blocker，工作树仍未提交、未推送、未创建 PR、未合并、未发布。
+
+## 2026-12-30　上下文发送、输入与草稿恢复
+
+- 台账增至 64 项。发送取消后恢复按钮，按真实来源变化判定失效，创建线程后再次核对选区及引用，补齐删除、重建事件。真实 Obsidian 的单字符输入与 Shift+Enter 各有可复现的回归用例。
+- 路径校验覆盖选定来源、关系、恢复、知识关联及编辑目标。普通引用和锚点保留到文件恢复，路径按 500 个 Unicode 码点计量。保存时保留完整草稿，加载外部快照时执行已有上限。
+- 全量 41 文件、893 条通过。类型检查和 ESLint 通过。Obsidian 专项检查只报告已有的设置搜索接入提醒。继续核对独立修复证据、DeepSeek 随机标记与隔离桌面。
+
+# 2026-12-29 — 上下文注入评测第一轮：55 项问题已修复
+
+- **状态**　上下文注入、快照、编辑写回、知识会话和 Context Inspector 的第一轮修复已在工作树完成。当前分支为 feat/context-injection-eval-round-1，未推送、未创建 PR、未合并。
+- **Issue 计数**　已验证并修复 55 个独立问题。新增 CTX-051 约束 Context Pack 关系目标和关系路径必须是安全的 Vault 相对路径，新增 CTX-052 让 Related 笔记的 metadata-cache 变化及时失效当前 Context Pack，新增 CTX-053 在发送前复核 Context Pack revision，新增 CTX-054 保留已删除显式引用，新增 CTX-055 保留已删除 section/block 锚点并标记 unavailable，避免上下文静默丢失。
+- **修复范围**　Related 排除跨会话恢复、Vault 修改/删除/重命名刷新、绝对路径移除、历史 envelope 严格解析、异步 Context Pack 竞态、当前笔记元数据刷新、编辑提案边界、知识会话路径与排序、窄栏弹层层叠、上下文 Inspector 刷新焦点、生产包体，以及 Obsidian 元数据检索和 Related 关系去重均已补充失败测试后修复。
+- **上下文契约**　线程创建发送线程身份和运行配置，每轮 message.dispatch 发送 prompt 与 Context Pack。当前笔记默认只附带相对路径，有选区时附带选区正文和行号。显式笔记与 section/block 引用附带相对路径和定位，正文由 Agent 按需读取。T3 历史保存已发送消息，Obsidian 快照保存本地上下文选择。provider cachedInputTokens 只作为提示缓存观测，不直接代表内部 KV cache。
+- **DeepSeek**　隔离 harness 使用 commandcode/deepseek/deepseek-v4.1-flash 完成 `kv-cache`、`tool-approval`，并在隔离 Obsidian 1.16.2 中完成四轮真实 Context Pack 变更矩阵。桌面四轮覆盖 2 个来源、同包后续轮次、移除 Related 来源和清空 Context Pack，provider prompt-cache 观测命中率为 34.48%、97.75%、98.85% 和 99.39%。这些字段仍不能直接代表模型内部 KV cache，精确 TTFT 尚未从 UI 观测中单独测量。记录见 `.autonomous-dev/eval/deepseek-obsidian-context-round1.json`。
+- **运行时诊断**　当前本机 T3 Code runtime 为 `0.1.19-nightly.20261228.6952`，协议 v2 探测和 `127.0.0.1:3773` TCP 连通均正常。截图中的“重连次数已达上限”对应 RPC transport 连续失败终态，不等同于插件版本过旧。终态文案已改为明确说明连续 5 次未恢复，并提示确认 T3 Code 启动完成后点击重试。
+- **隔离真机**　隔离 Obsidian 1.16.2 实际加载的 `main.js` 与工作树构建产物 SHA-256 一致。已验证当前笔记和 `@Related` 只发送路径引用，Related 正文移除后来源数量从 2 变为 1，清空上下文后 Inspector 显示本轮只发送 prompt，并用 DeepSeek 完成四轮真实发送。
+- **标签关闭保护**　关闭含未发送草稿、显式笔记或 section/block 引用的标签时先请求确认。取消后标签、草稿和引用保持不变，确认后才执行原有清理与焦点恢复流程。已完成侧栏红绿回归和隔离 Obsidian 取消确认路径验证。
+- **UX-010**　`@` 联想的 combobox 语义从非法的 textarea ARIA 属性迁移到 `.t3c-textarea-row` 容器。textarea 恢复原生编辑语义，容器承载展开状态、列表控制和活动项。定向测试先红后绿，隔离 Obsidian DOM 和 axe 4.12.1 复测通过。
+- **包体**　生产 main.js 为 283,620 B，低于 294,912 B 硬门禁。构建阶段只压缩经静态 allowlist 确认的 ObsidianT3CodeView 私有成员。
+- **Issue 计数**　当前 issue ledger 记录 55 个已验证并修复的问题，目标为 100。新增 OBS-010、OBS-011、CTX-051、CTX-052、CTX-053、CTX-054 和 CTX-055 分别覆盖 alias 重复计分、Unicode 正文预览偏移、关系路径泄露、Related metadata-cache 失效、发送前 stale wire、快照恢复时显式引用静默丢失和 section/block 锚点静默丢失。候选观察不计入数量，距离目标还差 45 项。
+- **验证状态**　`npm test -- --maxWorkers=1 --minWorkers=1 --reporter=dot` 已实跑通过，完整测试为 41 个测试文件、867 个用例。类型检查、覆盖率、Lint、构建、密钥扫描和差异检查需要在本轮最终门禁阶段重新刷新。`lint:obsidian` 的既有 warning 和独立只读复审状态仍以最终门禁记录为准。
+- [实施计划](superpowers/plans/2026-12-29-context-injection-evaluation-round-1.md) · [设计与评测契约](superpowers/specs/2026-12-29-context-injection-evaluation-design.md) · [研究报告](autonomous-dev/research/2026-12-29/context-injection-contract.md) · [运行时复核](autonomous-dev/research/2026-12-29/context-injection-runtime-recheck.md) · [Issue ledger](ux-audit/context-injection-issue-ledger.md)
+
 # 2026-12-28 — fix/111-ci-timeout RPC-only 迁移
 
 - **工作树与备份**　已从最新 `main`（`b8c05db`，对应 `origin/main`）创建 `fix/111-ci-timeout-rpc-port`，路径为 `E:\Projects\T3-Codian-pr111-port`。旧 worktree `E:\Projects\T3-Codian-pr111` 的全部未提交差异已备份到 `E:\Projects\T3-Codian-pr111-uncommitted-2026-12-28.patch`，SHA-256 为 `07A175215261A2F1DB5E2CEB107CD13FB59F2817338640F7AF740423112DE8AE`，原 worktree 未被覆盖或删除。
@@ -820,3 +852,12 @@ Windows 隔离联调验证：真实 t3.cmd 新建线程、轮询读取回复、�
 - **门禁（worktree 内实跑）**：`npm run typecheck` 0；`npm run lint` 0 errors / 0 warnings；`npm run lint:obsidian` 0 errors / 1 既有 warning（`src/settings-tab.ts:6`）；`npm run test` **43 个测试文件 / 554 条测试全过**；`npm run build` `main.js` **282,728** 字节（`< 294,912`，bundle 校验通过，版本 `0.4.1`）；`node scripts/secret-scan.mjs --worktree --history` **0 violation**。
 - **残留（未擅自处理）**：本地对象库仍保留改写前的 `t.manifest.json`（含已轮换失效的旧 `base_token`）与本机绝对路径 blob，**仅**由 T3 Code 运行时快照引用持有，已发布历史扫描为 0 命中；彻底清除需删除这些运行时引用后再 `git gc --prune=now`，属会影响工具状态的操作。本地 tag `0.2.0`/`0.2.1` 已 `git fetch --tags --force` 与远端对齐。
 - **文档同步**：`docs/autonomous-dev/STATE.md`、`docs/autonomous-dev/BACKLOG.md`、`docs/autonomous-dev/journal/2026-12-22.md` 记录本轮事实（PR #82 已合并、PR #83 关闭并删除、PR #67 重基待合并）。
+
+## 2026-12-29 — Runtime version diagnostics for RPC failures (UX-005)
+
+- **状态**　已完成实现、聚焦红绿测试、完整门禁和隔离 Obsidian 真机验证。工作仍在 `feat/context-injection-eval-round-1`，未提交、未推送、未创建 PR、未合并、未发布。
+- **根因**　`discoverLocalServer()` 已解析 `serverVersion` 与 Orchestration Protocol v2，但 `RpcBackend.getConnectionIdentity()` 和 `T3StoreState` 丢弃了版本信息。断线横幅只能显示 transport 终态，用户无法区分 T3 Code runtime 版本、插件版本和 RPC 连接状态。
+- **修复**　连接身份和 store 保存 `serverVersion` / `orchestrationProtocolVersion`。能力边界面板显示 `T3 Code runtime · 协议 · 插件版本`，没有活动连接时显示 `T3 Code 未连接 · 协议未知`。重连期间保留当前连接诊断，断开后清空，避免把旧版本误报为在线。
+- **测试**　先运行红测，确认 `rpc-backend.test.ts`、`store.test.ts` 与 `sidebar-view.test.ts` 失败。实现后聚焦测试 `3` 个文件、`3` 个目标用例全部通过。
+- **本机事实**　当前 `server-runtime.json` 与 `t3 --version` 都是 `0.1.19-nightly.20261228.6952`。插件工作树和隔离 Vault 版本都是 `0.4.1`。官方发布页已出现 `0.1.19-nightly.20261229.6965`，所以本机 T3 Code runtime 不是最新 nightly，插件版本是另一条独立检查链路。
+- **后续**　继续检查笔记 revision、历史线程 Context Pack 重复注入和真实 transport drop，并向 100 个独立问题推进。

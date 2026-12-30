@@ -38,6 +38,8 @@ export interface StoreOlderSettled {
 export interface T3StoreState {
   connectionPhase: ConnectionPhase;
   connectionError?: string;
+  connectionServerVersion?: string;
+  connectionProtocolVersion?: number;
   capabilities: BackendCapabilities;
   providers: ProviderDescriptor[];
   remoteProjects: RemoteProjectDescriptor[];
@@ -53,6 +55,8 @@ export type StoreListener = (state: T3StoreState) => void;
 function emptyProjection() {
   return {
     capabilities: { ...DISCONNECTED_RPC_CAPABILITIES },
+    connectionServerVersion: undefined,
+    connectionProtocolVersion: undefined,
     providers: [],
     remoteProjects: [],
     selectedRemoteProjectId: undefined,
@@ -92,12 +96,20 @@ export class T3Store {
     }
   }
 
-  setConnection(connectionPhase: ConnectionPhase, capabilities?: BackendCapabilities, connectionError?: string): void {
+  setConnection(
+    connectionPhase: ConnectionPhase,
+    capabilities?: BackendCapabilities,
+    connectionError?: string,
+    connectionServerVersion?: string,
+    connectionProtocolVersion?: number,
+  ): void {
     this.commit({
       connectionPhase,
       ...(capabilities ? { capabilities } : {}),
       // Only an automatic reconnect can resume the existing service projections.
       ...(connectionPhase === 'disconnected' || connectionPhase === 'connecting' ? emptyProjection() : {}),
+      ...(connectionServerVersion !== undefined ? { connectionServerVersion } : {}),
+      ...(connectionProtocolVersion !== undefined ? { connectionProtocolVersion } : {}),
       connectionError,
     });
   }

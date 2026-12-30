@@ -1,7 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import { collectBundleViolations, MAX_BUNDLE_BYTES } from '../scripts/bundlePolicy.mjs';
+import { privateViewProperties } from '../scripts/private-view-properties.mjs';
 
 const compliantBundle = 'var obsidian = require("obsidian");';
+
+it('only shortens exclusive private view properties, keeping host, dynamic and wire keys intact', () => {
+  const view = `
+    class ObsidianT3CodeView extends ItemView {
+      private readonly toolbarButton = this.containerEl;
+      private quotedField = 1;
+      private serializedName = '';
+      private sharedName = '';
+      private renderToolbar() { this.toolbarButton.focus(); }
+      onOpen() {
+        this.renderToolbar();
+        return [this['quotedField'], { serializedName: this.serializedName }, this.sharedName];
+      }
+    }
+  `;
+  const options = privateViewProperties(view, 'const result = event.sharedName;');
+  expect(Object.keys(options.mangleCache).sort()).toEqual(['renderToolbar', 'toolbarButton']);
+  expect(options.mangleProps.test('toolbarButton')).toBe(true);
+  for (const name of ['toolbarButtonHost', 'onOpen', 'sharedName', 'serializedName', 'quotedField', 'containerEl']) {
+    expect(options.mangleProps.test(name)).toBe(false);
+  }
+});
 
 const check = (overrides: Partial<Parameters<typeof collectBundleViolations>[0]> = {}) =>
   collectBundleViolations({

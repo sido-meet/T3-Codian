@@ -21,7 +21,7 @@ const HARNESS_VERSION = 't3-codian-eval/v1';
 const DEFAULT_PROVIDER = 'codex';
 const DEFAULT_MODEL = 'minimax-cn/MiniMax-M3.1-Flash';
 const DEFAULT_SCENARIOS = ['kv-cache', 'tool-approval'];
-const ALLOWED_SCENARIOS = new Set(DEFAULT_SCENARIOS);
+const ALLOWED_SCENARIOS = new Set([...DEFAULT_SCENARIOS, 'context-pack']);
 const DEFAULT_TIMEOUT_MS = 120000;
 const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 600000;
@@ -315,7 +315,7 @@ export function parseEvalArgs(argv) {
     scenarios = [];
     for (const part of parts) {
       if (!ALLOWED_SCENARIOS.has(part)) {
-        throw new EvalUsageError(`unknown scenario: ${part} (allowed: kv-cache, tool-approval)`);
+        throw new EvalUsageError(`unknown scenario: ${part} (allowed: ${[...ALLOWED_SCENARIOS].join(', ')})`);
       }
       if (!scenarios.includes(part)) scenarios.push(part);
     }
@@ -447,15 +447,26 @@ export function isLoopbackOrigin(origin) {
 export function cacheHitRatio(cachedOrUsage, inputTokens) {
   let cached;
   let input;
+  let usageStatus = null;
   if (cachedOrUsage !== null && typeof cachedOrUsage === 'object') {
     const usage = record(cachedOrUsage);
     cached = finiteNum(usage.cachedInputTokens ?? usage.cached);
     input = finiteNum(usage.inputTokens ?? usage.input);
+    usageStatus = typeof usage.usageStatus === 'string' ? usage.usageStatus.trim().toLowerCase() : null;
   } else {
     cached = finiteNum(cachedOrUsage);
     input = finiteNum(inputTokens);
   }
-  if (cached === null || input === null || input <= 0 || cached < 0) return null;
+  if (
+    cached === null
+    || input === null
+    || !Number.isSafeInteger(cached)
+    || !Number.isSafeInteger(input)
+    || input <= 0
+    || cached < 0
+    || cached > input
+    || (usageStatus !== null && usageStatus !== 'complete')
+  ) return null;
   return Math.round((cached / input) * 10000) / 10000;
 }
 
@@ -606,11 +617,14 @@ export function ttftFromEvents(events, dispatchAt = 0) {
     : (typeof dispatchAt === 'number' && Number.isFinite(dispatchAt) ? dispatchAt : 0);
   const dispatchMs = Number.isFinite(dispatch) ? dispatch : 0;
   let firstItemAt = null;
+  let sawAssistantItem = false;
   let firstItemText = '';
   let itemCount = 0;
   let sawStreaming = false;
   let sawGrowth = false;
+  const seenEventKeys = new Set();
   let firstFinalAt = null;
+  let sawFinalMessage = false;
   let latestAssistant = '';
 
   const list = Array.isArray(events) ? events : [];
@@ -628,15 +642,22 @@ export function ttftFromEvents(events, dispatchAt = 0) {
     const payload = e.payload !== undefined
       ? record(e.payload)
       : (nestedEvent.payload !== undefined ? record(nestedEvent.payload) : (e.item !== undefined ? record(e.item) : record(e)));
+    const eventId = str(e.id) ?? str(nestedEvent.id);
+    const payloadId = str(payload.id) ?? str(payload.messageId);
+    const textKey = typeof payload.text === 'string' ? payload.text : '';
+    const eventKey = eventId ?? [type, payloadId ?? '', textKey, String(payload.streaming ?? '')].join(':');
+    if (seenEventKeys.has(eventKey)) continue;
+    seenEventKeys.add(eventKey);
 
     if (type === 'turn-item.updated' && payload.type === 'assistant_message') {
       if (payload.textOmitted === true) continue;
       const text = typeof payload.text === 'string' ? payload.text : '';
       if (!text.trim()) continue;
+      sawAssistantItem = true;
       itemCount += 1;
       if (payload.streaming === true) sawStreaming = true;
       if (firstItemAt === null) {
-        firstItemAt = at;
+        if (hasAt) firstItemAt = at;
         firstItemText = text;
       } else if (text.length > firstItemText.length) {
         sawGrowth = true;
@@ -645,23 +666,24 @@ export function ttftFromEvents(events, dispatchAt = 0) {
     } else if ((type === 'message.updated' || type === 'message.created') && payload.role === 'assistant') {
       const text = typeof payload.text === 'string' ? payload.text : '';
       if (!text.trim()) continue;
-      if (firstFinalAt === null) firstFinalAt = at;
+      sawFinalMessage = true;
+      if (firstFinalAt === null && hasAt) firstFinalAt = at;
       latestAssistant = text;
     }
   }
 
-  if (firstItemAt !== null) {
+  if (sawAssistantItem) {
     const streamed = sawStreaming || itemCount > 1 || sawGrowth || latestAssistant.length > firstItemText.length;
     return {
-      ttftMs: Math.max(0, firstItemAt - dispatchMs),
+      ttftMs: firstItemAt === null ? null : Math.max(0, firstItemAt - dispatchMs),
       ttftSource: 'stream',
       streamed,
       reply: latestAssistant,
     };
   }
-  if (firstFinalAt !== null) {
+  if (sawFinalMessage) {
     return {
-      ttftMs: Math.max(0, firstFinalAt - dispatchMs),
+      ttftMs: firstFinalAt === null ? null : Math.max(0, firstFinalAt - dispatchMs),
       ttftSource: 'final',
       streamed: false,
       reply: latestAssistant,
@@ -725,19 +747,24 @@ export function summarizeReport(report, reportPath = null) {
       `[${name}] ${scenario.ok === true ? 'PASS' : 'FAIL'} thread=${fmt(scenario.threadId)} `
       + `durationMs=${fmt(scenario.durationMs)} error=${fmt(scenario.error)}`,
     );
-    if (scenario.name === 'kv-cache' && Array.isArray(scenario.turns)) {
+    if (Array.isArray(scenario.turns)) {
       for (const rawTurn of scenario.turns) {
         const turn = record(rawTurn);
         const usage = record(record(turn.providerTurn).tokenUsage);
         const checks = record(turn.checks);
         lines.push(
-          `turn${fmt(turn.index)}: status=${fmt(turn.runStatus)} ttftMs=${fmt(turn.ttftMs)} `
+          `turn${fmt(turn.index)}: ` + (turn.context ? `${fmt(record(turn.context).label)} ` : '')
+          + `status=${fmt(turn.runStatus)} ttftMs=${fmt(turn.ttftMs)} `
           + `ttftSource=${fmt(turn.ttftSource)} streamed=${fmt(turn.streamed)} totalMs=${fmt(turn.totalMs)} `
           + `inputTokens=${fmt(usage.inputTokens)} cachedInputTokens=${fmt(usage.cachedInputTokens)} `
           + `cacheHitRatio=${fmt(turn.cacheHitRatio)} replyOK=${fmt(checks.replyExpected)}`,
         );
       }
       const checks = record(scenario.checks);
+      if (scenario.name === 'context-pack') {
+        lines.push(`checks: turnsCompleted=${fmt(checks.turnsCompleted)} sourceReplies=${fmt(checks.sourceReplies)} noTools=${fmt(checks.noTools)}`);
+        continue;
+      }
       lines.push(
         `checks: turnsCompleted=${fmt(checks.turnsCompleted)} turn1Reply=${fmt(checks.turn1Reply)} `
         + `turn2Marker=${fmt(checks.turn2Marker)} turn2CacheHit=${fmt(checks.turn2CacheHit)}`,
@@ -1768,27 +1795,34 @@ function snapshotProjection(raw) {
  * @param {unknown} raw
  * @returns {string | null}
  */
-function snapshotAssistantReply(raw) {
+function snapshotAssistantReply(raw, messageId = null, runId = null) {
   if (!raw) return null;
   const projection = snapshotProjection(raw);
   let latest = null;
-  const consider = value => {
+  const isCurrent = value => {
+    const obj = record(value);
+    const candidateMessageId = str(obj.messageId) ?? str(obj.id);
+    const candidateRunId = str(obj.runId);
+    return (messageId && candidateMessageId === messageId) || (runId && candidateRunId === runId);
+  };
+  const consider = (value, owner) => {
+    if (!isCurrent(owner)) return;
     if (typeof value === 'string' && value.trim()) latest = value;
   };
   const turnItems = Array.isArray(projection.turnItems) ? projection.turnItems : [];
   for (const item of turnItems) {
     const obj = record(item);
-    if (obj.type === 'assistant_message' && obj.textOmitted !== true) consider(obj.text);
+    if (obj.type === 'assistant_message' && obj.textOmitted !== true) consider(obj.text, obj);
   }
   const visible = Array.isArray(projection.visibleTurnItems) ? projection.visibleTurnItems : [];
   for (const row of visible) {
     const item = record(record(row).item);
-    if (item.type === 'assistant_message' && item.textOmitted !== true) consider(item.text);
+    if (item.type === 'assistant_message' && item.textOmitted !== true) consider(item.text, item);
   }
   const messages = Array.isArray(projection.messages) ? projection.messages : [];
   for (const message of messages) {
     const obj = record(message);
-    if (obj.role === 'assistant') consider(obj.text);
+    if (obj.role === 'assistant') consider(obj.text, obj);
   }
   return latest;
 }
@@ -1814,6 +1848,7 @@ function snapshotTurnTokenUsage(raw) {
 function normalizeTokenUsage(value) {
   const u = record(value);
   return {
+    usageStatus: str(u.usageStatus),
     inputTokens: finiteNum(u.inputTokens),
     cachedInputTokens: finiteNum(u.cachedInputTokens),
     cacheCreationTokens: finiteNum(u.cacheCreationTokens),
@@ -1847,9 +1882,11 @@ function normalizeTurnTokenUsage(value) {
 /**
  * @param {unknown} raw
  * @param {Array<{ at: number, type: string, payload: Record<string, unknown> }>} events
+ * @param {string | null} messageId
+ * @param {string | null} runId
  * @returns {{ providerTurn: Record<string, unknown> | null, turnTokenUsage: Record<string, unknown> | null }}
  */
-function extractUsageFromSnapshot(raw, events) {
+function extractUsageFromSnapshot(raw, events, messageId = null, runId = null) {
   /** @type {Map<string, { id: string, status: string | null, tokenUsage: Record<string, number | string | null> | null, count: number }>} */
   const wsTurns = new Map();
   const observedIds = [];
@@ -1872,9 +1909,18 @@ function extractUsageFromSnapshot(raw, events) {
   }
 
   const projection = raw ? snapshotProjection(raw) : {};
-  const providerTurns = Array.isArray(projection.providerTurns)
+  const snapshotProviderTurns = Array.isArray(projection.providerTurns)
     ? projection.providerTurns.map(record)
     : [];
+  const providerTurns = snapshotProviderTurns.filter(turn => {
+    const id = str(turn.id);
+    const candidateMessageId = str(turn.messageId) ?? str(turn.userMessageId);
+    const candidateRunId = str(turn.runId);
+    if (runId && candidateRunId && candidateRunId !== runId) return false;
+    return (id && observedIds.includes(id))
+      || (messageId && candidateMessageId === messageId)
+      || (runId && candidateRunId === runId);
+  });
   let chosenId = null;
   let chosenSnapshot = null;
   for (let i = observedIds.length - 1; i >= 0; i -= 1) {
@@ -1886,7 +1932,7 @@ function extractUsageFromSnapshot(raw, events) {
       break;
     }
   }
-  if (!chosenSnapshot) {
+  if (!chosenSnapshot && providerTurns.length > 0) {
     const withUsage = providerTurns.filter(turn => turn.tokenUsage && typeof turn.tokenUsage === 'object');
     const withOrdinal = withUsage.filter(turn => finiteNum(turn.ordinal) !== null);
     if (withOrdinal.length > 0) {
@@ -1927,7 +1973,7 @@ function extractUsageFromSnapshot(raw, events) {
   let turnTokenUsage = chosenSnapshot && chosenSnapshot.turnTokenUsage && typeof chosenSnapshot.turnTokenUsage === 'object'
     ? normalizeTurnTokenUsage(chosenSnapshot.turnTokenUsage)
     : null;
-  if (!turnTokenUsage) turnTokenUsage = snapshotTurnTokenUsage(raw);
+  if (!turnTokenUsage && observedIds.length > 0) turnTokenUsage = snapshotTurnTokenUsage(raw);
   return { providerTurn, turnTokenUsage };
 }
 
@@ -2031,8 +2077,11 @@ function messageDispatchPayload(input) {
  * @param {number} fromSeq
  * @returns {Array<{ at: number, type: string, payload: Record<string, unknown> }>}
  */
-function eventsFrom(session, fromSeq) {
-  return session.events.filter(ev => ev.seq >= fromSeq).map(ev => ({ at: ev.at, type: ev.type, payload: ev.payload }));
+function eventsFrom(session, fromSeq, runId) {
+  return session.events.filter(ev => {
+    const owner = str(ev.payload.runId);
+    return ev.seq >= fromSeq && (!runId || !owner || owner === runId);
+  });
 }
 
 /**
@@ -2041,8 +2090,8 @@ function eventsFrom(session, fromSeq) {
  * @param {number} dispatchMs
  * @param {number} snapshotAt
  */
-function applySnapshotReplyFallback(reportTurn, snapshot, dispatchMs, snapshotAt) {
-  const snapshotReply = snapshotAssistantReply(snapshot);
+function applySnapshotReplyFallback(reportTurn, snapshot, dispatchMs, snapshotAt, messageId, runId) {
+  const snapshotReply = snapshotAssistantReply(snapshot, messageId, runId);
   if (!snapshotReply) return;
   if (!String(reportTurn.reply ?? '').trim()) reportTurn.reply = snapshotReply;
   if (reportTurn.ttftSource === 'none') {
@@ -2053,18 +2102,61 @@ function applySnapshotReplyFallback(reportTurn, snapshot, dispatchMs, snapshotAt
 }
 
 // ---------------------------------------------------------------------------
-// Scenario: kv-cache
+// Same-thread text probes. Use the plugin serializer so wire and preview budgets match.
 // ---------------------------------------------------------------------------
+
+async function contextProbes() {
+  const { composeContextMessage } = await import('../../src/context/context-pack.ts');
+  const prompt = 'Use only the Vault data in THIS message. Do not use tools, files, or earlier messages. '
+    + 'If any item has nonempty content, return that content exactly. Otherwise return the first item path. '
+    + 'If there is no data block, return EMPTY. Reply with the value alone.';
+  const marker = () => 'PROBE-' + randomUUID().replaceAll('-', '').slice(0, 16);
+  const path = 'Notes/Active.md';
+  const active = { ref: { kind: 'note', path }, content: '', retrievalReason: ['active-note', 'path-only'] };
+  const selection = content => ({
+    ref: { kind: 'selection', path, anchor: 'L2' }, content, retrievalReason: ['active-selection'],
+  });
+  const original = selection(marker());
+  const revised = selection(marker());
+  const related = {
+    ref: { kind: 'note', path: 'Notes/Related.md' }, content: marker(), retrievalReason: ['linked'],
+    relations: [{ kind: 'linked', source: 'metadata', target: path, path: [path, 'Notes/Related.md'] }],
+  };
+  const cases = [
+    { label: 'empty', sources: [], mode: 'explicit', expected: 'EMPTY' },
+    { label: 'selection', sources: [original], mode: 'active', expected: original.content },
+    { label: 'repeat', sources: [original], mode: 'active', expected: original.content },
+    { label: 'revised', sources: [revised], mode: 'active', expected: revised.content },
+    { label: 'path-only', sources: [active], mode: 'related', expected: path },
+    { label: 'related', sources: [active, related], mode: 'related', expected: related.content },
+    { label: 'removed', sources: [active], mode: 'related', expected: path },
+    { label: 'cleared', sources: [], mode: 'explicit', expected: 'EMPTY' },
+  ];
+  return cases.map(({ label, sources, mode, expected }, index) => {
+    const scope = sources.length ? { notePath: path } : {};
+    const { text, pack } = composeContextMessage(prompt, sources, { mode, scope });
+    return {
+      index: index + 1,
+      prompt: text,
+      expected,
+      context: {
+        label, sources: pack.items.length, wireBytes: Buffer.byteLength(text),
+        bodyChars: pack.items.reduce((sum, item) => sum + item.chars, 0),
+      },
+    };
+  });
+}
 
 /**
  * @param {{ origin: string, token: string, secrets: string[], executable: string, baseDir: string | null, evalId: string, projectId: string, config: EvalConfig }} ctx
+ * @param {string} name
  * @returns {Promise<Record<string, unknown>>}
  */
-async function runKvCacheScenario(ctx) {
+async function runTextScenario(ctx, name) {
   const startedAt = Date.now();
   const threadId = randomUUID();
   const scenario = {
-    name: 'kv-cache',
+    name,
     ok: false,
     error: null,
     threadId,
@@ -2073,19 +2165,23 @@ async function runKvCacheScenario(ctx) {
     finishedAt: null,
     durationMs: 0,
     turns: [],
-    checks: { turnsCompleted: false, turn1Reply: false, turn2Marker: false, turn2CacheHit: false },
+    checks: {},
   };
   let errorCode = null;
   let rpc = null;
   let session = null;
   try {
+    const prompts = name === 'context-pack' ? await contextProbes() : [
+      { index: 1, prompt: KV_TURN1_PROMPT, expected: KV_TURN1_MARKER },
+      { index: 2, prompt: KV_TURN2_PROMPT, expected: KV_MARKER },
+    ];
     rpc = await openFreshRpc(ctx);
     session = createThreadSession(rpc, threadId);
     await createEvalThread({
       rpc,
       threadId,
       session,
-      threadTitle: 'eval kv-cache',
+      threadTitle: 'eval ' + name,
       evalId: ctx.evalId,
       projectId: ctx.projectId,
       provider: ctx.config.provider,
@@ -2120,10 +2216,6 @@ async function runKvCacheScenario(ctx) {
     };
     const offApproval = session.onEvent(onApproval);
 
-    const prompts = [
-      { index: 1, prompt: KV_TURN1_PROMPT, expected: KV_TURN1_MARKER },
-      { index: 2, prompt: KV_TURN2_PROMPT, expected: KV_MARKER },
-    ];
     try {
       for (const spec of prompts) {
         const baselineSeq = session.events.length;
@@ -2172,7 +2264,7 @@ async function runKvCacheScenario(ctx) {
             delay(2000),
           ]);
         }
-        const turnEvents = eventsFrom(session, baselineSeq);
+        const turnEvents = eventsFrom(session, baselineSeq, tracker.runId);
         const ttft = ttftFromEvents(turnEvents, dispatchMs);
         const terminalAt = tracker.terminalAt;
         const runStatus = tracker.runStatus;
@@ -2181,6 +2273,7 @@ async function runKvCacheScenario(ctx) {
         const turn = {
           index: spec.index,
           prompt: spec.prompt,
+          ...(spec.context ? { context: spec.context } : {}),
           dispatchAt: new Date(dispatchMs).toISOString(),
           dispatchMs,
           ttftMs: ttft.ttftMs,
@@ -2193,7 +2286,10 @@ async function runKvCacheScenario(ctx) {
           providerTurn: null,
           turnTokenUsage: null,
           cacheHitRatio: null,
-          checks: { completed: false, replyExpected: false, kvCacheObserved: null },
+          checks: { completed: false, replyExpected: false, ...(spec.context ? {
+            noTools: !turnEvents.some(ev => ev.type === 'turn-item.updated'
+              && ['command_execution', 'tool_call', 'file_change', 'mcp_tool_call'].includes(ev.payload.type)),
+          } : { kvCacheObserved: null }) },
         };
         if (waitKind === 'terminal') {
           await delay(300);
@@ -2209,20 +2305,19 @@ async function runKvCacheScenario(ctx) {
           } catch {
             snapshot = null;
           }
-          applySnapshotReplyFallback(turn, snapshot, dispatchMs, snapshotAt);
-          const usage = extractUsageFromSnapshot(snapshot, turnEvents);
+          applySnapshotReplyFallback(turn, snapshot, dispatchMs, snapshotAt, messageId, runId);
+          const usage = extractUsageFromSnapshot(snapshot, turnEvents, messageId, runId);
           turn.providerTurn = usage.providerTurn;
           turn.turnTokenUsage = usage.turnTokenUsage;
           const tokenUsage = usage.providerTurn ? record(usage.providerTurn.tokenUsage) : {};
-          turn.cacheHitRatio = cacheHitRatio({
-            inputTokens: tokenUsage.inputTokens,
-            cachedInputTokens: tokenUsage.cachedInputTokens,
-          });
+          turn.cacheHitRatio = cacheHitRatio(tokenUsage);
           turn.checks.completed = runStatus === 'completed' && turn.reply.trim().length > 0;
-          turn.checks.replyExpected = turn.reply.includes(spec.expected);
-          if (spec.index === 2) {
+          turn.checks.replyExpected = turn.reply.trim() === spec.expected;
+          if (name === 'kv-cache' && spec.index === 2) {
             const cached = finiteNum(tokenUsage.cachedInputTokens);
-            turn.checks.kvCacheObserved = cached !== null && cached > 0;
+            turn.checks.kvCacheObserved = turn.cacheHitRatio === null
+              ? null
+              : cached !== null && cached > 0;
           }
         }
         scenario.turns.push(turn);
@@ -2234,14 +2329,20 @@ async function runKvCacheScenario(ctx) {
       offApproval();
     }
 
-    const turn1 = scenario.turns.find(turn => turn.index === 1);
-    const turn2 = scenario.turns.find(turn => turn.index === 2);
-    const checks = {
-      turnsCompleted: Boolean(turn1 && turn2 && turn1.checks.completed && turn2.checks.completed),
-      turn1Reply: Boolean(turn1 && turn1.checks.replyExpected),
-      turn2Marker: Boolean(turn2 && turn2.checks.replyExpected),
-      turn2CacheHit: Boolean(turn2 && turn2.checks.kvCacheObserved === true),
-    };
+    const turnsCompleted = scenario.turns.length === prompts.length && scenario.turns.every(t => t.checks.completed);
+    const [turn1, turn2] = scenario.turns;
+    const checks = name === 'context-pack'
+      ? {
+        turnsCompleted,
+        sourceReplies: turnsCompleted && scenario.turns.every(t => t.checks.replyExpected),
+        noTools: scenario.turns.every(t => t.checks.noTools),
+      }
+      : {
+        turnsCompleted,
+        turn1Reply: Boolean(turn1?.checks.replyExpected),
+        turn2Marker: Boolean(turn2?.checks.replyExpected),
+        turn2CacheHit: turn2?.checks.kvCacheObserved === true,
+      };
     scenario.checks = checks;
     if (errorCode) scenario.error = errorCode;
     scenario.ok = errorCode === null && Object.values(checks).every(Boolean);
@@ -2706,7 +2807,7 @@ async function runToolApprovalScenario(ctx) {
     const terminalAt = tracker.terminalAt;
     const runStatus = tracker.runStatus;
     const runId = tracker.runId;
-    const turnEvents = eventsFrom(session, baselineSeq);
+    const turnEvents = eventsFrom(session, baselineSeq, runId);
     const ttft = ttftFromEvents(turnEvents, dispatchMs);
     const totalMs = (terminalAt ?? Date.now()) - dispatchMs;
     scenario.ttftMs = ttft.ttftMs;
@@ -2731,15 +2832,12 @@ async function runToolApprovalScenario(ctx) {
       } catch {
         snapshot = null;
       }
-      applySnapshotReplyFallback(scenario, snapshot, dispatchMs, snapshotAt);
-      const usage = extractUsageFromSnapshot(snapshot, turnEvents);
+      applySnapshotReplyFallback(scenario, snapshot, dispatchMs, snapshotAt, messageId, runId);
+      const usage = extractUsageFromSnapshot(snapshot, turnEvents, messageId, runId);
       scenario.providerTurn = usage.providerTurn;
       scenario.turnTokenUsage = usage.turnTokenUsage;
       const tokenUsage = usage.providerTurn ? record(usage.providerTurn.tokenUsage) : {};
-      scenario.cacheHitRatio = cacheHitRatio({
-        inputTokens: tokenUsage.inputTokens,
-        cachedInputTokens: tokenUsage.cachedInputTokens,
-      });
+      scenario.cacheHitRatio = cacheHitRatio(tokenUsage);
       scenario.turnAggregateCacheHitRatio = usage.turnTokenUsage
         ? cacheHitRatio(usage.turnTokenUsage)
         : null;
@@ -2784,8 +2882,6 @@ async function runToolApprovalScenario(ctx) {
 
     const firstCompleted = allCommandItems.some(item => str(item.status) === 'completed');
     const providerUsage = record(record(scenario.providerTurn).tokenUsage);
-    const cachedFromTurn = finiteNum(providerUsage.cachedInputTokens);
-    const cachedFromAggregate = finiteNum(record(scenario.turnTokenUsage).cachedInputTokens);
     const checks = {
       approvalObserved: requestsSeen > 0,
       commandHarmless: scenario.approval.harmless === true,
@@ -2795,10 +2891,12 @@ async function runToolApprovalScenario(ctx) {
       outputContainsMarker: typeof scenario.commandExecution.output === 'string'
         ? scenario.commandExecution.output.includes(TOOL_MARKER)
         : null,
-      replyContainsMarker: String(scenario.reply ?? '').includes(TOOL_MARKER),
+      replyContainsMarker: scenario.reply.trim() === TOOL_MARKER,
       runCompleted: runStatus === 'completed',
-      usageCachedReported: (cachedFromTurn !== null && Number.isFinite(cachedFromTurn))
-        || (cachedFromAggregate !== null && Number.isFinite(cachedFromAggregate)),
+      usageCachedReported: (
+        cacheHitRatio(providerUsage) !== null
+        || cacheHitRatio(scenario.turnTokenUsage) !== null
+      ),
     };
     scenario.checks = checks;
     if (errorCode) scenario.error = errorCode;
@@ -3034,9 +3132,9 @@ async function runEvaluation(config) {
       const baseFlag = baseDir ? ' --base-dir <T3CODE_HOME>' : '';
       const steps = [];
       if (hintProjectId) steps.push(`t3 project remove ${hintProjectId} --force${baseFlag}`);
-      steps.push(`t3 auth session revoke ${issued.sessionId}${baseFlag}`);
+      steps.push(`list sessions with label ${evalLabel}, then revoke that entry with t3 auth session revoke <sessionId>${baseFlag}`);
       steps.push(cleanupState.tempDir ? `remove ${tempLabel} under the OS temp directory` : 'no temp dir was created');
-      return `cleanup-hint: projectId=${hintProjectId ?? '(none)'} sessionId=${issued.sessionId} tempDir=${tempLabel}\n`
+      return `cleanup-hint: projectId=${hintProjectId ?? '(none)'} label=${evalLabel} tempDir=${tempLabel}\n`
         + `cleanup-hint-manual: ${steps.join(' ; ')}`;
     };
     const recordHint = (hintProjectId, emitStderr) => {
@@ -3055,50 +3153,25 @@ async function runEvaluation(config) {
       ['project', 'add', '--title', projectTitle, tempDir],
       { timeoutMs: 30000, baseDir },
     );
-    if (addResult.error || addResult.timedOut || addResult.code !== 0) {
-      const reason = addResult.error ? 'spawn-failed' : addResult.timedOut ? 'timeout' : `exit-${String(addResult.code)}`;
-      throw evalError('project-add-failed', reason);
-    }
-    const uuidMatch = addResult.stdout.match(/^Added project ([0-9a-f-]{36}) \(/m);
-    let parsedProjectId = uuidMatch ? uuidMatch[1] : null;
-    if (parsedProjectId) {
-      cleanupState.projectId = parsedProjectId;
-      cleanupState.projectRemoved = false;
-      cleanupState.projectVerified = null;
-      recordHint(parsedProjectId, true);
-    }
-    let workspaceVerified = false;
+    const addFailed = Boolean(addResult.error || addResult.timedOut || addResult.code !== 0);
+    // Only remove a project after its exact workspace matches this run's private directory.
+    const added = addResult.stdout.match(/^Added project ([0-9a-f-]{36}) \(([^\r\n]+)\)\r?$/m);
     const normalizedTemp = normalizePathForCompare(tempDir);
-    if (normalizedTemp && normalizePathForCompare(addResult.stdout).includes(normalizedTemp)) {
-      workspaceVerified = true;
-    }
-    if (!workspaceVerified || !parsedProjectId) {
+    let parsedProjectId = !addFailed && added && normalizePathForCompare(added[2]) === normalizedTemp
+      ? added[1] : null;
+    if (!parsedProjectId) {
       const list = await fetchProjectsList({ origin: runtime.origin, token: issued.token });
-      if (list.parseable) {
-        const matches = list.entries.filter(entry => normalizePathForCompare(entry.workspaceRoot) === normalizedTemp);
-        if (matches.length === 1) {
-          if (!parsedProjectId) {
-            parsedProjectId = matches[0].id;
-            cleanupState.projectId = parsedProjectId;
-            cleanupState.projectRemoved = false;
-            cleanupState.projectVerified = null;
-            recordHint(parsedProjectId, true);
-            workspaceVerified = true;
-          } else if (parsedProjectId === matches[0].id) {
-            workspaceVerified = true;
-          } else {
-            workspaceVerified = false;
-          }
-        }
-      }
+      const matches = list.entries.filter(entry => normalizePathForCompare(entry.workspaceRoot) === normalizedTemp);
+      if (matches.length === 1) parsedProjectId = matches[0].id;
     }
-    if (!parsedProjectId || !workspaceVerified) {
-      throw evalError('project-add-parse-failure', 'could not verify the created project id');
+    if (!parsedProjectId) {
+      const reason = addResult.error ? 'spawn-failed' : addResult.timedOut ? 'timeout' : `exit-${String(addResult.code)}`;
+      throw evalError('project-add-parse-failure', reason);
     }
     cleanupState.projectId = parsedProjectId;
     cleanupState.projectRemoved = false;
     cleanupState.projectVerified = null;
-    recordHint(parsedProjectId, false);
+    recordHint(parsedProjectId, true);
 
     const evalCtx = {
       origin: runtime.origin,
@@ -3113,9 +3186,9 @@ async function runEvaluation(config) {
     await checkModelAvailability(evalCtx);
 
     for (const name of config.scenarios) {
-      const scenario = name === 'kv-cache'
-        ? await runKvCacheScenario(evalCtx)
-        : await runToolApprovalScenario(evalCtx);
+      const scenario = name === 'tool-approval'
+        ? await runToolApprovalScenario(evalCtx)
+        : await runTextScenario(evalCtx, name);
       report.scenarios.push(scenario);
     }
   } catch (error) {
@@ -3141,7 +3214,9 @@ async function runEvaluation(config) {
   report.ok = report.error === null
     && scenarios.every(item => record(item).ok === true)
     && cleanupState.projectRemoved === true
+    && cleanupState.projectVerified === true
     && cleanupState.sessionRevoked === true
+    && cleanupState.sessionVerified === true
     && cleanupState.tempDirRemoved === true;
 
   const redacted = /** @type {Record<string, unknown>} */ (redactValue(report, secrets));
@@ -3158,7 +3233,7 @@ function capReportExcerpts(report) {
   const scenarios = Array.isArray(report.scenarios) ? report.scenarios : [];
   for (const rawScenario of scenarios) {
     const scenario = record(rawScenario);
-    if (scenario.name === 'kv-cache' && Array.isArray(scenario.turns)) {
+    if (Array.isArray(scenario.turns)) {
       for (const rawTurn of scenario.turns) {
         const turn = record(rawTurn);
         if (typeof turn.reply === 'string') turn.reply = truncateText(turn.reply, 2000);
@@ -3192,7 +3267,7 @@ Usage:
 Flags:
   --provider <id>        T3 provider instanceId (default: codex)
   --model <slug>         Model slug (default: minimax-cn/MiniMax-M3.1-Flash)
-  --scenarios <list>     Comma-separated scenarios: kv-cache,tool-approval (default: both)
+  --scenarios <list>     Defaults to kv-cache,tool-approval. Optional context-pack uses Node TypeScript stripping.
   --out <path>           Optional; write the redacted JSON report to this path. If omitted only the
                          stdout summary is printed. Parent directories are created automatically;
                          .autonomous-dev/ is gitignored.
@@ -3238,6 +3313,8 @@ function renderDryRun(config) {
     const stepLabel = `6${String.fromCharCode(97 + i)}`;
     if (name === 'kv-cache') {
       lines.push(`  ${stepLabel}. scenario kv-cache: fresh approval-required thread; 2 message.dispatch turns; TTFT + bounded snapshot usage`);
+    } else if (name === 'context-pack') {
+      lines.push(`  ${stepLabel}. scenario context-pack: fresh approval-required thread; 8 message.dispatch turns; synthetic selection, repeat, revision, path, Related, removal and clear`);
     } else {
       lines.push(`  ${stepLabel}. scenario tool-approval: fresh approval-required thread; 1 turn; allowlist-gated runtime-request.respond; bounded snapshot usage`);
     }

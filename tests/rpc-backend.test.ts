@@ -32,6 +32,12 @@ class MockRpcSocket extends EventTarget implements RpcSocketLike {
     if (!request) throw new Error('Missing shell subscription');
     this.receive({ _tag: 'Chunk', requestId: request.id, values });
   }
+
+  thread(...values: unknown[]): void {
+    const request = [...this.sent].reverse().find(frame => frame.tag === 'orchestration.subscribeThread');
+    if (!request) throw new Error('Missing thread subscription');
+    this.receive({ _tag: 'Chunk', requestId: request.id, values });
+  }
 }
 
 function createHarness(options: {
@@ -172,6 +178,19 @@ function createHarness(options: {
 }
 
 describe('RpcBackend', () => {
+  it('preserves the discovered T3 runtime version in the connection identity', async () => {
+    const { backend } = createHarness();
+
+    await backend.connect('/repo', '');
+
+    expect(backend.getConnectionIdentity()).toMatchObject({
+      origin: 'http://127.0.0.1:3773',
+      environmentId: 'env-1',
+      serverVersion: '0.1.13',
+    });
+    await backend.disconnect();
+  });
+
   it('retains a created thread identity across a transient disconnect and reuses it on retry', async () => {
     let dispatchCount = 0;
     const { backend, sockets } = createHarness({
@@ -1132,6 +1151,100 @@ describe('RpcBackend', () => {
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
   });
 
+  it('does not treat the first resumed delta as a synchronization marker', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', () => undefined);
+    sockets[0].thread({
+      kind: 'snapshot', snapshotSequence: 10, projection: {
+        thread: { id: 'th-1', status: 'waiting', projectId: 'proj-1' },
+        runtimeRequests: [{ id: 'req', status: 'pending', kind: 'command' }],
+      },
+    }, { kind: 'synchronized' });
+    await reconnect(backend, sockets);
+    sockets[1].thread({ kind: 'event', sequence: 11, event: {
+      type: 'message.updated', payload: { id: 'm1', role: 'assistant', text: 'new', streaming: true },
+    } });
+    expect.soft(store.getSnapshot().activeThreadDetails.get('th-1')).toMatchObject({
+      synchronized: false, lastSequence: 11, messages: [{ text: 'new' }],
+    });
+    const approve = () => backend.respondRuntimeRequest({
+      commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+    });
+    await expect(approve()).rejects.toThrow('审批');
+    sockets[1].thread({ kind: 'synchronized' });
+    await approve();
+    expect(sockets[1].sent.filter(f => f.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+    sub.unsubscribe();
+    await backend.disconnect();
+  });
+
+  it('suspends stale approvals while an HTTP resync is still outstanding', async () => {
+    let complete!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { complete = resolve; });
+    const { backend, sockets, store } = createHarness({ onBounded: () => pending });
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', () => undefined);
+    const projection = {
+      thread: { id: 'th-1', status: 'waiting', projectId: 'proj-1' },
+      runtimeRequests: [{ id: 'req', status: 'pending', kind: 'command' }],
+    };
+    sockets[0].thread({ kind: 'snapshot', snapshotSequence: 10, projection }, { kind: 'synchronized' });
+    sockets[0].thread({ kind: 'snapshot-required' }, { kind: 'synchronized' });
+    expect.soft(store.getSnapshot().activeThreadDetails.get('th-1')?.synchronized).toBe(false);
+    const approve = () => backend.respondRuntimeRequest({
+      commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+    });
+    await expect(approve()).rejects.toThrow('审批');
+    complete(new Response(JSON.stringify({ snapshotSequence: 12, projection })));
+    await vi.waitFor(() => expect(store.getSnapshot().activeThreadDetails.get('th-1')).toMatchObject({
+      lastSequence: 12, synchronized: true,
+    }));
+    await approve();
+    expect(sockets[0].sent.filter(f => f.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+    sub.unsubscribe();
+    await backend.disconnect();
+  });
+
+  it('updates runtime version and capabilities after a restart at the same identity', async () => {
+    let restarted = false;
+    const { backend, sockets, store } = createHarness({ discoverFn: async () => ({
+      origin: 'http://127.0.0.1:3773', environmentId: 'env', orchestrationProtocolVersion: 2,
+      serverVersion: restarted ? 'new' : 'old', capabilities: { threadStop: restarted },
+    }) });
+    await backend.connect('/vault', 'proj-1');
+    restarted = true;
+    await reconnect(backend, sockets);
+    expect(backend.getConnectionIdentity()?.serverVersion).toBe('new');
+    expect(store.getSnapshot().connectionServerVersion).toBe('new');
+    expect(store.getSnapshot().capabilities.supportsStop).toBe(true);
+    await backend.disconnect();
+  });
+
+  it.each(['environment', 'origin'])('never resumes private streams against a changed %s', async change => {
+    let switched = false;
+    const { backend, sockets, store, fetcher } = createHarness({ discoverFn: async () => ({
+      origin: switched && change === 'origin' ? 'http://127.0.0.1:3774' : 'http://127.0.0.1:3773',
+      environmentId: switched && change === 'environment' ? 'different' : 'env',
+      serverVersion: 'test', orchestrationProtocolVersion: 2, capabilities: {},
+    }) });
+    await backend.connect('/vault', 'proj-1');
+    await backend.openThread('private-thread', () => undefined);
+    switched = true;
+    fetcher.mockClear();
+    vi.useFakeTimers();
+    try {
+      sockets[0].close();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(sockets).toHaveLength(1);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(store.getSnapshot().connectionPhase).toBe('disconnected');
+    } finally {
+      vi.useRealTimers();
+      await backend.disconnect();
+    }
+  });
+
   it('checks live synchronized requests and thread ownership before approving after reconnect', async () => {
     const { backend, sockets, store } = createHarness();
     await backend.connect('/vault', 'proj-1');
@@ -1774,11 +1887,30 @@ describe('RpcBackend', () => {
       activeSocket!.close();
       await vi.runAllTimersAsync();
       expect(exhausted).toHaveBeenCalledTimes(1);
-      expect(exhausted).toHaveBeenCalledWith(expect.any(String), expect.any(Number));
+      expect(exhausted).toHaveBeenCalledWith(
+        '与本地 T3 Code 的 RPC 连接连续 5 次未恢复。请确认 T3 Code 已完成启动后点击“重试”。',
+        expect.any(Number),
+      );
     } finally {
       vi.useRealTimers();
     }
     await backend.disconnect();
+  });
+
+  it('honors a superseded Context Pack after thread.create without retaining a pending command', async () => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('E:\\Repo', 'proj-1');
+    try {
+      await expect(backend.sendMessage({
+        projectId: 'proj-1', commandId: 'obsolete', messageId: 'msg', text: 'stale payload',
+        onThreadReady: async () => { throw new LifecycleSupersededError(); },
+      })).rejects.toBeInstanceOf(LifecycleSupersededError);
+      expect(backend.getPendingThreadIdForCommand('obsolete')).toBeUndefined();
+      const commands = sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand');
+      expect(commands.map(frame => (frame.payload as { type: string }).type)).toEqual(['thread.create']);
+    } finally {
+      await backend.disconnect();
+    }
   });
 
   it('invokes onThreadReady strictly between thread.create and message.dispatch, and aborts connect cleanly when disconnect races mid-handshake', async () => {

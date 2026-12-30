@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   cacheHitRatio,
   extractApprovalCommand,
@@ -54,6 +56,451 @@ const usageExitCode = (argv: string[]): number => {
 };
 
 const canonicalCommand = '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command \'echo T3-CODIAN-TOOL-OK\'';
+
+type ReplayEvent = {
+  type: string;
+  payload: Record<string, unknown>;
+};
+
+type ReplayTurn = {
+  events: ReplayEvent[];
+  snapshot?: Record<string, unknown>;
+};
+
+function replayTurn(index: number, text: string, tokenUsage: Record<string, unknown> | null = {
+  inputTokens: 100,
+  cachedInputTokens: 25,
+}): ReplayTurn {
+  const runId = `run-${index}`;
+  const providerTurnId = `provider-${index}`;
+  return {
+    events: [
+      {
+        type: 'turn-item.updated',
+        payload: { type: 'assistant_message', id: `item-${index}`, runId, providerTurnId, text },
+      },
+      {
+        type: 'provider-turn.updated',
+        payload: { id: providerTurnId, status: 'completed', tokenUsage },
+      },
+    ],
+  };
+}
+
+// Drive the CLI and its report writer with in-memory T3, filesystem and transport boundaries.
+async function replayEval(
+  turns: ReplayTurn[],
+  scenario = 'kv-cache',
+  allowError = false,
+  options: {
+    projectAddCode?: number;
+    addedPath?: string;
+    onRemove?: (id: string) => void;
+    projectApiRows?: unknown[];
+    projectApiFailure?: boolean;
+    sessionListFailure?: boolean;
+    replyForWire?: (text: string, index: number) => string;
+  } = {},
+) {
+  const projectId = '00000000-0000-4000-8000-000000000001';
+  const workspace = join(tmpdir(), 'synthetic-eval');
+  const out = join(workspace, 'report.json');
+  let reportJson = '';
+  let turnIndex = 0;
+  let projectPresent = false;
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.doMock('node:fs', () => ({
+    existsSync: (path: string) => path.endsWith('server-runtime.json'),
+    readFileSync: () => JSON.stringify({ origin: 'http://127.0.0.1:3773' }),
+    mkdtempSync: () => workspace,
+    mkdirSync: vi.fn(),
+    rmSync: vi.fn(),
+    writeFileSync: (path: string, content: string) => {
+      if (path === out) reportJson = content;
+    },
+  }));
+  vi.doMock('node:child_process', () => ({
+    spawn: (_executable: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      const output: Record<string, string> = {
+        'auth session issue': JSON.stringify({
+          sessionId: 'synthetic-session', token: 'synthetic-bearer', scopes: ['orchestration:read', 'orchestration:operate'],
+        }),
+        'project add': `Added project ${projectId} (${options.addedPath ?? workspace})`,
+        'project remove': 'Removed project',
+        'auth session revoke': 'Revoked',
+        'auth session list': options.sessionListFailure ? '{invalid-json' : '[]',
+      };
+      const command = args.slice(0, args[0] === 'auth' ? 3 : 2).join(' ');
+      queueMicrotask(() => {
+        if (command === 'project add') projectPresent = true;
+        if (command === 'project remove') {
+          options.onRemove?.(args[2]);
+          projectPresent = false;
+        }
+        child.stdout.end(output[command]);
+        child.emit('close', command === 'project add' ? (options.projectAddCode ?? 0) : (command in output ? 0 : 1));
+      });
+      return child;
+    },
+  }));
+  vi.stubGlobal('fetch', async (url: URL) => {
+    if (url.pathname.endsWith('/bounded')) return Response.json(turns[turnIndex - 1].snapshot ?? {});
+    if (url.pathname === '/api/projects') {
+      if (options.projectApiFailure) throw new Error('synthetic projects API failure');
+      return Response.json(projectPresent ? (options.projectApiRows ?? [{ id: projectId, workspaceRoot: workspace }]) : []);
+    }
+    if (url.pathname === '/api/auth/session') return Response.json({ authenticated: true });
+    if (url.pathname === '/api/auth/websocket-ticket/rpc') return Response.json({ ticket: 'synthetic-ticket' });
+    if (url.pathname === '/.well-known/t3/environment') return Response.json({ orchestrationProtocolVersion: 2 });
+    throw new Error(`Unexpected offline path ${url.pathname}`);
+  });
+  vi.stubGlobal('WebSocket', class extends EventTarget {
+    readyState = 1;
+    subscription = '';
+    sequence = 0;
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    close() {
+      this.readyState = 3;
+    }
+    receive(frame: unknown) {
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+    }
+    emitEvent(event: ReplayEvent) {
+      const sequence = ++this.sequence;
+      const value = { kind: 'event', sequence, event: { id: `evt-${sequence}`, ...event } };
+      this.receive({ _tag: 'Chunk', requestId: this.subscription, values: [value] });
+    }
+    send(data: string) {
+      const { _tag, id, tag, payload } = JSON.parse(data);
+      if (_tag !== 'Request') return;
+      if (tag === 'orchestration.subscribeThread') {
+        this.subscription = id;
+        this.receive({ _tag: 'Chunk', requestId: id, values: [{ kind: 'synchronized' }] });
+        return;
+      }
+      if (payload.type === 'message.dispatch') {
+        const turn = turns[turnIndex++];
+        if (options.replyForWire) {
+          turn.events[0].payload.text = options.replyForWire(payload.text, turnIndex);
+        }
+        const run = { id: `run-${turnIndex}`, userMessageId: payload.messageId };
+        this.emitEvent({ type: 'run.created', payload: { ...run, status: 'running' } });
+        for (const event of turn.events) this.emitEvent(event);
+        this.emitEvent({ type: 'run.updated', payload: { ...run, status: 'completed' } });
+        setImmediate(() => vi.advanceTimersToNextTimer());
+      }
+      if (payload.type === 'runtime-request.respond') {
+        this.emitEvent({
+          type: 'runtime-request.updated',
+          payload: { id: payload.requestId, status: 'resolved', decision: payload.decision },
+        });
+      }
+      const value = tag === 'server.getConfig'
+        ? { providers: [{ instanceId: 'codex', status: 'ready', models: ['offline-model'] }] }
+        : {};
+      this.receive({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value } });
+    }
+  });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    process.argv = [process.execPath, evalScript, '--model', 'offline-model', '--scenarios', scenario, '--out', out];
+    await import('../scripts/eval/t3-eval.mjs');
+    const report = JSON.parse(reportJson) as {
+      error: string | null;
+      scenarios: Array<Record<string, unknown>>;
+      cleanup?: Record<string, unknown>;
+    };
+    if (!allowError) {
+      expect(report.error).toBeNull();
+      expect(report.scenarios).toMatchObject([{ name: scenario, error: null }]);
+    }
+    const output = [...log.mock.calls, ...error.mock.calls].flat().join('\n');
+    return { report, scenario: report.scenarios[0], exitCode: process.exitCode, output };
+  } finally {
+    process.argv = argv;
+    process.exitCode = exitCode;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.doUnmock('node:fs');
+    vi.doUnmock('node:child_process');
+    vi.resetModules();
+  }
+}
+
+function replayToolTurn(reply: string) {
+  const turn = replayTurn(1, reply);
+  turn.events.unshift(
+    {
+      type: 'runtime-request.updated',
+      payload: {
+        id: 'approval', kind: 'command', status: 'pending',
+        responseCapability: { type: 'live' }, detail: { command: canonicalCommand },
+      },
+    },
+    {
+      type: 'turn-item.updated',
+      payload: {
+        id: 'execution', type: 'command_execution', status: 'completed',
+        input: canonicalCommand, output: 'T3-CODIAN-TOOL-OK',
+      },
+    },
+  );
+  return turn;
+}
+
+describe('offline scenario reports', () => {
+  it('identifies the temporary session for cleanup by label without logging its id or credentials', async () => {
+    const { output } = await replayEval([replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421')]);
+    expect(output).not.toContain('synthetic-session');
+    expect(output).not.toContain('synthetic-bearer');
+    expect(output).toContain('t3-codian-eval-');
+  });
+
+  it('probes fresh markers, revisions, path-only references, removal and clearing through production envelopes', async () => {
+    const wires: string[] = [];
+    const turns = Array.from({ length: 8 }, (_, i) => replayTurn(i + 1, ''));
+    const { scenario } = await replayEval(turns, 'context-pack', false, {
+      replyForWire: wire => {
+        wires.push(wire);
+        const line = wire.split('\n').find(part => part.startsWith('{"version":'));
+        if (!line) return 'EMPTY';
+        const items = JSON.parse(line).items as Array<{ content: string; path: string }>;
+        return items.find(item => item.content)?.content ?? items[0].path;
+      },
+    });
+    expect(scenario.ok).toBe(true);
+    expect(wires).toHaveLength(8);
+    expect(wires[0]).toBe(wires[7]);
+    expect(wires[1]).toBe(wires[2]);
+    expect(wires[2]).not.toBe(wires[3]);
+    expect(wires[4]).toBe(wires[6]);
+    const rows = scenario.turns as Array<{
+      reply: string; context: { sources: number; wireBytes: number; bodyChars: number };
+    }>;
+    expect(rows.map(t => t.context.sources)).toEqual([0, 1, 1, 1, 1, 2, 1, 0]);
+    expect(rows.map(t => t.context.wireBytes)).toEqual(wires.map(wire => Buffer.byteLength(wire)));
+    expect(new Set([rows[1].reply, rows[3].reply, rows[5].reply]).size).toBe(3);
+    expect(rows[1].reply).toMatch(/^PROBE-[a-f0-9]{16}$/);
+    expect(wires[0]).not.toContain(rows[1].reply);
+    expect(wires[3]).not.toContain(rows[1].reply);
+    expect(wires[6]).not.toContain(rows[5].reply);
+    expect(rows[4].context.bodyChars).toBe(0);
+    expect(rows[7].reply).toBe('EMPTY');
+  });
+
+  it('fails an otherwise complete source probe when a removed marker is repeated', async () => {
+    let previous = '';
+    const turns = Array.from({ length: 8 }, (_, i) => replayTurn(i + 1, ''));
+    const { scenario } = await replayEval(turns, 'context-pack', false, {
+      replyForWire: (wire, index) => {
+        const current = wire.match(/PROBE-[a-f0-9]{16}/)?.[0];
+        if (current) previous = current;
+        if (index === 7) return previous;
+        return current ?? (wire.includes('T3C_CONTEXT_BEGIN') ? 'Notes/Active.md' : 'EMPTY');
+      },
+    });
+    const rows = scenario.turns as Array<{ checks: { replyExpected: boolean } }>;
+    expect(rows.map(row => row.checks.replyExpected)).toEqual([true, true, true, true, true, true, false, true]);
+    expect(scenario.ok).toBe(false);
+  });
+
+  it('uses a bounded provider turn correlated by run when its live usage event is missing', async () => {
+    const second = replayTurn(2, 'KV-MARKER-7421');
+    second.events.pop();
+    second.snapshot = { providerTurns: [
+      { id: 'same-run', runId: 'run-2', tokenUsage: { inputTokens: 100, cachedInputTokens: 42 } },
+      { id: 'different-run', runId: 'run-1', tokenUsage: { inputTokens: 100, cachedInputTokens: 91 } },
+    ] };
+    const { scenario } = await replayEval([replayTurn(1, 'EVAL-TURN-1'), second]);
+    expect(scenario).toMatchObject({ turns: [{}, { cacheHitRatio: 0.42 }] });
+  });
+
+  it('ignores late events explicitly owned by the previous run', async () => {
+    const second = replayTurn(2, 'KV-MARKER-7421');
+    second.events.push(
+      { type: 'turn-item.updated', payload: { id: 'late', runId: 'run-1', type: 'assistant_message', text: 'old' } },
+      { type: 'provider-turn.updated', payload: {
+        id: 'previous', runId: 'run-1', tokenUsage: { inputTokens: 100, cachedInputTokens: 96 },
+      } },
+    );
+    const { scenario } = await replayEval([replayTurn(1, 'EVAL-TURN-1'), second]);
+    expect(scenario).toMatchObject({ turns: [{}, { reply: 'KV-MARKER-7421', cacheHitRatio: 0.25 }] });
+  });
+
+  it('scores only exact cache probe replies, ignoring surrounding whitespace', async () => {
+    const invalid = await replayEval([replayTurn(1, 'EVAL-TURN-10'), replayTurn(2, 'I forgot KV-MARKER-7421')]);
+    expect(invalid.scenario).toMatchObject({
+      ok: false,
+      checks: { turnsCompleted: true, turn1Reply: false, turn2Marker: false, turn2CacheHit: true },
+    });
+    const valid = await replayEval([replayTurn(1, ' EVAL-TURN-1\n'), replayTurn(2, 'KV-MARKER-7421\r\n')]);
+    expect(valid.report).toMatchObject({ ok: true });
+    expect(valid.exitCode).toBe(0);
+  });
+
+  it('rejects tool replies with extra text around the expected command output', async () => {
+    const result = await replayEval([replayToolTurn('Not T3-CODIAN-TOOL-OK')], 'tool-approval');
+    expect(result.scenario).toMatchObject({
+      ok: false,
+      checks: { decisionAccepted: true, commandCompleted: true, replyContainsMarker: false },
+    });
+  });
+
+  it.each([
+    { label: 'missing input', usage: { cachedInputTokens: 7 } },
+    { label: 'missing cached', usage: { inputTokens: 7 } },
+    { label: 'excess cached', usage: { inputTokens: 7, cachedInputTokens: 8 } },
+    { label: 'zero input', usage: { inputTokens: 0, cachedInputTokens: 0 } },
+    { label: 'partial provider report', usage: { inputTokens: 100, cachedInputTokens: 17, usageStatus: 'partial' } },
+    { label: 'no usage', usage: null },
+  ])('marks the cache observation unavailable for $label', async ({ usage }) => {
+    const result = await replayEval([replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421', usage)]);
+    expect(result.scenario).toMatchObject({
+      ok: false,
+      checks: { turn2CacheHit: false },
+      turns: [{}, { cacheHitRatio: null, checks: { kvCacheObserved: null } }],
+    });
+  });
+
+  it.each([
+    { cached: 0, observed: false },
+    { cached: 1, observed: true },
+  ])('uses the unrounded count for a measured cache observation of $cached tokens', async ({ cached, observed }) => {
+    const usage = { inputTokens: 100000, cachedInputTokens: cached };
+    const result = await replayEval([replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421', usage)]);
+    expect(result.scenario).toMatchObject({
+      ok: observed,
+      turns: [{}, { cacheHitRatio: 0, checks: { kvCacheObserved: observed } }],
+    });
+  });
+
+  it('requires a valid pair from one complete scope for tool cache checks', async () => {
+    const turn = replayToolTurn('T3-CODIAN-TOOL-OK');
+    turn.snapshot = {
+      providerTurns: [{
+        id: 'provider-1',
+        tokenUsage: { cachedInputTokens: 9 },
+        turnTokenUsage: { usageStatus: 'partial', inputTokens: 30, cachedInputTokens: 5 },
+      }],
+    };
+    const result = await replayEval([turn], 'tool-approval');
+    expect(result.scenario).toMatchObject({
+      ok: false,
+      cacheHitRatio: null,
+      turnAggregateCacheHitRatio: null,
+      checks: { usageCachedReported: false },
+    });
+  });
+
+  it('does not call duplicate assistant events incremental streaming', async () => {
+    const turn = replayTurn(1, 'EVAL-TURN-1');
+    const assistant = turn.events[0];
+    turn.events.splice(1, 0, { ...assistant, payload: { ...assistant.payload } });
+    const result = await replayEval([turn, replayTurn(2, 'KV-MARKER-7421')]);
+    expect((result.scenario.turns as Array<Record<string, unknown>>)[0]).toMatchObject({ streamed: false, ttftSource: 'stream' });
+  });
+
+  it('does not use a previous turn reply to score a current turn', async () => {
+    const second = replayTurn(2, '');
+    second.events = [];
+    second.snapshot = {
+      messages: [{ id: 'old-message', runId: 'run-1', role: 'assistant', text: 'KV-MARKER-7421' }],
+      turnItems: [{ id: 'old-item', runId: 'run-1', type: 'assistant_message', messageId: 'old-message', text: 'KV-MARKER-7421' }],
+    };
+    const result = await replayEval([replayTurn(1, 'KV-MARKER-7421'), second]);
+    expect(result.scenario).toMatchObject({
+      ok: false,
+      checks: { turnsCompleted: false, turn2Marker: false },
+      turns: [{}, { reply: '', ttftMs: null, ttftSource: 'none' }],
+    });
+  });
+
+  it('does not use a previous turn usage snapshot when the current turn has no usage event', async () => {
+    const second = replayTurn(2, 'KV-MARKER-7421');
+    second.events = [second.events[0]];
+    second.snapshot = {
+      providerTurns: [{
+        id: 'provider-1',
+        status: 'completed',
+        tokenUsage: { inputTokens: 100, cachedInputTokens: 25 },
+        turnTokenUsage: { usageStatus: 'complete', inputTokens: 100, cachedInputTokens: 25 },
+      }],
+    };
+    const result = await replayEval([replayTurn(1, 'EVAL-TURN-1'), second]);
+    expect(result.scenario).toMatchObject({
+      ok: false,
+      checks: { turnsCompleted: true, turn2Marker: true, turn2CacheHit: false },
+      turns: [{}, {
+        providerTurn: null,
+        turnTokenUsage: null,
+        cacheHitRatio: null,
+      }],
+    });
+  });
+
+  it.each(['unrelated', 'synthetic-eval-other'])('never schedules cleanup of a mismatched workspace %s', async suffix => {
+    const removed: string[] = [];
+    const result = await replayEval(
+      [replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421')],
+      'kv-cache', true, { addedPath: join(tmpdir(), suffix), projectApiRows: [], onRemove: id => removed.push(id) },
+    );
+    expect(removed).toEqual([]);
+    expect(result.report.error).toBe('project-add-parse-failure');
+    expect(result.report.scenarios).toHaveLength(0);
+    expect(result.report.cleanup).toMatchObject({ sessionVerified: true, tempDirRemoved: true });
+  });
+
+  it('recovers a created project from the API when the add command exits after creation', async () => {
+    const result = await replayEval(
+      [replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421')],
+      'kv-cache',
+      false,
+      { projectAddCode: 1, projectApiRows: [{ id: '00000000-0000-4000-8000-000000000001', workspaceRoot: join(tmpdir(), 'synthetic-eval') }] },
+    );
+    expect(result.report.cleanup).toMatchObject({
+      projectRemoved: true,
+      projectVerified: true,
+      sessionRevoked: true,
+      sessionVerified: true,
+      tempDirRemoved: true,
+    });
+  });
+
+  it('fails the report when project cleanup cannot be verified', async () => {
+    const result = await replayEval(
+      [replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421')],
+      'kv-cache',
+      false,
+      { projectApiFailure: true },
+    );
+    expect(result.report).toMatchObject({
+      ok: false,
+      cleanup: { projectRemoved: true, projectVerified: null },
+    });
+  });
+
+  it('fails the report when session cleanup cannot be verified', async () => {
+    const result = await replayEval(
+      [replayTurn(1, 'EVAL-TURN-1'), replayTurn(2, 'KV-MARKER-7421')],
+      'kv-cache',
+      false,
+      { sessionListFailure: true },
+    );
+    expect(result.report).toMatchObject({
+      ok: false,
+      cleanup: { sessionRevoked: true, sessionVerified: null },
+    });
+  });
+});
 
 describe('parseEvalArgs', () => {
   it('returns documented defaults for no arguments', () => {
@@ -458,10 +905,22 @@ describe('cacheHitRatio', () => {
     expect(cacheHitRatio({ inputTokens: 100, cachedInputTokens: 0 })).toBe(0);
   });
 
+  it('rejects impossible positional token counts before rounding', () => {
+    expect(cacheHitRatio(101, 100)).toBeNull();
+    expect(cacheHitRatio(100, 100)).toBe(1);
+  });
+
   it.each([
     ['zero input', { inputTokens: 0, cachedInputTokens: 5 }],
     ['negative input', { inputTokens: -5, cachedInputTokens: 5 }],
     ['negative cached', { inputTokens: 10, cachedInputTokens: -1 }],
+    ['fractional input', { inputTokens: 10.5, cachedInputTokens: 1 }],
+    ['fractional cached', { inputTokens: 10, cachedInputTokens: 0.5 }],
+    ['unsafe integer', { inputTokens: Number.MAX_SAFE_INTEGER + 1, cachedInputTokens: 1 }],
+    ['cached exceeds input', { inputTokens: 10, cachedInputTokens: 11 }],
+    ['incomplete aggregate', { inputTokens: 10, cachedInputTokens: 1, usageStatus: 'partial' }],
+    ['unavailable aggregate', { inputTokens: 10, cachedInputTokens: 1, usageStatus: 'unavailable' }],
+    ['unknown aggregate status', { inputTokens: 10, cachedInputTokens: 1, usageStatus: 'future' }],
     ['missing fields', {}],
     ['undefined', undefined],
     ['null', null],
@@ -562,6 +1021,16 @@ describe('ttftFromEvents', () => {
     expect(result.ttftSource).toBe('stream');
     expect(result.ttftMs).toBe(500);
     expect(result.reply).toBe('ok');
+  });
+
+  it('does not claim zero latency when an event has no timestamp', () => {
+    expect(ttftFromEvents([
+      { type: 'turn-item.updated', payload: { type: 'assistant_message', text: 'ok' } },
+    ], 1000)).toMatchObject({
+      ttftMs: null,
+      ttftSource: 'stream',
+      reply: 'ok',
+    });
   });
 });
 
@@ -669,6 +1138,13 @@ describe('urlsMatch', () => {
 });
 
 describe('CLI modes', () => {
+  it('plans an opt-in context-pack evaluation without changing the default scenarios', () => {
+    const result = runEvalCli(['--dry-run', '--scenarios', 'context-pack']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('scenario context-pack');
+    expect(result.stdout).toContain('8 message.dispatch');
+  });
+
   it('--help exits 0 and lists the supported flags without side effects', () => {
     const result = runEvalCli(['--help'], { includeOut: false });
     expect(result.status).toBe(0);

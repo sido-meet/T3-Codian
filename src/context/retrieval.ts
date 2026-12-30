@@ -44,6 +44,13 @@ function searchablePropertyValues(properties: Record<string, string>): string[] 
   return Object.entries(properties).flatMap(([key, value]) => [`${key}:${value}`, value]);
 }
 
+function sharedPropertyValue(record: NoteMetadataIndex, key: string): string | undefined {
+  const entry = Object.entries(record.properties)
+    .find(([property]) => property.toLocaleLowerCase() === key);
+  const value = entry?.[1].trim();
+  return value || undefined;
+}
+
 export function scoreMention(
   record: NoteMetadataIndex,
   rawQuery: string,
@@ -73,8 +80,11 @@ export function scoreMention(
     score += 45;
     reasons.push('path');
   }
+  const seenAliases = new Set<string>();
   for (const alias of record.aliases) {
     const normalized = normalizeSearchTerm(alias);
+    if (seenAliases.has(normalized)) continue;
+    seenAliases.add(normalized);
     if (normalized === query) {
       score += 110;
       reasons.push(`alias:${alias}`);
@@ -125,8 +135,28 @@ function bodySnippet(body: string, query: string): string | undefined {
   const normalized = body.toLocaleLowerCase();
   const index = normalized.indexOf(query);
   if (index < 0) return undefined;
-  const start = Math.max(0, index - 40);
-  const end = Math.min(body.length, index + query.length + 80);
+  let originalOffset = 0;
+  let normalizedOffset = 0;
+  let originalStart: number | undefined;
+  let originalEnd: number | undefined;
+  const normalizedEnd = index + query.length;
+  for (const character of Array.from(body)) {
+    const lowered = character.toLocaleLowerCase();
+    const nextNormalizedOffset = normalizedOffset + lowered.length;
+    const nextOriginalOffset = originalOffset + character.length;
+    if (originalStart === undefined && index < nextNormalizedOffset) {
+      originalStart = originalOffset;
+    }
+    if (originalStart !== undefined && normalizedEnd <= nextNormalizedOffset) {
+      originalEnd = nextOriginalOffset;
+      break;
+    }
+    normalizedOffset = nextNormalizedOffset;
+    originalOffset = nextOriginalOffset;
+  }
+  if (originalStart === undefined) return undefined;
+  const start = Math.max(0, originalStart - 40);
+  const end = Math.min(body.length, (originalEnd ?? body.length) + 80);
   return (start > 0 ? '…' : '') + body.slice(start, end).replace(/\s+/g, ' ') + (end < body.length ? '…' : '');
 }
 
@@ -137,13 +167,24 @@ export function searchMentionIndex(
   bodyByPath?: Map<string, string>,
 ): MentionMatch[] {
   const normalized = normalizeSearchTerm(query);
+  if (!normalized) {
+    return [...records]
+      .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.path.localeCompare(b.path))
+      .slice(0, Math.max(0, limit))
+      .map(record => ({
+        path: record.path,
+        basename: record.basename,
+        score: 1,
+        reasons: ['recent'],
+      }));
+  }
   const anchorMode = normalized.startsWith('#') || normalized.startsWith('section:')
     ? 'section'
     : normalized.startsWith('^') || normalized.startsWith('block:')
       ? 'block'
       : undefined;
   if (anchorMode) {
-    const anchorQuery = normalized.replace(/^(#|section:|block:|\^)/, '').trim();
+    const anchorQuery = normalized.replace(/^(#|section:|block:|\^)/, '').replace(/^\^+/, '').trim();
     if (!anchorQuery) return [];
     return records.flatMap((record): MentionMatch[] => {
       const values = anchorMode === 'section' ? record.headings : (record.blocks ?? []);
@@ -184,18 +225,19 @@ export function findRelatedCandidates(
   const tagIndex = new Map<string, NoteMetadataIndex[]>();
   const propertyIndex = new Map<string, NoteMetadataIndex[]>();
   for (const record of records) {
-    for (const tag of record.tags) {
+    const tags = new Set(record.tags.map(tag => normalizeSearchTerm(tag.replace(/^#/, ''))));
+    for (const tag of tags) {
       const list = tagIndex.get(tag);
       if (list) list.push(record);
       else tagIndex.set(tag, [record]);
     }
     for (const key of ['project', 't3_project', 'area']) {
-      const value = record.properties[key];
+      const value = sharedPropertyValue(record, key);
       if (!value) continue;
-      const indexKey = `${key}\0${value}`;
-      const list = propertyIndex.get(indexKey);
+      const normalizedIndexKey = `${key}\0${normalizeSearchTerm(value)}`;
+      const list = propertyIndex.get(normalizedIndexKey);
       if (list) list.push(record);
-      else propertyIndex.set(indexKey, [record]);
+      else propertyIndex.set(normalizedIndexKey, [record]);
     }
   }
 
@@ -204,9 +246,9 @@ export function findRelatedCandidates(
     for (const [path, relationPath] of frontier) {
       const current = byPath.get(path);
       if (!current) continue;
-      for (const link of current.links) {
+      for (const link of new Set(current.links)) {
         const target = byPath.get(link);
-        if (!target || target.path === startPath) continue;
+        if (!target || target.path === startPath || target.path === path) continue;
         const reasons = ['outgoing-link'];
         const relation: ContextRelation = {
           kind: 'linked',
@@ -215,11 +257,11 @@ export function findRelatedCandidates(
           path: [...relationPath, target.path],
         };
         mergeCandidate(result, target.path, hop === 1 ? 80 : 30, reasons, [...relationPath, target.path], relation);
-        if (hop < maxDepth) next.set(target.path, [...relationPath, target.path]);
+        if (hop < maxDepth) setPreferredPath(next, target.path, [...relationPath, target.path]);
       }
-      for (const link of current.backlinks ?? []) {
+      for (const link of new Set(current.backlinks ?? [])) {
         const target = byPath.get(link);
-        if (!target || target.path === startPath) continue;
+        if (!target || target.path === startPath || target.path === path) continue;
         mergeCandidate(
           result,
           target.path,
@@ -233,11 +275,15 @@ export function findRelatedCandidates(
             path: [...relationPath, target.path],
           },
         );
-        if (hop < maxDepth) next.set(target.path, [...relationPath, target.path]);
+        if (hop < maxDepth) setPreferredPath(next, target.path, [...relationPath, target.path]);
       }
-      for (const reference of current.references ?? []) {
+      const references = new Map((current.references ?? []).map(reference => [
+        `${reference.path}\0${reference.kind}\0${reference.anchor ?? ''}`,
+        reference,
+      ] as const));
+      for (const reference of references.values()) {
         const target = byPath.get(reference.path);
-        if (!target || target.path === startPath || reference.kind === 'link') continue;
+        if (!target || target.path === startPath || target.path === path || reference.kind === 'link') continue;
         mergeCandidate(
           result,
           target.path,
@@ -251,16 +297,20 @@ export function findRelatedCandidates(
             path: [...relationPath, target.path],
           },
         );
-        if (hop < maxDepth) next.set(target.path, [...relationPath, target.path]);
+        if (hop < maxDepth) setPreferredPath(next, target.path, [...relationPath, target.path]);
       }
-      for (const tag of current.tags) {
+      const tags = new Map(current.tags.map(tag => [
+        normalizeSearchTerm(tag.replace(/^#/, '')),
+        tag.replace(/^#/, ''),
+      ] as const));
+      for (const [tag, displayTag] of tags) {
         for (const candidate of tagIndex.get(tag) ?? []) {
           if (candidate.path === startPath || candidate.path === path) continue;
           mergeCandidate(
             result,
             candidate.path,
             (hop === 1 ? 40 : 18) + 3,
-            [`same-tag:#${tag.replace(/^#/, '')}`],
+            [`same-tag:#${displayTag}`],
             [...relationPath, candidate.path],
             {
               kind: 'tagged',
@@ -269,13 +319,13 @@ export function findRelatedCandidates(
               path: [...relationPath, candidate.path],
             },
           );
-          if (hop < maxDepth) next.set(candidate.path, [...relationPath, candidate.path]);
+          if (hop < maxDepth) setPreferredPath(next, candidate.path, [...relationPath, candidate.path]);
         }
       }
       for (const key of ['project', 't3_project', 'area']) {
-        const value = current.properties[key];
+        const value = sharedPropertyValue(current, key);
         if (!value) continue;
-        for (const candidate of propertyIndex.get(`${key}\0${value}`) ?? []) {
+        for (const candidate of propertyIndex.get(`${key}\0${normalizeSearchTerm(value)}`) ?? []) {
           if (candidate.path === startPath || candidate.path === path) continue;
           mergeCandidate(
             result,
@@ -290,7 +340,7 @@ export function findRelatedCandidates(
               path: [...relationPath, candidate.path],
             },
           );
-          if (hop < maxDepth) next.set(candidate.path, [...relationPath, candidate.path]);
+          if (hop < maxDepth) setPreferredPath(next, candidate.path, [...relationPath, candidate.path]);
         }
       }
     }
@@ -322,12 +372,41 @@ function mergeCandidate(
     });
     return;
   }
-  existing.score += score;
-  existing.retrievalReason = [...new Set([...existing.retrievalReason, ...reasons])];
-  if (!existing.relations.some(item => item.kind === relation.kind && item.target === relation.target)) {
+  const previousReasons = existing.retrievalReason;
+  existing.retrievalReason = [...new Set([...previousReasons, ...reasons])];
+  const sameRelation = existing.relations.some(item => item.kind === relation.kind
+    && item.target === relation.target
+    && item.path?.join('\0') === relation.path?.join('\0'));
+  const duplicateEvidence = sameRelation && (
+    reasons.some(reason => previousReasons.includes(reason))
+    || (reasons.includes('outgoing-link') && previousReasons.some(isAnchoredReferenceReason))
+    || (reasons.some(isAnchoredReferenceReason) && previousReasons.includes('outgoing-link'))
+  );
+  if (!duplicateEvidence) {
+    existing.score += score;
+  }
+  if (!sameRelation) {
     existing.relations.push(relation);
   }
-  if (relationPath.length < existing.relationPath.length) existing.relationPath = relationPath;
+  const existingPath = existing.relationPath.join('\0');
+  const candidatePath = relationPath.join('\0');
+  if (relationPath.length < existing.relationPath.length
+    || (relationPath.length === existing.relationPath.length && candidatePath < existingPath)) {
+    existing.relationPath = relationPath;
+  }
+}
+
+function isAnchoredReferenceReason(reason: string): boolean {
+  return reason.startsWith('heading-ref:') || reason.startsWith('block-ref:');
+}
+
+function setPreferredPath(
+  paths: Map<string, string[]>,
+  target: string,
+  relationPath: string[],
+): void {
+  const current = paths.get(target);
+  if (!current || relationPath.join('\0') < current.join('\0')) paths.set(target, relationPath);
 }
 
 export function collectBacklinkPaths(

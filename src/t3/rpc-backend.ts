@@ -80,6 +80,8 @@ interface ThreadSubscriptionState {
 export interface RpcConnectionIdentity {
   origin: string;
   environmentId: string;
+  serverVersion?: string;
+  orchestrationProtocolVersion?: number;
   projectId?: string;
 }
 
@@ -207,6 +209,8 @@ export class RpcBackend implements T3Backend {
     return {
       origin: this.server.origin,
       environmentId: this.server.environmentId,
+      serverVersion: this.server.serverVersion,
+      orchestrationProtocolVersion: this.server.orchestrationProtocolVersion,
       ...(this.remote && !this.resolvedProjectId ? {} : { projectId: this.resolvedProjectId }),
     };
   }
@@ -727,6 +731,7 @@ export class RpcBackend implements T3Backend {
 
   private async resyncThreadOverHttp(sub: ThreadSubscriptionState): Promise<void> {
     if (sub.resyncing) return;
+    this.markThreadUnsynchronized(sub);
     const epoch = this.connectEpoch;
     const resyncGen = ++sub.resyncGen;
     sub.resyncing = true;
@@ -809,6 +814,7 @@ export class RpcBackend implements T3Backend {
       if (chunkKind === 'event' || chunkKind === 'unknown-event') {
         sub.bufferedDuringResync.push(rawChunk);
       }
+      if (chunkKind === 'synchronized') return;
       if (sub.acc.detail) {
         const res = reduceThreadStreamItem(sub.acc, rawChunk, sub.threadId);
         if (res.detail) {
@@ -854,9 +860,24 @@ export class RpcBackend implements T3Backend {
 
   private markThreadDetailsUnsynchronized(): void {
     const store = this.options.store;
+    for (const sub of this.threadSubs.values()) {
+      if (sub.acc.detail?.synchronized) {
+        sub.acc.detail = { ...sub.acc.detail, synchronized: false };
+      }
+    }
     if (!store) return;
     for (const [threadId, detail] of store.getSnapshot().activeThreadDetails) {
       if (detail.synchronized) store.setThreadDetail(threadId, { ...detail, synchronized: false });
+    }
+  }
+
+  private markThreadUnsynchronized(sub: ThreadSubscriptionState): void {
+    if (sub.acc.detail?.synchronized) {
+      sub.acc.detail = { ...sub.acc.detail, synchronized: false };
+    }
+    const detail = this.options.store?.getSnapshot().activeThreadDetails.get(sub.threadId);
+    if (detail?.synchronized) {
+      this.options.store?.setThreadDetail(sub.threadId, { ...detail, synchronized: false });
     }
   }
 
@@ -868,7 +889,7 @@ export class RpcBackend implements T3Backend {
     }
     if (attempt >= MAX_RECONNECT_ATTEMPTS) {
       const epoch = this.connectEpoch;
-      const reason = `与${this.serverLabel()} T3 Code 服务断线且重连次数已达上限。`;
+      const reason = `与${this.serverLabel()} T3 Code 的 RPC 连接连续 ${MAX_RECONNECT_ATTEMPTS} 次未恢复。请确认 T3 Code 已完成启动后点击“重试”。`;
       this.threadSubs.clear();
       this.displayedThreads = [];
       this.options.store?.setConnection('disconnected', undefined, reason);
@@ -886,12 +907,39 @@ export class RpcBackend implements T3Backend {
   private async attemptReconnect(attempt: number): Promise<void> {
     if (this.intentionalClose || !this.server) return;
     const epoch = this.connectEpoch;
-    const transportAttempt = this.resetTransport();
+    let transportAttempt = this.transportAttemptGeneration;
     const current = () => !this.intentionalClose && this.isCurrentTransport(epoch, transportAttempt);
     try {
+      const discover = this.options.discoverFn ?? discoverLocalServer;
+      const discovered = await discover({
+        serverUrl: this.options.getSettings().serverUrl?.trim() || undefined,
+        cliPath: this.options.getSettings().cliPath,
+      });
+      if (epoch !== this.connectEpoch || this.intentionalClose) return;
+      const previous = this.server;
+      if (
+        discovered.origin !== previous.origin
+        || discovered.environmentId !== previous.environmentId
+      ) {
+        this.resetTransport(true);
+        const reason = 'T3 Code 服务身份已变化，旧会话不会自动迁移。请点击“重试”重新连接。';
+        this.options.store?.setConnection('disconnected', undefined, reason);
+        this.options.onReconnectExhausted?.(reason, epoch);
+        return;
+      }
+      this.server = discovered;
+      this.serverCapabilities = discovered.capabilities;
+      this.capabilities = toBackendCapabilities(discovered.capabilities);
+      transportAttempt = this.resetTransport();
       await this.establishTransport(true, epoch, transportAttempt);
       if (current()) {
-        this.options.store?.setConnection('connected-rpc', this.capabilities);
+        this.options.store?.setConnection(
+          'connected-rpc',
+          this.capabilities,
+          undefined,
+          this.server?.serverVersion,
+          this.server?.orchestrationProtocolVersion,
+        );
       }
     } catch {
       // Pairing can temporarily block authorization without replacing this transport.
@@ -1235,7 +1283,11 @@ export class RpcBackend implements T3Backend {
         assertCurrent();
         try {
           await input.onThreadReady(threadId);
-        } catch {
+        } catch (error) {
+          if (error instanceof LifecycleSupersededError) {
+            this.pendingCreateThreads.delete(input.commandId);
+            throw error;
+          }
           // Best-effort pre-dispatch subscription; send() attaches if stream was not opened.
         }
       }

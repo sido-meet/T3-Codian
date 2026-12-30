@@ -214,20 +214,26 @@ export function formatContextUsage(usage?: ContextUsageSnapshot): {
       detailLines: ['当前会话暂无上下文窗口用量数据'],
     };
   }
-  const pct = usage.percent !== undefined ? Math.round(usage.percent) : undefined;
+  const pct = usage.percent !== undefined && Number.isFinite(usage.percent) && usage.maxTokens !== 0
+    ? Math.round(Math.max(0, Math.min(100, usage.percent)))
+    : undefined;
   const shortLabel = pct !== undefined ? `${pct}%` : `${usage.usedTokens ?? 0}`;
   const lines: string[] = [
-    `已用 ${(usage.usedTokens ?? 0).toLocaleString('en-US')}${usage.maxTokens ? ` / ${usage.maxTokens.toLocaleString('en-US')} tokens` : ' tokens'}`,
+    `已用 ${(usage.usedTokens ?? 0).toLocaleString('en-US')}${usage.maxTokens !== undefined ? ` / ${usage.maxTokens.toLocaleString('en-US')} tokens` : ' tokens'}`,
   ];
   if (usage.inputTokens !== undefined) {
     lines.push(
       `输入 ${usage.inputTokens.toLocaleString('en-US')}${usage.cachedInputTokens !== undefined ? `（提示缓存 ${usage.cachedInputTokens.toLocaleString('en-US')}）` : ''}`,
     );
+  } else if (isNonNegativeFinite(usage.cachedInputTokens)) {
+    lines.push(`提示缓存 ${usage.cachedInputTokens.toLocaleString('en-US')}`);
   }
   if (usage.outputTokens !== undefined) {
     lines.push(
       `输出 ${usage.outputTokens.toLocaleString('en-US')}${usage.reasoningOutputTokens !== undefined ? `（思考 ${usage.reasoningOutputTokens.toLocaleString('en-US')}）` : ''}`,
     );
+  } else if (isNonNegativeFinite(usage.reasoningOutputTokens)) {
+    lines.push(`思考 ${usage.reasoningOutputTokens.toLocaleString('en-US')}`);
   }
   const hitRateLine = formatPromptCacheHitLine(usage);
   if (hitRateLine) lines.push(hitRateLine);
@@ -253,37 +259,42 @@ function isNonNegativeFinite(value: number | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-function formatPromptCacheHitPercent(
-  cached: number | undefined,
-  input: number | undefined,
-  allowRatio: boolean,
-): string | undefined {
-  if (!allowRatio || !isNonNegativeFinite(cached) || !isNonNegativeFinite(input) || input <= 0 || cached > input) {
+function formatPromptCacheHitPercent(cached: number, input: number): string | undefined {
+  if (!Number.isSafeInteger(cached) || !Number.isSafeInteger(input) || cached < 0 || input <= 0 || cached > input) {
     return undefined;
   }
-  return `${((cached / input) * 100).toFixed(2)}%`;
+  // Round to the nearest hundredth of a percent before converting back to floating point.
+  const denominator = BigInt(input);
+  const hundredths = (BigInt(cached) * 10_000n + denominator / 2n) / denominator;
+  return `${(Number(hundredths) / 100).toFixed(2)}%`;
 }
 
 function formatPromptCacheHitLine(usage: ContextUsageSnapshot): string | undefined {
   const { inputTokens, cachedInputTokens } = usage;
-  if (!isNonNegativeFinite(inputTokens) || !isNonNegativeFinite(cachedInputTokens)
-    || inputTokens <= 0 || cachedInputTokens > inputTokens) {
-    return undefined;
-  }
+  if (inputTokens === undefined || cachedInputTokens === undefined) return undefined;
+  const percent = formatPromptCacheHitPercent(cachedInputTokens, inputTokens);
+  if (percent === undefined) return undefined;
   const scope = usage.source === 'providerTurn' ? '最近一次响应 ' : '';
-  const percent = ((cachedInputTokens / inputTokens) * 100).toFixed(2);
-  return `提示缓存命中率 ${percent}%（${scope}${cachedInputTokens.toLocaleString('en-US')} / ${inputTokens.toLocaleString('en-US')} 输入 tokens）`;
+  return `提示缓存命中率 ${percent}（${scope}${cachedInputTokens.toLocaleString('en-US')} / ${inputTokens.toLocaleString('en-US')} 输入 tokens）`;
 }
 
 function formatUsageTotalParts(totals: TokenUsageTotals, allowRatio: boolean): string[] {
   const parts: string[] = [];
+  const cacheParts: string[] = [];
+  if (isNonNegativeFinite(totals.cachedInputTokens)) {
+    const percent = allowRatio && totals.inputTokens !== undefined
+      ? formatPromptCacheHitPercent(totals.cachedInputTokens, totals.inputTokens)
+      : undefined;
+    cacheParts.push(`提示缓存 ${totals.cachedInputTokens.toLocaleString('en-US')}${percent ? `，命中率 ${percent}` : ''}`);
+  }
+  if (isNonNegativeFinite(totals.cacheCreationTokens)) {
+    cacheParts.push(`缓存写入 ${totals.cacheCreationTokens.toLocaleString('en-US')}`);
+  }
   if (isNonNegativeFinite(totals.inputTokens)) {
-    const cached = isNonNegativeFinite(totals.cachedInputTokens) ? totals.cachedInputTokens : undefined;
-    const percent = formatPromptCacheHitPercent(cached, totals.inputTokens, allowRatio);
-    const cachedPart = cached !== undefined
-      ? `（提示缓存 ${cached.toLocaleString('en-US')}${percent ? `，命中率 ${percent}` : ''}）`
-      : '';
+    const cachedPart = cacheParts.length > 0 ? `（${cacheParts.join('，')}）` : '';
     parts.push(`输入 ${totals.inputTokens.toLocaleString('en-US')}${cachedPart}`);
+  } else {
+    parts.push(...cacheParts);
   }
   const reasoning = isNonNegativeFinite(totals.reasoningTokens) && totals.reasoningTokens > 0
     ? totals.reasoningTokens
@@ -303,7 +314,7 @@ function formatUsageBreakdownLine(
   totals: TokenUsageTotals,
   allowRatio: boolean,
 ): string | undefined {
-  const hasNumericField = [totals.inputTokens, totals.cachedInputTokens, totals.outputTokens, totals.reasoningTokens]
+  const hasNumericField = [totals.inputTokens, totals.cachedInputTokens, totals.outputTokens, totals.reasoningTokens, totals.cacheCreationTokens]
     .some(isNonNegativeFinite);
   if (!hasNumericField) return undefined;
   const parts = formatUsageTotalParts(totals, allowRatio);
@@ -333,7 +344,8 @@ function isDuplicateFirstTurnSession(
   return displayed(session.inputTokens) === displayed(latest.inputTokens)
     && displayed(session.cachedInputTokens) === displayed(latest.cachedInputTokens)
     && displayed(session.outputTokens) === displayed(latest.outputTokens)
-    && displayedReasoning(session.reasoningTokens) === displayedReasoning(latest.reasoningTokens);
+    && displayedReasoning(session.reasoningTokens) === displayedReasoning(latest.reasoningTokens)
+    && displayed(session.cacheCreationTokens) === displayed(latest.cacheCreationTokens);
 }
 
 /** Formats account quota windows or honest unsupported/unknown states. */

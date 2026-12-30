@@ -925,6 +925,96 @@ describe('sidebar-model context usage prompt cache and totals (BL-066)', () => {
     ]);
   });
 
+  it('shows cache writes and keeps a one-turn session line when cache writes differ', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 120,
+      usageBreakdown: {
+        latestTurn: {
+          inputTokens: 100,
+          cachedInputTokens: 40,
+          cacheCreationTokens: 5,
+          outputTokens: 20,
+          usageStatus: 'complete',
+        },
+        session: {
+          turns: 1,
+          inputTokens: 100,
+          cachedInputTokens: 40,
+          cacheCreationTokens: 7,
+          outputTokens: 20,
+        },
+      },
+    }).detailLines).toEqual([
+      '已用 120 tokens',
+      '本轮累计：输入 100（提示缓存 40，命中率 40.00%，缓存写入 5） · 输出 20',
+      '会话累计 1 轮：输入 100（提示缓存 40，命中率 40.00%，缓存写入 7） · 输出 20',
+    ]);
+  });
+
+  it('rounds prompt-cache percentages from exact token counts at half-cent boundaries', () => {
+    expect(hitLineFor(20_000, 3, 'providerTurn')).toBe('提示缓存命中率 0.02%（最近一次响应 3 / 20,000 输入 tokens）');
+    expect(hitLineFor(20_000, 201, 'providerTurn')).toBe('提示缓存命中率 1.01%（最近一次响应 201 / 20,000 输入 tokens）');
+    expect(hitLineFor(16_000, 12, 'providerTurn')).toBe('提示缓存命中率 0.08%（最近一次响应 12 / 16,000 输入 tokens）');
+  });
+
+  it('rounds the same cache ratio consistently for response, turn and session', () => {
+    const counts = { inputTokens: 20_000, cachedInputTokens: 3 };
+    expect(formatContextUsage({
+      ...available,
+      ...counts,
+      usageBreakdown: {
+        latestTurn: { ...counts, outputTokens: 1, usageStatus: 'complete' },
+        session: { turns: 2, inputTokens: 40_000, cachedInputTokens: 6, outputTokens: 2 },
+      },
+    }).detailLines.slice(-3)).toEqual([
+      '提示缓存命中率 0.02%（3 / 20,000 输入 tokens）',
+      '本轮累计：输入 20,000（提示缓存 3，命中率 0.02%） · 输出 1',
+      '会话累计 2 轮：输入 40,000（提示缓存 6，命中率 0.02%） · 输出 2',
+    ]);
+  });
+
+  it('avoids rounding a cache rate up when scaling large exact counters crosses the half-way mark', () => {
+    expect(hitLineFor(Number.MAX_SAFE_INTEGER, 8_106_929_689_229_628)).toContain('命中率 90.00%');
+  });
+
+  it('retains known cache counts in partial reports without inventing an input denominator', () => {
+    expect(formatContextUsage({
+      ...available,
+      usageBreakdown: {
+        latestTurn: { usageStatus: 'partial', cachedInputTokens: 0, cacheCreationTokens: 3 },
+        session: { turns: 2, cachedInputTokens: 40 },
+      },
+    }).detailLines).toEqual([
+      '已用 100 tokens',
+      '本轮累计（部分上报）：提示缓存 0 · 缓存写入 3',
+      '会话累计 2 轮：提示缓存 40',
+    ]);
+  });
+
+  it('shows response cache and reasoning counts when the corresponding totals are missing', () => {
+    expect(formatContextUsage({
+      ...available, cachedInputTokens: 15, reasoningOutputTokens: 0,
+    }).detailLines).toEqual(['已用 100 tokens', '提示缓存 15', '思考 0']);
+  });
+
+  it('keeps an explicitly reported zero context limit visible in the usage line', () => {
+    expect(formatContextUsage({
+      status: 'available',
+      usedTokens: 0,
+      maxTokens: 0,
+    }).detailLines).toEqual(['已用 0 / 0 tokens']);
+  });
+
+  it('omits invalid or zero-denominator gauge percentages and keeps the known token count', () => {
+    for (const reading of [{ percent: NaN }, { percent: Infinity }, { percent: 50, maxTokens: 0 }]) {
+      const usage = formatContextUsage({ ...available, ...reading });
+      expect(usage.shortLabel).toBe('100');
+      expect(usage).not.toHaveProperty('percent');
+    }
+    expect(formatContextUsage({ ...available, percent: 103 })).toMatchObject({ shortLabel: '100%', percent: 100 });
+  });
+
   it('includes positive reasoning, omits zero, and labels non-complete statuses', () => {
     expect(formatContextUsage({
       status: 'available',
