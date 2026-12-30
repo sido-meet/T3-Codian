@@ -1,6 +1,14 @@
 # Obsidian T3 Code 项目状态
 
-## 2026-12-30　0.4.2 发布候选：100 项问题闭环与真机评测
+## 2026-12-30　0.4.2 发布与核心原则沉淀
+
+- **发布**　PR #127 已合并到 `main`，合并提交为 `e072d91`。`0.4.2` tag 已推送，GitHub Release 已生成。
+- **资产核对**　Release 的 `main.js`、`manifest.json`、`styles.css` 均返回 HTTP 200，大小分别为 292,518 B、346 B、56,403 B，下载资产与本地构建产物 SHA-256 一致。插件 manifest 版本为 `0.4.2`。
+- **CI**　PR #127 的 `validate (ubuntu-latest)`、`validate (windows-latest)` 和 `secret-scan` 均通过，无未解决审查线程。
+- **核心原则**　新增 [CORE_PRINCIPLES.md](CORE_PRINCIPLES.md)，将上下文显式可检查、生命周期分层、异步新鲜度、不可信数据边界、写入审批、事实型诊断、生产路径评测、兼容性和发布证据链固化为工程判断标准。
+- **路线图**　新增 [ROADMAP.md](ROADMAP.md)，下一阶段优先建设 Context Contract Matrix、freshness tracing、Obsidian 原生知识工作流、安全出口统一、协议兼容矩阵和 Release workflow 门禁。
+
+## 2026-12-30　0.4.2 发布候选（发布前记录）：100 项问题闭环与真机评测
 
 - **状态**　`0.4.2` 发布候选已在 feat/context-injection-eval-round-1 完成，待提交、推送、PR 检查、合并和 tag 发布。正式 Obsidian Vault 未访问，所有桌面操作均在 .autonomous-dev/test-vault-round2 隔离库中完成。
 - **Issue 台账**　docs/ux-audit/context-injection-issue-ledger.md 已记录 **100** 个独立跟踪、可复现并完成修复的产品契约/入口问题。新增 36 项均对应独立红绿测试和源码证据。该数量是行级契约计数，不宣称 100 个互不共享底层 helper 的根因，入口和回归契约不同的共享 helper 变体会保留为独立条目。
