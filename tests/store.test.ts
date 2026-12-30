@@ -55,6 +55,18 @@ describe('T3Store', () => {
     unsub();
     store.setThreads([{ threadId: 't1', title: 'T1', status: 'idle' }]);
     expect(listener).toHaveBeenCalledTimes(1);
+
+    store.setConnection('connected-rpc', { ...DISCONNECTED_RPC_CAPABILITIES, mode: 'rpc' }, undefined, '0.1.19-nightly.20261228.6952');
+    expect(store.getSnapshot().connectionServerVersion).toBe('0.1.19-nightly.20261228.6952');
+  });
+
+  it('clears runtime diagnostics when the connection is no longer active', () => {
+    const store = new T3Store();
+    store.setConnection('connected-rpc', { ...DISCONNECTED_RPC_CAPABILITIES, mode: 'rpc' }, undefined, '0.1.19');
+    expect(store.getSnapshot().connectionServerVersion).toBe('0.1.19');
+
+    store.setConnection('disconnected', undefined, 'offline');
+    expect(store.getSnapshot().connectionServerVersion).toBeUndefined();
   });
 
   it('tracks active thread details and pending dispatches independently and supports reset', () => {

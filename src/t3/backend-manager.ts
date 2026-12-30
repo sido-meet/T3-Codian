@@ -116,7 +116,14 @@ export class T3BackendManager {
     this.assertCurrentGeneration(generation);
     this.store.setProviders(providers);
     this.store.setThreads(threads);
-    this.store.setConnection('connected-rpc', caps);
+    const identity = this.rpcBackend.getConnectionIdentity?.();
+    this.store.setConnection(
+      'connected-rpc',
+      caps,
+      undefined,
+      identity?.serverVersion,
+      identity?.orchestrationProtocolVersion,
+    );
     return caps;
   }
 

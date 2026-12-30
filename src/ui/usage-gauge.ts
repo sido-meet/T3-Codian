@@ -17,8 +17,9 @@ const gauges = new WeakMap<HTMLCanvasElement, GaugeState>();
 
 /** Paint the same angular scale at every fill level, including the rounded tips. */
 export function updateUsageGauge(canvas: HTMLCanvasElement, percent?: number): void {
-  const target = Math.max(0, Math.min(100, percent ?? 0));
-  const label = percent === undefined ? 'unknown' : String(target);
+  const hasReading = percent !== undefined && Number.isFinite(percent);
+  const target = hasReading ? Math.max(0, Math.min(100, percent)) : 0;
+  const label = hasReading ? String(target) : 'unknown';
   if (canvas.getAttribute('data-percent') === label) return;
   canvas.setAttribute('data-percent', label);
   const ctx = canvas.getContext?.('2d');
@@ -56,7 +57,7 @@ export function updateUsageGauge(canvas: HTMLCanvasElement, percent?: number): v
 
   const from = state.value;
   const canAnimate = !canvas.ownerDocument.hidden
-    && percent !== undefined
+    && hasReading
     && from !== target
     && !win.matchMedia('(prefers-reduced-motion: reduce)').matches;
 

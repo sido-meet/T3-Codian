@@ -7,6 +7,7 @@ import {
   collectHistoryReplies,
   filterHistoryReplies,
 } from '../src/ui/history-replies';
+import { sanitizeMarkdownForInsertion } from '../src/ui/markdown';
 
 function thread(overrides: Partial<CliThread> = {}): CliThread {
   return {
@@ -32,6 +33,33 @@ function msg(id: string, role: Message['role'], text: string): Message {
 }
 
 describe('history replies module', () => {
+  it('offers a streaming reply for insertion only after it is complete', () => {
+    const partial = { ...msg('m2', 'assistant', 'Draft'), streaming: true };
+    const messages = new Map([['th-1', [msg('m1', 'assistant', 'Earlier'), msg('q', 'user', 'Question'), partial]]]);
+
+    expect(collectHistoryReplies([thread()], messages).map(item => item.text)).toEqual(['Earlier']);
+    partial.streaming = false;
+    partial.text = 'Draft complete';
+    expect(collectHistoryReplies([thread()], messages).map(item => item.text)).toEqual(['Draft complete', 'Earlier']);
+  });
+
+  it('keeps significant Markdown whitespace for history copy and insertion', () => {
+    const text = '    code\n    next  \n';
+    const messages = new Map([['th-1', [msg('a', 'assistant', text), msg('b', 'assistant', ' \n\t')]]]);
+    const items = collectHistoryReplies([thread()], messages);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ text, charCount: text.length, excerpt: 'code next' });
+    expect(sanitizeMarkdownForInsertion(items[0].text).text).toBe(text);
+  });
+
+  it('applies the history insertion limit to the full reply including indentation', () => {
+    const text = '    ' + 'x'.repeat(39_997);
+    const [item] = collectHistoryReplies([thread()], new Map([['th-1', [msg('a', 'assistant', text)]]]));
+
+    expect(sanitizeMarkdownForInsertion(item.text).inertFallback).toBe(true);
+  });
+
   it('builds compact single-line excerpts capped at the configured length', () => {
     expect(buildReplyExcerpt('  hello\n\n  world  ')).toBe('hello world');
     const long = 'a'.repeat(MAX_EXCERPT_CHARS + 40);

@@ -40,6 +40,7 @@ class FakeEvent {
   metaKey = false;
   altKey = false;
   isComposing = false;
+  data: string | null = null;
   button = 0;
   detail = 0;
   target: unknown;
@@ -548,6 +549,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     mdView.editor.getValue = () => '# Hello\nBody';
     const vault = {
       adapter: new AdapterCtor(vaultDir),
+      on: () => ({}),
       getMarkdownFiles: () => [],
       cachedRead: async () => '',
       getAbstractFileByPath: (path: string): unknown =>
@@ -583,7 +585,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       const snapshot = sanitizeSessionSnapshot(raw, key);
       if (snapshot) sessionSnapshots.set(key, snapshot);
     });
-    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot, manifest: { id: 't-three-codian' } } as unknown as ObsidianT3CodePlugin;
+    const plugin = { settings, updateSettings, app, getSessionSnapshot, saveSessionSnapshot, manifest: { id: 't-three-codian', version: '0.4.1' } } as unknown as ObsidianT3CodePlugin;
     const defaultRpc = {
       mode: 'rpc' as const,
       connect: vi.fn(async () => ({
@@ -946,6 +948,87 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await view.onClose();
   });
 
+  it('keeps the expanded context inspector and its focused summary across live usage refreshes', async () => {
+    const { view, root, doc } = setupView({ includeNote: true });
+    await view.onOpen();
+    await waitReady(view);
+    root.querySelector('.t3c-usage-chip')!.click();
+    const panel = root.querySelector('.t3c-usage-popover')!;
+    const details = panel.querySelector('details')! as FakeElement & { open: boolean };
+    details.open = true;
+    details.querySelector('summary')!.focus();
+    (view as unknown as { renderUsagePopover(): void }).renderUsagePopover();
+    expect((panel.querySelector('details') as FakeElement & { open: boolean }).open).toBe(true);
+    expect(doc.activeElement === panel.querySelector('summary')).toBe(true);
+    await view.onClose();
+  });
+
+  it('allows keyboard mode selection and returns focus to the mode trigger on Escape', async () => {
+    const { view, root, doc } = setupView({ includeNote: true });
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { rebuildContextPack(): Promise<unknown> }).rebuildContextPack();
+    root.querySelector('.t3c-usage-chip')!.click();
+    root.querySelector('.t3c-context-mode-btn')!.click();
+    const items = root.querySelectorAll('.t3c-context-mode-item');
+    const current = items.findIndex(el => el.getAttribute('aria-checked') === 'true');
+    expect(doc.activeElement === items[current]).toBe(true);
+    items[current].dispatchEvent(new FakeEvent('keydown', { key: 'ArrowDown' }));
+    expect(doc.activeElement === items[(current + 1) % items.length]).toBe(true);
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(doc.activeElement === root.querySelector('.t3c-context-mode-btn')).toBe(true);
+    expect(root.querySelector('.t3c-usage-popover')?.hidden).toBe(false);
+    await view.onClose();
+  });
+
+  it('does not reopen a nested context menu or intercept Escape after its dialog closes', async () => {
+    const { view, root, doc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { rebuildContextPack(): Promise<unknown> }).rebuildContextPack();
+    const chip = root.querySelector('.t3c-usage-chip')!;
+    chip.click();
+    root.querySelector('.t3c-context-mode-btn')!.click();
+    chip.click();
+    const escape = new FakeEvent('keydown', { key: 'Escape' });
+    doc.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    chip.click();
+    expect(root.querySelector('.t3c-context-mode-menu')).toBeNull();
+    await view.onClose();
+  });
+
+  it('closes the context mode menu on an outside pointer event without a DOM type error', async () => {
+    const { view, root, doc } = setupView({ includeNote: true });
+    await view.onOpen();
+    await waitReady(view);
+    await (view as unknown as { rebuildContextPack(): Promise<unknown> }).rebuildContextPack();
+    root.querySelector('.t3c-usage-chip')!.click();
+    root.querySelector('.t3c-context-mode-btn')!.click();
+    expect(root.querySelector('.t3c-context-mode-menu')).not.toBeNull();
+
+    const outsideTarget = { closest: () => null } as unknown as Node;
+    expect(() => doc.dispatchEvent(new FakeEvent('pointerdown', { target: outsideTarget }))).not.toThrow();
+    expect(root.querySelector('.t3c-context-mode-menu')).toBeNull();
+    await view.onClose();
+  });
+
+  it('opens the warning target even if the usage dialog was already open', async () => {
+    const { view, root, doc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    root.querySelector('.t3c-usage-chip')!.click();
+    const alert = root.querySelector('.t3c-context-alert')!;
+    alert.hidden = false;
+    alert.click();
+    const panel = root.querySelector('.t3c-usage-popover')!;
+    expect(panel.hidden).toBe(false);
+    expect((panel.querySelector('details') as FakeElement & { open: boolean }).open).toBe(true);
+    doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(doc.activeElement === alert).toBe(true);
+    await view.onClose();
+  });
+
   it('references paths, removes selection independently and pauses pinned references', async () => {
     const { view, root, app, doc } = setupView({ includeNote: true });
     const editorView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
@@ -989,6 +1072,26 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelector('.t3c-context-item-remove')!.click();
     expect((await state.rebuildContextPack()).items).toEqual([]);
     expect(root.querySelector('.t3c-note-footer')?.getAttribute('aria-pressed')).toBe('false');
+    await view.onClose();
+  });
+
+  it('keeps the active note path-only when no selection is present', async () => {
+    const { view, app } = setupView({ includeNote: true });
+    const activeView = app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView;
+    const file = activeView.file!;
+    (app.vault as unknown as {
+      getMarkdownFiles: () => unknown[];
+    }).getMarkdownFiles = () => [file];
+
+    await view.onOpen();
+    await waitReady(view);
+    const pack = await (view as unknown as { rebuildContextPack: () => Promise<{ items: Array<{ content: string }> }> }).rebuildContextPack();
+
+    expect(pack.items[0]).toMatchObject({
+      ref: { kind: 'note', path: file.path },
+      content: '',
+      retrievalReason: ['active-note', 'path-only'],
+    });
     await view.onClose();
   });
 
@@ -1103,8 +1206,35 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(draft.value).toBe('Tab 1 draft');
     root.querySelectorAll('.t3c-tab-badge')[1]!.querySelector('.t3c-tab-badge-select')!.click();
     root.querySelectorAll('.t3c-tab-badge').find(b => b.hasClass('is-expanded'))!.querySelector('.t3c-tab-badge-close')!.click();
+    await flush();
     expect(root.querySelectorAll('.t3c-tab-badge')).toHaveLength(1);
     expect(draft.value).toBe('Tab 1 draft');
+
+    await view.onClose();
+  });
+
+  it('does not silently discard an unsent draft when closing a tab', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const addBtn = root.querySelector('[aria-label="新开标签页"]')!;
+    addBtn.click();
+    await flush();
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '需要保留的草稿';
+    draft.dispatchEvent(new FakeEvent('input'));
+    confirmMocks.confirmWithModal.mockResolvedValueOnce(false);
+
+    root.querySelectorAll('.t3c-tab-badge')[1]!.querySelector('.t3c-tab-badge-close')!.click();
+    await flush();
+
+    expect(confirmMocks.confirmWithModal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      title: '关闭未发送标签',
+    }));
+    expect(root.querySelectorAll('.t3c-tab-badge')).toHaveLength(2);
+    expect(draft.value).toBe('需要保留的草稿');
 
     await view.onClose();
   });
@@ -1926,6 +2056,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
     root.querySelector('.t3c-banner-actions')!.querySelector('button')!.click();
     await waitUntil(() => root.querySelector('.t3c-banner')?.hidden === true);
     expect(draft.value).toBe('');
+    expect((view as unknown as { activeTab: { uncertainAnchoredRefs?: unknown } }).activeTab.uncertainAnchoredRefs).toBeUndefined();
 
     await view.onClose();
   });
@@ -2002,6 +2133,518 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(secondPayload.items).toHaveLength(1);
     expect(secondPayload.items[0]).toEqual(expect.objectContaining({ kind: 'note', path: '00-Inbox/note.md' }));
 
+    await view.onClose();
+  });
+
+  it('clears explicit heading and block references after the turn is dispatched', async () => {
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app, defaultRpc } = setupView();
+    const capturedTexts: string[] = [];
+    const file = { path: 'Notes/Reference.md', name: 'Reference.md', basename: 'Reference', extension: 'md', stat: { mtime: 1, size: 10 } };
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [file];
+    (app.vault as unknown as { getAbstractFileByPath: (path: string) => unknown }).getAbstractFileByPath = path =>
+      path === file.path ? file : null;
+    (app as unknown as { metadataCache: { getFileCache: (target: unknown) => unknown } }).metadataCache = {
+      getFileCache: () => ({
+        headings: [{ heading: 'Method', level: 1, position: { start: { offset: 0 }, end: { offset: 8 } } }],
+      }),
+    };
+    (defaultRpc.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (input: { text: string }) => {
+      capturedTexts.push(input.text);
+      return { threadId: 'th-ref' };
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      activeTab: { anchoredRefs: Array<{ path: string; kind: 'section' | 'block'; anchor: string }> };
+      send: () => Promise<void>;
+    };
+    state.activeTab.anchoredRefs = [{ path: file.path, kind: 'section', anchor: 'Method' }];
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '解释这个章节';
+    draft.dispatchEvent(new FakeEvent('input'));
+    await state.send();
+
+    const payload = parseContextEnvelope(capturedTexts[0]!);
+    expect(payload.items[0]).toMatchObject({
+      kind: 'section',
+      path: file.path,
+      chars: 0,
+    });
+    expect(state.activeTab.anchoredRefs).toEqual([]);
+    await view.onClose();
+  });
+
+
+  it('does not dispatch a stale draft when the composer changes during Context Pack construction', async () => {
+    const { view, root, defaultRpc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    let release!: () => void;
+    vi.spyOn(view as unknown as { rebuildContextPack: () => Promise<unknown> }, 'rebuildContextPack')
+      .mockImplementation(() => new Promise(resolve => {
+        release = () => resolve({
+          prompt: 'first prompt',
+          mode: 'explicit',
+          scope: {},
+          budget: 8000,
+          estimatedTokens: 0,
+          items: [],
+          truncatedCount: 0,
+          omittedCount: 0,
+          unavailableCount: 0,
+        });
+      }));
+
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'first prompt';
+    draft.dispatchEvent(new FakeEvent('input'));
+    const sending = (view as unknown as { send: () => Promise<void> }).send();
+    draft.value = 'second prompt';
+    draft.dispatchEvent(new FakeEvent('input'));
+    release();
+    await sending;
+
+    expect(defaultRpc.sendMessage).not.toHaveBeenCalled();
+    expect(draft.value).toBe('second prompt');
+    await view.onClose();
+  });
+
+  it('does not dispatch a Context Pack after a source is removed during vault path resolution', async () => {
+    const { view, root, defaultRpc } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const file = { path: 'Notes/Removed-after-build.md', name: 'Removed-after-build.md', basename: 'Removed-after-build', extension: 'md' };
+    const state = view as unknown as {
+      activeTab: {
+        notes: unknown[];
+        contextPack?: unknown;
+        busy: boolean;
+        runStartedAt?: number;
+      };
+      send: () => Promise<void>;
+      rebuildContextPack: () => Promise<unknown>;
+      removeContextItem: (item: unknown) => void;
+      resolveVaultPath: () => Promise<string>;
+    };
+    state.activeTab.notes = [file];
+    const item = {
+      ref: { kind: 'attachment', path: file.path },
+      content: '',
+      retrievalReason: ['explicit-attachment', 'path-only'],
+      relations: [],
+      trust: 'vault',
+      chars: 0,
+      originalChars: 0,
+      estimatedTokens: 0,
+      truncated: false,
+      omitted: false,
+      unavailable: false,
+      status: 'included',
+    };
+    const pack = {
+      prompt: '发送前移除引用',
+      mode: 'explicit',
+      scope: {},
+      budget: 8000,
+      estimatedTokens: 0,
+      items: [item],
+      truncatedCount: 0,
+      omittedCount: 0,
+      unavailableCount: 0,
+    };
+    state.activeTab.contextPack = pack;
+    vi.spyOn(state, 'rebuildContextPack').mockResolvedValue(pack);
+
+    let release!: () => void;
+    vi.spyOn(state, 'resolveVaultPath').mockImplementation(() => new Promise(resolve => {
+      release = () => resolve('E:\\Vault');
+    }));
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '发送前移除引用';
+    draft.dispatchEvent(new FakeEvent('input'));
+
+    const sending = state.send();
+    await waitUntil(() => Boolean(release));
+    state.removeContextItem(item);
+    release();
+    await sending;
+
+    expect(defaultRpc.sendMessage).not.toHaveBeenCalled();
+    expect(state.activeTab.notes).toEqual([]);
+    expect(state.activeTab.busy).toBe(false);
+    expect(state.activeTab.runStartedAt).toBeUndefined();
+    expect(root.querySelector('.t3c-send-btn')!.disabled).toBe(false);
+    expect(draft.value).toBe('发送前移除引用');
+    await view.onClose();
+  });
+
+  it('keeps a valid send alive during an identical scheduled inspector rebuild', async () => {
+    const { view, root, defaultRpc } = setupView({ includeNote: true });
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      send(): Promise<void>;
+      rebuildContextPack(): Promise<unknown>;
+      resolveVaultPath(): Promise<string>;
+    };
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'same context';
+    draft.dispatchEvent(new FakeEvent('input'));
+    vi.spyOn(state, 'resolveVaultPath').mockImplementationOnce(async () => {
+      await state.rebuildContextPack();
+      return vaultDir;
+    });
+    await state.send();
+    expect(defaultRpc.sendMessage).toHaveBeenCalledTimes(1);
+    await view.onClose();
+  });
+
+  it('blocks a changed editor selection before the debounced refresh runs', async () => {
+    const { view, app, doc, root, defaultRpc } = setupView({ includeNote: true });
+    const editor = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView).editor;
+    let selected = 'previous selection';
+    editor.getSelection = () => selected;
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as { send(): Promise<void>; resolveVaultPath(): Promise<string> };
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'explain selection';
+    draft.dispatchEvent(new FakeEvent('input'));
+    vi.spyOn(state, 'resolveVaultPath').mockImplementationOnce(async () => {
+      selected = 'current selection';
+      doc.dispatchEvent(new FakeEvent('selectionchange'));
+      return vaultDir;
+    });
+    await state.send();
+    expect(defaultRpc.sendMessage).not.toHaveBeenCalled();
+    expect(draft.value).toBe('explain selection');
+    await state.send();
+    expect(vi.mocked(defaultRpc.sendMessage).mock.calls[0]?.[0].text).toContain('current selection');
+    await view.onClose();
+  });
+
+  it('cancels an obsolete Context Pack while the created thread is subscribing', async () => {
+    const { view, root, defaultRpc } = setupView({ includeNote: true });
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      send(): Promise<void>;
+      attachThreadStream(): Promise<void>;
+      activeTab: { threadId?: string; busy: boolean };
+    };
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = 'explain this note';
+    draft.dispatchEvent(new FakeEvent('input'));
+    vi.spyOn(state, 'attachThreadStream').mockImplementationOnce(async () => {
+      root.querySelector('.t3c-note-footer')!.click();
+    });
+    const dispatched: string[] = [];
+    vi.mocked(defaultRpc.sendMessage).mockImplementationOnce(async input => {
+      await input.onThreadReady?.('newly-created');
+      dispatched.push(input.text);
+      return { threadId: 'newly-created' };
+    });
+    await state.send();
+    expect(dispatched).toEqual([]);
+    expect(state.activeTab.threadId).toBe('newly-created');
+    expect(state.activeTab.busy).toBe(false);
+    expect(draft.value).toBe('explain this note');
+    await view.onClose();
+  });
+
+  it('invalidates an in-flight build immediately when a referenced file is deleted', async () => {
+    const { view, root, app, defaultRpc } = setupView();
+    const file = { path: 'Before.md', name: 'Before.md', extension: 'md' };
+    let onDelete!: (file: { path: string }) => void;
+    (app.vault as unknown as { on: (name: string, cb: typeof onDelete) => unknown }).on = (name, cb) => {
+      if (name === 'delete') onDelete = cb;
+      return {};
+    };
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      activeTab: { notes: unknown[] };
+      collectContextSources(): Promise<unknown[]>;
+      send(): Promise<void>;
+    };
+    state.activeTab.notes = [file];
+    root.querySelector('.t3c-textarea')!.value = 'before delete';
+    vi.spyOn(state, 'collectContextSources').mockImplementationOnce(async () => {
+      onDelete(file);
+      return [{ ref: { kind: 'attachment', path: file.path }, content: '', retrievalReason: ['path-only'] }];
+    });
+    await state.send();
+    expect(defaultRpc.sendMessage).not.toHaveBeenCalled();
+    await view.onClose();
+  });
+
+  it('invalidates an in-flight Context Pack when an attachment chip is removed', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const file = { path: 'Notes/Stale.md', name: 'Stale.md', basename: 'Stale', extension: 'md', stat: { mtime: 1, size: 10 } };
+    const state = view as unknown as {
+      activeTab: { notes: unknown[]; contextPack?: unknown };
+      collectContextSources: () => Promise<unknown[]>;
+      rebuildContextPack: () => Promise<unknown>;
+      renderAttachments: () => void;
+    };
+    state.activeTab.notes = [file];
+    state.activeTab.contextPack = {
+      prompt: '', mode: 'explicit', scope: {}, budget: 8000, estimatedTokens: 0,
+      items: [{ ref: { kind: 'attachment', path: file.path }, content: '', retrievalReason: ['explicit-attachment'], relations: [], trust: 'vault', chars: 0, originalChars: 0, estimatedTokens: 0, truncated: false, omitted: false, unavailable: false, status: 'included' }],
+      truncatedCount: 0, omittedCount: 0, unavailableCount: 0,
+    };
+    state.renderAttachments();
+
+    let release!: () => void;
+    vi.spyOn(state, 'collectContextSources').mockImplementation(() => new Promise(resolve => {
+      release = () => resolve([{
+        ref: { kind: 'attachment', path: file.path },
+        content: 'stale content',
+        retrievalReason: ['explicit-attachment'],
+        relations: [],
+        trust: 'vault',
+      }]);
+    }));
+
+    const building = state.rebuildContextPack();
+    root.querySelector('.t3c-context-chip')!.click();
+    release();
+
+    expect(await building).toBeUndefined();
+    expect(state.activeTab.notes).toEqual([]);
+    await view.onClose();
+  });
+
+  it('refreshes visible Related context after a Vault note is modified', async () => {
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const { view, app } = setupView({ includeNote: true });
+    const modifyListeners = new Set<(file: { path: string; extension: string }) => void>();
+    (app.vault as unknown as {
+      on: (event: string, callback: (file: { path: string; extension: string }) => void) => unknown;
+    }).on = vi.fn((event, callback) => {
+      if (event === 'modify') modifyListeners.add(callback);
+      return {};
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      activeTab: { contextMode: string; includeCurrentNote: boolean; contextDirty: boolean };
+    };
+    state.activeTab.contextMode = 'related';
+    state.activeTab.includeCurrentNote = true;
+    const refresh = vi.spyOn(view as unknown as { scheduleContextRefresh: () => void }, 'scheduleContextRefresh');
+
+    for (const listener of modifyListeners) listener({ path: 'Related/changed.md', extension: 'md' });
+
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(state.activeTab.contextDirty).toBe(true);
+    await view.onClose();
+  });
+
+  it('refreshes Related context when a related note metadata cache entry changes', async () => {
+    const { view, app } = setupView({ includeNote: true });
+    const changedListeners = new Set<(file: { path: string }) => void>();
+    (app as unknown as {
+      metadataCache: {
+        on: (event: string, callback: (file: { path: string }) => void) => unknown;
+      };
+    }).metadataCache = {
+      on: vi.fn((event, callback) => {
+        if (event === 'changed') changedListeners.add(callback);
+        return {};
+      }),
+    };
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      activeTab: { contextMode: string; includeCurrentNote: boolean; contextDirty: boolean };
+    };
+    state.activeTab.contextMode = 'related';
+    state.activeTab.includeCurrentNote = true;
+    state.activeTab.contextDirty = false;
+    const refresh = vi.spyOn(view as unknown as { scheduleContextRefresh: () => void }, 'scheduleContextRefresh');
+
+    for (const listener of changedListeners) listener({ path: 'Related/metadata-only.md' });
+
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(state.activeTab.contextDirty).toBe(true);
+    await view.onClose();
+  });
+
+  it('refreshes explicit context after a Vault note is deleted or renamed', async () => {
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const { view, app } = setupView({ includeNote: false });
+    const listeners = new Map<string, Set<(...args: Array<{ path: string; extension?: string } | string>) => void>>();
+    (app.vault as unknown as {
+      on: (event: string, callback: (...args: Array<{ path: string; extension?: string } | string>) => void) => unknown;
+    }).on = vi.fn((event, callback) => {
+      const set = listeners.get(event) ?? new Set();
+      set.add(callback);
+      listeners.set(event, set);
+      return {};
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      activeTab: {
+        notes: Array<{ path: string }>;
+        contextDirty: boolean;
+      };
+    };
+    state.activeTab.notes = [{ path: 'Notes/removed.md' }];
+    state.activeTab.contextDirty = false;
+    const refresh = vi.spyOn(view as unknown as { scheduleContextRefresh: () => void }, 'scheduleContextRefresh');
+
+    for (const callback of listeners.get('delete') ?? []) callback({ path: 'Notes/removed.md', extension: 'md' });
+    for (const callback of listeners.get('rename') ?? []) callback(
+      { path: 'Notes/new.md', extension: 'md' },
+      'Notes/removed.md',
+    );
+
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(state.activeTab.contextDirty).toBe(true);
+    await view.onClose();
+  });
+
+  it('refreshes a follow binding when the current note project metadata changes', async () => {
+    const { view, app } = setupView();
+    const file = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView).file!;
+    let projectId = 'project-old';
+    let metadataChanged!: (changedFile: { path: string }) => void;
+    (app as unknown as { metadataCache: {
+      getFileCache: () => { frontmatter: { project: string } };
+      on: (event: string, callback: (changedFile: { path: string }) => void) => unknown;
+    } }).metadataCache = {
+      getFileCache: () => ({ frontmatter: { project: projectId } }),
+      on: (event, callback) => {
+        if (event === 'changed') metadataChanged = callback;
+        return {};
+      },
+    };
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      activeTab: {
+        knowledgeBinding: { mode: string; notePath?: string; projectId?: string; projectEntryPath?: string };
+        contextDirty: boolean;
+      };
+    };
+    state.activeTab.knowledgeBinding = {
+      mode: 'follow',
+      notePath: file.path,
+      projectId: 'project-old',
+      projectEntryPath: file.path,
+    };
+    state.activeTab.contextDirty = false;
+    const refresh = vi.spyOn(view as unknown as { scheduleContextRefresh: () => void }, 'scheduleContextRefresh');
+    refresh.mockClear();
+
+    projectId = 'project-new';
+    metadataChanged(file);
+
+    expect(state.activeTab.knowledgeBinding).toMatchObject({
+      mode: 'follow',
+      notePath: file.path,
+      projectId: 'project-new',
+      projectEntryPath: file.path,
+    });
+    expect(state.activeTab.contextDirty).toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+    await view.onClose();
+  });
+
+  it('bumps the context build sequence when restoring a saved knowledge binding', async () => {
+    const { view } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      plugin: { getKnowledgeSessions: () => unknown[] };
+      activeTab: { knowledgeBinding: { mode: string }; contextDirty: boolean; contextBuildSeq: number };
+      restoreKnowledgeBindingForThread: (tab: unknown, thread: CliThread) => void;
+      scheduleContextRefresh: () => void;
+    };
+    state.plugin.getKnowledgeSessions = () => [{
+      threadId: 'th-restore-binding',
+      bindingMode: 'pinned',
+      notePath: 'Notes/Research.md',
+      taskTitle: '恢复研究会话',
+    }];
+    state.activeTab.knowledgeBinding = { mode: 'none' };
+    state.activeTab.contextDirty = false;
+    state.activeTab.contextBuildSeq = 41;
+    const refresh = vi.spyOn(state, 'scheduleContextRefresh');
+
+    state.restoreKnowledgeBindingForThread(state.activeTab, makeThread({ threadId: 'th-restore-binding' }));
+
+    expect(state.activeTab.knowledgeBinding).toMatchObject({ mode: 'pinned', notePath: 'Notes/Research.md' });
+    expect(state.activeTab.contextDirty).toBe(true);
+    expect(state.activeTab.contextBuildSeq).toBe(42);
+    expect(refresh).toHaveBeenCalledOnce();
+    await view.onClose();
+  });
+
+  it('does not send the local Vault absolute path inside the Context Pack envelope', async () => {
+    const capturedTexts: string[] = [];
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app, defaultRpc } = setupView({ includeNote: true });
+    const activeFile = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView).file!;
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [activeFile];
+    (app.vault as unknown as { cachedRead: (target: unknown) => Promise<string> }).cachedRead = async () => '# Hello\nBody';
+    const vaultDir = (app.vault.adapter as unknown as { getBasePath: () => string }).getBasePath();
+    (defaultRpc.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (input: { text: string }) => {
+      capturedTexts.push(input.text);
+      return { threadId: 'th-scope' };
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = '检查上下文范围';
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => capturedTexts.length === 1);
+
+    expect(capturedTexts[0]).not.toContain(vaultDir);
+    await view.onClose();
+  });
+
+  it('preserves leading, trailing, and newline whitespace in the dispatched prompt', async () => {
+    const capturedTexts: string[] = [];
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const { view, root, app, defaultRpc } = setupView({ includeNote: true });
+    const activeFile = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit)!.view as MarkdownView).file!;
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [activeFile];
+    (app.vault as unknown as { cachedRead: (target: unknown) => Promise<string> }).cachedRead = async () => '# Hello\nBody';
+    (defaultRpc.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (input: { text: string }) => {
+      capturedTexts.push(input.text);
+      return { threadId: 'th-whitespace' };
+    });
+
+    await view.onOpen();
+    await waitReady(view);
+    const prompt = '  保留精确空白  \n';
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.value = prompt;
+    draft.dispatchEvent(new FakeEvent('input'));
+    root.querySelector('.t3c-send-btn')!.click();
+    await waitUntil(() => capturedTexts.length === 1);
+
+    expect(parseContextEnvelope(capturedTexts[0]!).prompt).toBe(prompt);
     await view.onClose();
   });
 
@@ -2463,6 +3106,138 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(saved.tabs[1]!.draft).toBe('恢复草稿 B');
     expect(JSON.stringify(saved)).not.toContain('# Hello');
     expect(JSON.stringify(saved)).not.toContain('secret');
+  });
+
+  it('keeps a deleted explicit note reference visible as unavailable after snapshot restore', async () => {
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 100,
+      activeIndex: 0,
+      tabs: [{ draft: '检查失效引用', notePaths: ['Notes/Deleted.md'] }],
+    }]]);
+    const { view, app } = setupView({}, undefined, snapshots);
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [];
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      activeTab: { notes: Array<{ path: string }> };
+      rebuildContextPack: () => Promise<{
+        items: Array<{ ref: { kind: string; path: string }; unavailable: boolean; status: string }>;
+      }>;
+    };
+    expect(state.activeTab.notes.map(note => note.path)).toEqual(['Notes/Deleted.md']);
+    const pack = await state.rebuildContextPack();
+    expect(pack.items).toMatchObject([{
+      ref: { kind: 'attachment', path: 'Notes/Deleted.md' },
+      unavailable: true,
+      status: 'unavailable',
+    }]);
+    await view.onClose();
+  });
+
+  it('recovers missing references when the Vault recreates their Markdown file', async () => {
+    const key = buildProjectStorageKey({ vaultPath: vaultDir });
+    const path = 'Notes/Reappeared.md';
+    const snapshots = new Map([[key, {
+      version: 1, key, tabs: [{ draft: 'try again', notePaths: [path],
+        anchoredRefs: [{ path, kind: 'section', anchor: 'Intro' }] }],
+    }]]);
+    const { view, app } = setupView({}, undefined, snapshots);
+    const file = { path, name: 'Reappeared.md', basename: 'Reappeared', extension: 'md' };
+    const files: typeof file[] = [];
+    const listeners: Array<(entry: typeof file) => void> = [];
+    Object.assign(app.vault, {
+      getMarkdownFiles: () => files,
+      on: (type: string, listener: (entry: typeof file) => void) => {
+        if (type === 'create') listeners.push(listener);
+        return {};
+      },
+    });
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      activeTab: { contextPack: { unavailableCount: number } };
+      rebuildContextPack(): Promise<unknown>;
+    };
+    await state.rebuildContextPack();
+    expect(state.activeTab.contextPack.unavailableCount).toBe(2);
+    files.push(file);
+    for (const listener of listeners) listener(file);
+    await vi.waitFor(() => expect(state.activeTab.contextPack.unavailableCount).toBe(0), { timeout: 500 });
+    await view.onClose();
+  });
+
+  it('keeps a deleted section reference visible as unavailable after snapshot restore', async () => {
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 100,
+      activeIndex: 0,
+      tabs: [{
+        draft: '检查失效章节引用',
+        notePaths: [],
+        anchoredRefs: [{ path: 'Notes/Deleted.md', kind: 'section', anchor: 'Method' }],
+      }],
+    }]]);
+    const { view, app } = setupView({}, undefined, snapshots);
+    (app.vault as unknown as { getMarkdownFiles: () => unknown[] }).getMarkdownFiles = () => [];
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as {
+      activeTab: { anchoredRefs: Array<{ path: string; kind: string; anchor: string }> };
+      rebuildContextPack: () => Promise<{
+        items: Array<{ ref: { kind: string; path: string; anchor?: string }; unavailable: boolean; status: string }>;
+      }>;
+    };
+    expect(state.activeTab.anchoredRefs).toEqual([{
+      path: 'Notes/Deleted.md', kind: 'section', anchor: 'Method',
+    }]);
+    const pack = await state.rebuildContextPack();
+    expect(pack.items).toMatchObject([{
+      ref: { kind: 'section', path: 'Notes/Deleted.md', anchor: 'Method' },
+      unavailable: true,
+      status: 'unavailable',
+    }]);
+    await view.onClose();
+  });
+
+  it('restores and saves Related-context exclusions with the session snapshot', async () => {
+    rpcMocks.listThreads.mockResolvedValue([]);
+    const projectKey = buildProjectStorageKey({ vaultPath: vaultDir });
+    const snapshots = new Map<string, unknown>([[projectKey, {
+      version: 1,
+      key: projectKey,
+      updatedAt: 100,
+      activeIndex: 0,
+      tabs: [{
+        draft: 'Related context question',
+        notePaths: [],
+        includeCurrentNote: false,
+        contextMode: 'related',
+        excludedContextPaths: ['Related/blocked.md'],
+      }],
+    }]]);
+    const { view, saveSessionSnapshot } = setupView({}, undefined, snapshots);
+
+    await view.onOpen();
+    await waitReady(view);
+
+    const state = view as unknown as { activeTab: { excludedContextPaths: Set<string> } };
+    expect(state.activeTab.excludedContextPaths.has('Related/blocked.md')).toBe(true);
+
+    await view.onClose();
+    const saved = snapshots.get(projectKey) as { tabs: Array<{ excludedContextPaths?: string[] }> };
+    expect(saveSessionSnapshot).toHaveBeenCalled();
+    expect(saved.tabs[0]!.excludedContextPaths).toEqual(['Related/blocked.md']);
   });
 
   it('recovers restored threads that no longer exist with a clear notice while keeping the draft (#31)', async () => {
@@ -3022,6 +3797,42 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await h.view.onClose();
   });
 
+  it('keeps a live subscription through automatic reconnect and releases it on terminal disconnect', async () => {
+    const thread = makeThread();
+    const h = createRpcHarness({ threads: [thread] });
+    const listeners = new Set<(event: BackendEvent) => void>();
+    const unsubscribe = vi.fn();
+    vi.mocked(h.rpc.openThread).mockImplementation(async (_, cb) => {
+      listeners.add(cb);
+      return { unsubscribe: () => { listeners.delete(cb); unsubscribe(); } };
+    });
+    await h.view.onOpen();
+    await waitReady(h.view);
+    await (h.view as unknown as { switchThread(t: CliThread): Promise<void> }).switchThread(thread);
+    const draft = h.root.querySelector('.t3c-textarea')!;
+    draft.value = 'recover this draft';
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(listeners.size).toBe(1);
+    h.store.setConnection('reconnecting', h.caps);
+    h.store.setConnection('connected-rpc', h.caps);
+    expect.soft(listeners.size).toBe(1);
+    expect.soft(unsubscribe).not.toHaveBeenCalled();
+    for (const cb of listeners) {
+      cb({ type: 'thread.detail', detail: {
+        thread, turnItems: [], runIds: [], lastSequence: 2, synchronized: true,
+        contextUsage: { status: 'unknown' }, runtimeRequests: [],
+        messages: [{ id: 'resume', role: 'user', text: 'resumed delta', streaming: false }],
+      } });
+    }
+    expect(h.root.querySelector('.t3c-msg-user-body')?.textContent).toBe('resumed delta');
+    expect(h.rpc.openThread).toHaveBeenCalledTimes(1);
+    h.store.setConnection('disconnected');
+    expect(listeners.size).toBe(0);
+    expect(draft.value).toBe('recover this draft');
+    await h.view.onClose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps approval controls inactive until a pending request is synchronized again', async () => {
     const thread = makeThread({ status: 'waiting' });
     const detail: ThreadDetail = {
@@ -3037,10 +3848,13 @@ describe('ObsidianT3CodeView V2 UI', () => {
     h.store.setConnection('reconnecting');
     h.store.setThreadDetail(thread.threadId, { ...detail, synchronized: false });
     h.store.setConnection('connected-rpc', h.caps);
+    expect(h.root.querySelector('.t3c-approval-card')).toBeNull();
     approve.click();
     await flush();
     expect(h.rpc.respondRuntimeRequest).not.toHaveBeenCalled();
     expect(h.root.querySelector('.t3c-approval-card')).toBeNull();
+    h.store.setThreadDetail(thread.threadId, { ...detail, lastSequence: 2 });
+    expect(h.root.querySelector('.t3c-approval-card')).not.toBeNull();
     await h.view.onClose();
   });
 
@@ -3549,6 +4363,50 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await h.view.onClose();
   });
 
+  it('opens an input-only @ at a token boundary without triggering on email or composition', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    const panel = root.querySelector('.t3c-mention-popover')!;
+    const insert = (value: string, isComposing = false) => {
+      draft.value = value;
+      draft.selectionStart = draft.selectionEnd = value.length;
+      draft.dispatchEvent(new FakeEvent('input', { data: '@', isComposing }));
+    };
+    insert('team@');
+    expect(panel.hidden).toBe(true);
+    insert('请看 @', true);
+    expect(panel.hidden).toBe(true);
+    insert('请看 @');
+    expect(panel.hidden).toBe(false);
+    draft.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    draft.dispatchEvent(new FakeEvent('keyup', { key: 'Escape' }));
+    expect(panel.hidden).toBe(true);
+    await view.onClose();
+  });
+
+  it.each(['Enter', 'Tab'])('leaves Shift+%s to the editor while @ suggestions are open', async key => {
+    const { view, root, app, defaultRpc } = setupView();
+    const file = { path: 'Other.md', basename: 'Other', name: 'Other.md' };
+    Object.assign(app.vault, { getMarkdownFiles: () => [file] });
+    await view.onOpen();
+    await waitReady(view);
+    const draft = root.querySelector('.t3c-textarea')!;
+    draft.dispatchEvent(new FakeEvent('keydown', { key: '@' }));
+    draft.value = '@';
+    draft.selectionStart = draft.selectionEnd = 1;
+    draft.dispatchEvent(new FakeEvent('input'));
+    expect(root.querySelectorAll('.t3c-mention-item')).toHaveLength(1);
+    const event = new FakeEvent('keydown', { key, shiftKey: true });
+    draft.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(draft.value).toBe('@');
+    expect(root.querySelectorAll('.t3c-context-chip')).toHaveLength(0);
+    expect(defaultRpc.sendMessage).not.toHaveBeenCalled();
+    await view.onClose();
+  });
+
   it('opens an inline @ mention popover with filtering, keyboard selection, dedupe and draft cleanup (#40)', async () => {
     const { view, root, doc, app } = setupView();
     const currentFile = { path: '00-Inbox/note.md', name: 'note.md', basename: 'note' };
@@ -3560,6 +4418,13 @@ describe('ObsidianT3CodeView V2 UI', () => {
 
     const draft = root.querySelector('.t3c-textarea')!;
     const popover = root.querySelector('.t3c-mention-popover')!;
+    const combobox = draft.parentElement!;
+    expect(combobox.getAttribute('role')).toBe('combobox');
+    expect(combobox.getAttribute('aria-label')).toBe('消息');
+    expect(combobox.getAttribute('aria-autocomplete')).toBe('list');
+    expect(combobox.getAttribute('aria-controls')).toBe('t3c-mention-list');
+    expect(combobox.getAttribute('aria-expanded')).toBe('false');
+    expect(draft.getAttribute('aria-expanded')).toBeNull();
     const openAtStart = () => {
       draft.value = '';
       draft.selectionStart = 0;
@@ -3572,8 +4437,8 @@ describe('ObsidianT3CodeView V2 UI', () => {
     };
     openAtStart();
     expect(popover.hidden).toBe(false);
-    expect(draft.getAttribute('aria-expanded')).toBe('true');
-    expect(draft.getAttribute('aria-activedescendant')).toBe('t3c-mention-opt-0');
+    expect(combobox.getAttribute('aria-expanded')).toBe('true');
+    expect(combobox.getAttribute('aria-activedescendant')).toBe('t3c-mention-opt-0');
     let items = root.querySelectorAll('.t3c-mention-item');
     expect(items).toHaveLength(3);
     expect(items[0]!.getAttribute('id')).toBe('t3c-mention-opt-0');
@@ -3603,14 +4468,14 @@ describe('ObsidianT3CodeView V2 UI', () => {
     draft.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowDown' }));
     items = root.querySelectorAll('.t3c-mention-item');
     expect(items[1]!.getAttribute('aria-selected')).toBe('true');
-    expect(draft.getAttribute('aria-activedescendant')).toBe('t3c-mention-opt-1');
+    expect(combobox.getAttribute('aria-activedescendant')).toBe('t3c-mention-opt-1');
     draft.dispatchEvent(new FakeEvent('keydown', { key: 'ArrowUp' }));
     items = root.querySelectorAll('.t3c-mention-item');
     expect(items[0]!.getAttribute('aria-selected')).toBe('true');
     draft.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
     expect(popover.hidden).toBe(true);
-    expect(draft.getAttribute('aria-expanded')).toBe('false');
-    expect(draft.getAttribute('aria-activedescendant')).toBeNull();
+    expect(combobox.getAttribute('aria-expanded')).toBe('false');
+    expect(combobox.getAttribute('aria-activedescendant')).toBeNull();
     expect(draft.value).toBe('@');
 
     // Moving the caret before '@' (keyup/click) closes the stale mention list.
@@ -3966,6 +4831,25 @@ describe('ObsidianT3CodeView V2 UI', () => {
     expect(skills.querySelector('.t3c-skill-details')?.textContent).toContain('输入、依赖与输出');
     expect(skills.querySelector('.t3c-skill-install-status')).not.toBeNull();
     await waitUntil(() => /已安装 \d\/3/.test(skills.querySelector('.t3c-skill-install-status')?.textContent ?? ''));
+    await h.view.onClose();
+  });
+
+  it('shows the connected T3 runtime and plugin versions in the capabilities popover', async () => {
+    const h = createRpcHarness();
+    await h.view.onOpen();
+    await waitReady(h.view);
+    h.store.setConnection('connected-rpc', h.caps, undefined, '0.1.19-nightly.20261228.6952', 2);
+
+    h.root.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T3 能力边界')!.click();
+    await flush();
+
+    const diagnostics = h.root.querySelector('.t3c-connection-diagnostics');
+    expect(diagnostics).not.toBeNull();
+    expect(diagnostics?.textContent).toContain('T3 Code 0.1.19-nightly.20261228.6952');
+    expect(diagnostics?.textContent).toContain('协议 v2');
+    expect(diagnostics?.textContent).toContain('插件 0.4.1');
+    expect(diagnostics?.getAttribute('aria-label')).toContain('T3 Code 0.1.19-nightly.20261228.6952');
+
     await h.view.onClose();
   });
 
@@ -4783,6 +5667,24 @@ describe('ObsidianT3CodeView V2 UI', () => {
     state.mentionItems = [];
     state.renderMentionPopover();
     expect(root.querySelector('.t3c-mention-foot')?.textContent).toContain('最近 120 篇');
+    await view.onClose();
+  });
+
+  it('does not promise body search before the two-character threshold', async () => {
+    const { view, root } = setupView();
+    await view.onOpen();
+    await waitReady(view);
+    const state = view as unknown as {
+      mentionOpen: boolean;
+      mentionQuery: string;
+      mentionItems: unknown[];
+      renderMentionPopover: () => void;
+    };
+    state.mentionOpen = true;
+    state.mentionQuery = 'a';
+    state.mentionItems = [];
+    state.renderMentionPopover();
+    expect(root.querySelector('.t3c-mention-foot')?.textContent).not.toContain('最近 120 篇');
     await view.onClose();
   });
 

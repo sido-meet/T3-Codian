@@ -49,8 +49,9 @@ export function collectHistoryReplies(
       if (items.length >= MAX_HISTORY_REPLIES) return items;
       const message = messages[i];
       if (message.role !== 'assistant') continue;
-      const text = message.text.trim();
-      if (!text) continue;
+      if (message.streaming) continue;
+      const text = message.text;
+      if (!text.trim()) continue;
       items.push({
         id: `${thread.threadId}:${message.id}`,
         threadId: thread.threadId,

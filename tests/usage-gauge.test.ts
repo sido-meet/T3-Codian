@@ -79,6 +79,25 @@ describe('usage gauge', () => {
     expect(end).toBeCloseTo(Math.PI * (1 + 0.76), 5);
   });
 
+  it.each([NaN, Infinity, -Infinity])('clears a pending animation for an invalid reading (%s) and recovers', percent => {
+    vi.useFakeTimers();
+    const canvas = createCanvas();
+    updateUsageGauge(canvas.el, 30);
+    updateUsageGauge(canvas.el, 90);
+    expect(canvas.rafCallbacks.size).toBe(1);
+
+    updateUsageGauge(canvas.el, percent);
+    expect(canvas.el.getAttribute('data-percent')).toBe('unknown');
+    expect(canvas.rafCallbacks.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(canvas.strokes.at(-1)?.style).toBe('rgba(136, 136, 136, 0.32)');
+
+    updateUsageGauge(canvas.el, 40);
+    canvas.deliverFrame(300);
+    expect(canvas.el.getAttribute('data-percent')).toBe('40');
+    expect(gradientStrokes(canvas).at(-1)?.end).toBeCloseTo(Math.PI * 1.4, 5);
+  });
+
   it('falls back to the final reading when animation frames never arrive', () => {
     vi.useFakeTimers();
     const canvas = createCanvas({ frames: false });

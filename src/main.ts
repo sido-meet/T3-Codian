@@ -16,6 +16,8 @@ import {
   type KnowledgeSessionOutput,
 } from './sessions/knowledge-sessions';
 
+const LIVE_SNAPSHOT_LIMITS = { maxDraftChars: Number.POSITIVE_INFINITY };
+
 export interface EditAuditEntry {
   proposalId: string;
   path: string;
@@ -86,7 +88,7 @@ export default class ObsidianT3CodePlugin extends Plugin {
           const snapshot = view.captureSessionSnapshot();
           if (snapshot) merged[snapshot.key] = snapshot;
         }
-        this.sessionSnapshots = sanitizeSnapshotMap(merged);
+        this.sessionSnapshots = sanitizeSnapshotMap(merged, LIVE_SNAPSHOT_LIMITS);
       }
       await this.persistData(settings);
       this.settings = settings;
@@ -132,10 +134,10 @@ export default class ObsidianT3CodePlugin extends Plugin {
   /** Validates and persists the tab/draft snapshot together with current plugin settings. */
   async saveSessionSnapshot(key: string, raw: unknown): Promise<void> {
     // The save path keeps the full user draft; only untrusted loads are length-capped.
-    const snapshot = sanitizeSessionSnapshot(raw, key, { maxDraftChars: Number.POSITIVE_INFINITY });
+    const snapshot = sanitizeSessionSnapshot(raw, key, LIVE_SNAPSHOT_LIMITS);
     if (!snapshot) return;
     const write = this.saving.then(async () => {
-      this.sessionSnapshots = sanitizeSnapshotMap({ ...this.sessionSnapshots, [snapshot.key]: snapshot });
+      this.sessionSnapshots = sanitizeSnapshotMap({ ...this.sessionSnapshots, [snapshot.key]: snapshot }, LIVE_SNAPSHOT_LIMITS);
       await this.persistData(this.settings);
     });
     this.saving = write.catch(() => undefined);

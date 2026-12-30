@@ -36,8 +36,100 @@ function revision(file: TFile, content: string): { mtime: number; hash: string }
   return { mtime: file.stat.mtime, hash: contentHash(content) };
 }
 
+function assertActiveEditor(app: App, proposal: PreparedEditProposal, deps: EditApplyDeps): Editor {
+  if (deps.activePath !== proposal.path || !deps.activeEditor) {
+    throw new Error('请先打开目标笔记，并在原文选区上应用替换。');
+  }
+  const leaf = app.workspace.getMostRecentLeaf(app.workspace.rootSplit);
+  const view = leaf?.view as { file?: TFile; editor?: Editor } | undefined;
+  if (view?.file?.path !== proposal.path || view.editor !== deps.activeEditor) {
+    throw new Error(`当前编辑器未显示目标笔记：${proposal.path}。`);
+  }
+  return deps.activeEditor;
+}
+
 export function wikilinkTarget(path: string): string {
   return path.replace(/\.md$/i, '');
+}
+
+function maskInlineMarkdownComments(line: string, state: 'obsidian' | 'html' | undefined): { text: string; state: 'obsidian' | 'html' | undefined } {
+  const output = line.split('');
+  let mode = state;
+  for (let index = 0; index < line.length;) {
+    const closing = mode === 'obsidian' ? '%%' : mode === 'html' ? '-->' : undefined;
+    if (closing) {
+      if (line.startsWith(closing, index)) {
+        for (let offset = 0; offset < closing.length; offset += 1) output[index + offset] = ' ';
+        index += closing.length;
+        mode = undefined;
+        continue;
+      }
+      output[index] = ' ';
+      index += 1;
+      continue;
+    }
+    if (line.startsWith('%%', index)) {
+      output[index] = ' ';
+      output[index + 1] = ' ';
+      index += 2;
+      mode = 'obsidian';
+      continue;
+    }
+    if (line.startsWith('<!--', index)) {
+      for (let offset = 0; offset < 4; offset += 1) output[index + offset] = ' ';
+      index += 4;
+      mode = 'html';
+      continue;
+    }
+    index += 1;
+  }
+  return { text: output.join(''), state: mode };
+}
+
+function activeMarkdownText(content: string): string {
+  const pieces = content.split(/(\r\n|\n|\r)/);
+  const hasFrontmatter = /^(?:\uFEFF)?---(?:\r\n|\n|\r)/.test(content);
+  let frontmatter = hasFrontmatter;
+  let frontmatterOpening = hasFrontmatter;
+  let fence: { marker: '`' | '~'; length: number } | undefined;
+  let comment: 'obsidian' | 'html' | undefined;
+  const output: string[] = [];
+
+  for (const piece of pieces) {
+    if (/^\r\n|^\n|^\r$/.test(piece)) {
+      output.push(piece);
+      continue;
+    }
+    if (frontmatter) {
+      output.push(' '.repeat(piece.length));
+      if (frontmatterOpening) {
+        frontmatterOpening = false;
+        continue;
+      }
+      if (/^\s*(?:---|\.\.\.)\s*$/.test(piece)) frontmatter = false;
+      continue;
+    }
+    if (fence) {
+      output.push(' '.repeat(piece.length));
+      const close = new RegExp(`^[ \\t]{0,3}${fence.marker}{${fence.length},}[ \\t]*$`);
+      if (close.test(piece)) fence = undefined;
+      continue;
+    }
+    const start = piece.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+    if (start) {
+      output.push(' '.repeat(piece.length));
+      fence = { marker: start[1][0] as '`' | '~', length: start[1].length };
+      continue;
+    }
+    const masked = maskInlineMarkdownComments(piece, comment);
+    output.push(masked.text);
+    comment = masked.state;
+  }
+  return output.join('');
+}
+
+function containsActiveWikilink(content: string, link: string): boolean {
+  return activeMarkdownText(content).includes(link);
 }
 
 function stableJson(value: Record<string, unknown>): string {
@@ -69,6 +161,8 @@ export async function prepareEditProposal(
   let diffAfter = proposal.after;
   let mtime = 0;
   let linkBaseRevision: { mtime: number; hash: string } | undefined;
+  let selectionRange: PreparedEditProposal['selectionRange'];
+  let baseContent: string | undefined;
 
   if (proposal.kind === 'create-note') {
     if (file) throw new Error(`笔记已存在，拒绝静默覆盖：${proposal.path}`);
@@ -86,11 +180,17 @@ export async function prepareEditProposal(
     mtime = file!.stat.mtime;
   } else {
     const content = await app.vault.cachedRead(file!);
+    baseContent = content;
     mtime = file!.stat.mtime;
     if (proposal.kind === 'replace-selection') {
       const selection = deps.activePath === proposal.path ? deps.activeEditor?.getSelection() : '';
       before = selection || proposal.before;
       if (!before) throw new Error('replace-selection 需要当前选区或提案中的 before 内容。');
+      if (deps.activePath === proposal.path && deps.activeEditor) {
+        const from = deps.activeEditor.getCursor('from');
+        const to = deps.activeEditor.getCursor('to');
+        selectionRange = [from.line, from.ch, to.line, to.ch, contentHash(deps.activeEditor.getValue())];
+      }
     } else {
       before = content;
       // Keep `after` as the section body. `applyPreparedEdit` re-applies it to the
@@ -105,9 +205,12 @@ export async function prepareEditProposal(
     before,
     after,
     ...(linkBaseRevision ? { linkBaseRevision } : {}),
-    baseRevision: file ? revision(file, await app.vault.cachedRead(file)) : { mtime, hash: contentHash('') },
+    baseRevision: file
+      ? revision(file, baseContent ?? await app.vault.cachedRead(file))
+      : { mtime, hash: contentHash('') },
     diff: lineDiff(before, diffAfter),
     targetExists: Boolean(file),
+    ...(selectionRange ? { selectionRange } : {}),
   };
 }
 
@@ -137,14 +240,31 @@ export async function applyPreparedEdit(
 
   switch (proposal.kind) {
     case 'replace-selection': {
-      if (deps.activePath !== proposal.path || !deps.activeEditor) {
-        throw new Error('请先打开目标笔记，并在原文选区上应用替换。');
+      const editor = assertActiveEditor(app, proposal, deps);
+      const diskContent = await app.vault.read(file!);
+      if (contentHash(diskContent) !== proposal.baseRevision.hash) {
+        throw new Error(`「${proposal.path}」已被外部修改，已中止写入。请重新生成编辑提案。`);
       }
-      const selected = deps.activeEditor.getSelection();
+      assertActiveEditor(app, proposal, deps);
+      const editorValue = editor.getValue();
+      if (proposal.selectionRange && contentHash(editorValue) !== proposal.selectionRange[4]) {
+        throw new Error('编辑器内容已被外部修改，已中止写入。请重新生成编辑提案。');
+      }
+      const currentFrom = editor.getCursor('from');
+      const currentTo = editor.getCursor('to');
+      if (proposal.selectionRange
+        && (currentFrom.line !== proposal.selectionRange[0]
+          || currentFrom.ch !== proposal.selectionRange[1]
+          || currentTo.line !== proposal.selectionRange[2]
+          || currentTo.ch !== proposal.selectionRange[3])) {
+        throw new Error('当前选区位置已变化，已中止写入。请重新生成编辑提案。');
+      }
+      const selected = editor.getSelection();
       if (selected !== proposal.before) {
         throw new Error('当前选区已变化，已中止写入。请重新生成编辑提案。');
       }
-      deps.activeEditor.replaceRange(proposal.after, deps.activeEditor.getCursor('from'), deps.activeEditor.getCursor('to'));
+      const newline = editorValue.includes('\r\n') ? '\r\n' : editorValue.includes('\r') ? '\r' : '\n';
+      editor.replaceRange(proposal.after.replace(/\r\n|\n|\r/g, newline), currentFrom, currentTo);
       return;
     }
     case 'insert-section':
@@ -179,11 +299,25 @@ export async function applyPreparedEdit(
               throw new Error(`「${proposal.linkFrom}」已被外部修改，已中止创建与链接写入。请重新生成编辑提案。`);
             }
             const newline = content.includes('\r\n') ? '\r\n' : content.includes('\r') ? '\r' : '\n';
-            const trimmed = content.replace(/(?:\r\n|\n|\r)+$/, '');
+            if (containsActiveWikilink(content, link)) return content;
+            const suffix = content.match(/(?:\r\n|\n|\r)+$/)?.[0] ?? '';
+            const trimmed = content.slice(0, content.length - suffix.length);
             const separator = trimmed ? `${newline}${newline}` : '';
-            return `${trimmed}${separator}${link}${newline}`;
+            return `${trimmed}${separator}${link}${suffix}`;
           });
         } catch {
+          const current = app.vault.getAbstractFileByPath(proposal.path);
+          let canTrash = current === created;
+          if (canTrash) {
+            try {
+              canTrash = (await app.vault.read(created)) === proposal.after;
+            } catch {
+              canTrash = false;
+            }
+          }
+          if (!canTrash) {
+            throw new Error(`向「${proposal.linkFrom}」追加 wikilink 失败，已保留「${proposal.path}」中的并发修改。`);
+          }
           try {
             await app.fileManager.trashFile(created);
           } catch {

@@ -4,6 +4,25 @@ All notable changes to **T3-Codian** (`t-three-codian`) are documented in this f
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-30
+
+### Added
+- **Context injection evaluation round**: completed a 100-row issue ledger covering reproducible context, session, editing, retrieval, runtime, and interaction contracts. The ledger records independent tracked product-entry contracts with red/green regression evidence.
+- **DeepSeek evaluation harness**: added deterministic Context Pack marker checks and an 8-round isolated evaluation covering empty context, selections, revisions, path references, Related content, source removal, and clearing. The run passed 8/8 rounds with cleanup and no-tool assertions.
+- **Runtime diagnostics and interaction recovery**: the capabilities view now exposes T3 Code runtime, protocol, and plugin versions. Reconnect exhaustion, tab-close draft protection, context cleanup, `@` completion semantics, and Shift+Enter behavior now have explicit feedback and regression coverage.
+
+### Changed
+- **Two-level context lifecycle**: `thread.create` carries thread identity and runtime configuration, while every `message.dispatch` carries the current prompt and Context Pack. Obsidian snapshots persist local context selections, drafts, bindings, and recovery identity without persisting bearer tokens.
+- **Context Pack stability and freshness**: equivalent packs use a stable envelope nonce, prompt whitespace is preserved, stale packs are rejected before dispatch, relationship paths are validated as Vault-relative paths, metadata changes invalidate Related context, and missing note or anchor references remain visible as `unavailable`.
+- **Knowledge and retrieval integration**: mention indexing and Related retrieval now handle aliases, tags, properties, headings, blocks, links, backlinks, Unicode previews, and duplicate metadata without leaking absolute paths or silently dropping sources.
+- **Evaluation wording**: provider `cachedInputTokens` is documented as a prompt-cache observation. It is not presented as direct evidence of internal KV-cache block hits, TTL, GPU memory reuse, or service-side concurrency behavior.
+
+### Fixed
+- Prevented stale asynchronous context builds from being dispatched after a source is removed or changed.
+- Preserved explicit references through snapshot restore when the file or section/block anchor is missing, so sending reports an unavailable source instead of silently omitting it.
+- Added safe edit proposal parsing, approval identity checks, anchored write validation, concurrent-write detection, rollback handling, and Windows path/control-character rejection.
+- Fixed knowledge-session binding restore sequencing, retry-state cleanup, frontmatter/code-fence/comment handling for note links, and the remaining context inspector and composer accessibility regressions.
+
 ## [0.4.1] - 2026-12-22
 
 ### Added

@@ -1,5 +1,5 @@
 import type { ModelSelection } from '../t3/cli';
-import type { ContextMode } from '../context/context-pack';
+import { isContextMode, normalizeVaultPath, type ContextMode } from '../context/context-pack';
 
 export const SESSION_SNAPSHOT_VERSION = 1 as const;
 export const MAX_SNAPSHOT_TABS = 8;
@@ -8,10 +8,10 @@ export const MAX_SNAPSHOT_NOTE_PATHS = 20;
 export const MAX_SNAPSHOT_PROFILES = 5;
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
-const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/;
+const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$/;
 const OPTION_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*=[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const EXTRA_VALUE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
-const MAX_NOTE_PATH_CHARS = 500;
+const MAX_ID_CHARS = 200;
 const MAX_EXTRA_OPTIONS = 10;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -24,6 +24,7 @@ export interface PersistedTabSnapshot {
   threadId?: string;
   draft: string;
   notePaths: string[];
+  excludedContextPaths?: string[];
   anchoredRefs?: Array<{
     path: string;
     kind: 'section' | 'block';
@@ -98,12 +99,19 @@ function sanitizeNotePaths(raw: unknown): string[] {
   for (const entry of raw) {
     if (paths.length >= MAX_SNAPSHOT_NOTE_PATHS) break;
     if (typeof entry !== 'string') continue;
-    const path = entry.trim();
-    const hasControlChar = [...path].some(ch => ch.charCodeAt(0) < 0x20);
-    if (!path || path.length > MAX_NOTE_PATH_CHARS || hasControlChar || paths.includes(path)) continue;
+    const path = normalizeVaultPath(entry);
+    if (!path || paths.includes(path)) continue;
     paths.push(path);
   }
   return paths;
+}
+
+function sanitizeBoundedIdentity(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim();
+  if (!value || Array.from(value).length > MAX_ID_CHARS
+    || [...value].some(ch => ch.charCodeAt(0) < 0x20)) return undefined;
+  return value;
 }
 
 function sanitizeAnchoredRefs(raw: unknown): PersistedTabSnapshot['anchoredRefs'] {
@@ -112,9 +120,10 @@ function sanitizeAnchoredRefs(raw: unknown): PersistedTabSnapshot['anchoredRefs'
   for (const entry of raw) {
     if (rows.length >= MAX_SNAPSHOT_NOTE_PATHS) break;
     if (!isRecord(entry) || typeof entry.path !== 'string' || typeof entry.anchor !== 'string') continue;
-    const path = entry.path.trim();
+    const path = normalizeVaultPath(entry.path);
     const anchor = entry.anchor.trim();
-    if (!path || !anchor || path.length > MAX_NOTE_PATH_CHARS || anchor.length > 240) continue;
+    const hasControlChar = [...entry.anchor].some(ch => ch.charCodeAt(0) < 0x20);
+    if (!path || !anchor || Array.from(anchor).length > 240 || hasControlChar) continue;
     if (entry.kind !== 'section' && entry.kind !== 'block') continue;
     if (rows.some(row => row.path === path && row.kind === entry.kind && row.anchor === anchor)) continue;
     rows.push({ path, kind: entry.kind, anchor });
@@ -126,32 +135,42 @@ function sanitizeTab(raw: unknown, maxDraftChars: number): PersistedTabSnapshot 
   if (!isRecord(raw)) return undefined;
   const threadId = cleanString(raw.threadId, ID_PATTERN);
   const draft = typeof raw.draft === 'string'
-    ? (Number.isFinite(maxDraftChars) ? raw.draft.slice(0, Math.max(0, maxDraftChars)) : raw.draft)
+    ? (Number.isFinite(maxDraftChars)
+      ? Array.from(raw.draft).slice(0, Math.max(0, Math.floor(maxDraftChars))).join('')
+      : raw.draft)
     : '';
   const selection = sanitizeSelection(raw.selection);
   const extraOptions = sanitizeExtraOptions(raw.extraOptions);
+  const excludedContextPaths = sanitizeNotePaths(raw.excludedContextPaths);
+  const contextMode = isContextMode(raw.contextMode) ? raw.contextMode : undefined;
+  const includeCurrentNote = typeof raw.includeCurrentNote === 'boolean'
+    ? raw.includeCurrentNote
+    : contextMode ? contextMode === 'active' || contextMode === 'related' : undefined;
   const bindingRaw = isRecord(raw.knowledgeBinding) ? raw.knowledgeBinding : undefined;
   const bindingMode = bindingRaw?.mode;
   const anchoredRefs = sanitizeAnchoredRefs(raw.anchoredRefs);
+  const bindingNotePath = normalizeVaultPath(bindingRaw?.notePath);
+  const bindingProjectEntryPath = normalizeVaultPath(bindingRaw?.projectEntryPath);
   const knowledgeBinding: PersistedTabSnapshot['knowledgeBinding'] = bindingRaw
     && (bindingMode === 'pinned' || bindingMode === 'follow' || bindingMode === 'none')
     ? {
         mode: bindingMode,
-        ...(typeof bindingRaw.notePath === 'string' && bindingRaw.notePath.length <= MAX_NOTE_PATH_CHARS
-          ? { notePath: bindingRaw.notePath } : {}),
-        ...(typeof bindingRaw.projectId === 'string' ? { projectId: bindingRaw.projectId.slice(0, 200) } : {}),
-        ...(typeof bindingRaw.projectEntryPath === 'string' && bindingRaw.projectEntryPath.length <= MAX_NOTE_PATH_CHARS
-          ? { projectEntryPath: bindingRaw.projectEntryPath } : {}),
+        ...(bindingNotePath ? { notePath: bindingNotePath } : {}),
+        ...(() => {
+          const projectId = sanitizeBoundedIdentity(bindingRaw.projectId);
+          return projectId ? { projectId } : {};
+        })(),
+        ...(bindingProjectEntryPath ? { projectEntryPath: bindingProjectEntryPath } : {}),
       }
     : undefined;
   const tab: PersistedTabSnapshot = {
     ...(threadId ? { threadId } : {}),
     draft,
     notePaths: sanitizeNotePaths(raw.notePaths),
+    ...(excludedContextPaths.length > 0 ? { excludedContextPaths } : {}),
     ...(anchoredRefs ? { anchoredRefs } : {}),
-    ...(typeof raw.includeCurrentNote === 'boolean' ? { includeCurrentNote: raw.includeCurrentNote } : {}),
-    ...(raw.contextMode === 'explicit' || raw.contextMode === 'active' || raw.contextMode === 'related' || raw.contextMode === 'agentic'
-      ? { contextMode: raw.contextMode } : {}),
+    ...(includeCurrentNote !== undefined ? { includeCurrentNote } : {}),
+    ...(contextMode ? { contextMode } : {}),
     ...(raw.relationDepth === 1 || raw.relationDepth === 2 ? { relationDepth: raw.relationDepth } : {}),
     ...(knowledgeBinding ? { knowledgeBinding } : {}),
     ...(selection ? { selection } : {}),
@@ -176,16 +195,32 @@ export function sanitizeSessionSnapshot(
   if (!key || FORBIDDEN_KEYS.has(key)) return undefined;
   const maxDraftChars = limits?.maxDraftChars ?? MAX_SNAPSHOT_DRAFT_CHARS;
   const tabs: PersistedTabSnapshot[] = [];
-  for (const entry of raw.tabs) {
-    if (tabs.length >= MAX_SNAPSHOT_TABS) break;
-    const tab = sanitizeTab(entry, maxDraftChars);
-    if (tab) tabs.push(tab);
-  }
-  if (tabs.length === 0) return undefined;
   const requestedIndex = typeof raw.activeIndex === 'number' && Number.isFinite(raw.activeIndex)
     ? Math.floor(raw.activeIndex)
     : 0;
-  const activeIndex = Math.min(tabs.length - 1, Math.max(0, requestedIndex));
+  const activeEntry = requestedIndex >= 0 && requestedIndex < raw.tabs.length
+    ? sanitizeTab(raw.tabs[requestedIndex], maxDraftChars)
+    : undefined;
+  let activeFound = false;
+  let activeIndex = 0;
+  for (let rawIndex = 0; rawIndex < raw.tabs.length; rawIndex++) {
+    if (tabs.length >= MAX_SNAPSHOT_TABS) break;
+    const tab = sanitizeTab(raw.tabs[rawIndex], maxDraftChars);
+    if (!tab) continue;
+    if (rawIndex === requestedIndex) {
+      activeFound = true;
+      activeIndex = tabs.length;
+    }
+    tabs.push(tab);
+  }
+  if (!activeFound && activeEntry && tabs.length > 0) {
+    tabs[tabs.length - 1] = activeEntry;
+    activeIndex = tabs.length - 1;
+  }
+  if (tabs.length === 0) return undefined;
+  if (!activeFound && !activeEntry) {
+    activeIndex = Math.min(tabs.length - 1, Math.max(0, requestedIndex));
+  }
   const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
     ? raw.updatedAt
     : 0;
@@ -199,14 +234,18 @@ export function sanitizeSessionSnapshot(
 }
 
 /** Sanitizes the persisted per-project snapshot map, retaining the most recently updated profiles. */
-export function sanitizeSnapshotMap(raw: unknown): Record<string, SessionSnapshot> {
+export function sanitizeSnapshotMap(raw: unknown, limits?: SnapshotLimits): Record<string, SessionSnapshot> {
   if (!isRecord(raw)) return {};
-  const entries: SessionSnapshot[] = [];
+  const byKey = new Map<string, SessionSnapshot>();
   for (const [key, value] of Object.entries(raw)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    const snapshot = sanitizeSessionSnapshot(value, key);
-    if (snapshot) entries.push(snapshot);
+    const normalizedKey = key.trim();
+    if (!normalizedKey || FORBIDDEN_KEYS.has(normalizedKey)) continue;
+    const snapshot = sanitizeSessionSnapshot(value, normalizedKey, limits);
+    if (!snapshot) continue;
+    const existing = byKey.get(snapshot.key);
+    if (!existing || snapshot.updatedAt >= existing.updatedAt) byKey.set(snapshot.key, snapshot);
   }
+  const entries = [...byKey.values()];
   entries.sort((a, b) => b.updatedAt - a.updatedAt);
   const result: Record<string, SessionSnapshot> = {};
   for (const snapshot of entries.slice(0, MAX_SNAPSHOT_PROFILES)) {
