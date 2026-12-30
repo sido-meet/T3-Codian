@@ -34,10 +34,14 @@ export interface CliThread {
   runtimeMode?: string;
   interactionMode?: string;
   link?: string;
+  latestRunId?: string;
+  latestRunCompletedAt?: string;
+  unread?: boolean;
   settled?: boolean;
   settledAt?: string;
   pinned?: boolean;
   snoozed?: boolean;
+  snoozedUntil?: string;
   archived?: boolean;
   tags?: string[];
   parentThreadId?: string;

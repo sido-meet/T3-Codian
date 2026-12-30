@@ -143,6 +143,68 @@ describe('protocol-v2 normalizers', () => {
     expect(parseV2Thread({})).toBeUndefined();
   });
 
+  it('keeps the latest run separate from an active run and derives unread from the server visit watermark', () => {
+    const shell = {
+      id: 'th-read', projectId: 'p', status: 'completed',
+      latestRunId: 'finished', activeRunId: null,
+      latestRunCompletedAt: '2026-12-30T02:00:00.000Z',
+      lastVisitedAt: '2026-12-30T01:59:59.999Z',
+    };
+    expect(parseV2Thread(shell)).toMatchObject({
+      latestRunId: 'finished', latestRunCompletedAt: shell.latestRunCompletedAt, unread: true,
+    });
+    for (const lastVisitedAt of [null, undefined, 'invalid', shell.latestRunCompletedAt, '2026-12-30T02:01:00Z']) {
+      expect(parseV2Thread({ ...shell, lastVisitedAt })?.unread).toBeFalsy();
+    }
+    for (const status of ['cancelled', 'interrupted']) {
+      expect(parseV2Thread({ ...shell, status })?.unread).toBeFalsy();
+    }
+    expect(parseV2Thread({ id: 'empty', latestRunCompletedAt: 'invalid' })?.latestRunCompletedAt).toBeUndefined();
+  });
+
+  it('does not keep expired snoozes or a stale settledAt active after reopening', () => {
+    const shell = { id: 'th-sleep', snoozedAt: '2025-01-01', settledOverride: 'active', settledAt: '2025-01-01' };
+    const future = new Date(Date.now() + 60_000).toISOString();
+    expect(parseV2Thread({ ...shell, snoozedUntil: future })).toMatchObject({
+      snoozed: true, snoozedUntil: future, settled: false,
+    });
+    for (const snoozedUntil of ['invalid', null, undefined, new Date(Date.now() - 60_000).toISOString()]) {
+      expect(parseV2Thread({ ...shell, snoozedUntil })?.snoozed).toBe(false);
+    }
+  });
+
+  it('keeps legacy snoozedAt projections visible as snoozed', () => {
+    const legacyDeadline = new Date(Date.now() + 60_000).toISOString();
+
+    expect(parseV2Thread({ id: 'legacy-snooze', snoozedAt: legacyDeadline })).toMatchObject({
+      snoozed: true,
+      snoozedUntil: legacyDeadline,
+    });
+  });
+
+  it('clears a previously projected snooze deadline when the server sends null', () => {
+    const deadline = new Date(Date.now() + 60_000).toISOString();
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 1,
+      projection: { thread: { id: 'th-clear-snooze', snoozedUntil: deadline, status: 'idle' }, messages: [] },
+    }, 'th-clear-snooze');
+
+    const updated = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 2,
+      event: {
+        id: 'clear-snooze',
+        type: 'thread.metadata-updated',
+        payload: { id: 'th-clear-snooze', snoozedUntil: null },
+      },
+    }, 'th-clear-snooze');
+
+    expect(updated.detail?.thread.snoozed).toBe(false);
+    expect(updated.detail?.thread.snoozedUntil).toBeUndefined();
+  });
+
   it('parses olderSettled cursor/counts, settledAt timestamps, and older-settled pages (#36)', () => {
     const parsed = parseShellSnapshot({
       snapshotSequence: 7,
@@ -744,6 +806,27 @@ describe('protocol-v2 normalizers', () => {
       maxTokens: 950000,
       source: 'providerTurn',
     });
+  });
+
+  it('keeps a late event from an older run from replacing the active run', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot', snapshotSequence: 1,
+      projection: { thread: { id: 'th-runs', status: 'idle' }, runs: [{ id: 'run-a', status: 'completed' }], messages: [], turnItems: [], runtimeRequests: [] },
+    }, 'th-runs');
+    reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: 2, event: { id: 'run-b-start', type: 'run.updated', payload: { id: 'run-b', status: 'running' } },
+    }, 'th-runs');
+    reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: 3, event: { id: 'run-a-stop', type: 'run.updated', payload: { id: 'run-a', status: 'interrupted' } },
+    }, 'th-runs');
+    reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: 4, event: { id: 'run-a-late', type: 'run.updated', payload: { id: 'run-a', status: 'running' } },
+    }, 'th-runs');
+
+    expect(acc.detail?.activeRunId).toBe('run-b');
+    expect(acc.detail?.latestRunId).toBe('run-b');
+    expect(acc.detail?.thread.status).toBe('running');
   });
 
   it('streams progressive assistant_message turn-item.updated deltas into messages and hydrates mid-turn snapshots', () => {

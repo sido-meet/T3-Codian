@@ -1,7 +1,7 @@
 import {
   DISCONNECTED_RPC_CAPABILITIES,
   type BackendCapabilities,
-  type BackendModelSelection,
+  type SendMessageInput,
   type ConnectionPhase,
   type ProviderDescriptor,
   type RemoteProjectDescriptor,
@@ -10,17 +10,8 @@ import {
 import { isCurrentRequest, type RequestToken } from './lifecycle';
 import type { CliThread } from './cli';
 
-export interface PendingDispatch {
-  commandId: string;
-  messageId: string;
-  threadId?: string;
+export interface PendingDispatch extends Omit<SendMessageInput, 'onThreadReady'> {
   createdNewThread?: boolean;
-  projectId: string;
-  text: string;
-  title?: string;
-  runtimeMode?: string;
-  modelSelection?: BackendModelSelection;
-  interactionMode?: 'default' | 'plan';
   backendOrigin?: string;
   backendEnvironmentId?: string;
   status: 'sending' | 'uncertain';

@@ -3,6 +3,17 @@ import type { App, Component } from 'obsidian';
 
 export const MAX_RICH_MARKDOWN_CHARS = 40_000;
 
+/** Chromium supplies block boundaries and code whitespace from the hardened render. */
+export function renderedPlainText(body: HTMLElement): string {
+  const controls = Array.from(body.querySelectorAll('button')).filter(button => !button.hidden);
+  try {
+    for (const button of controls) button.hidden = true;
+    return body.innerText ?? body.textContent ?? '';
+  } finally {
+    for (const button of controls) button.hidden = false;
+  }
+}
+
 const PASSIVE_CODE_LANGUAGES = new Set([
   'bash', 'c', 'cpp', 'cs', 'csharp', 'css', 'csv', 'diff', 'dockerfile',
   'go', 'graphql', 'html', 'http', 'ini', 'java', 'javascript', 'js',

@@ -1,3 +1,4 @@
+import { div, span } from './dom';
 import { Modal, Notice, setIcon } from 'obsidian';
 import type { App } from 'obsidian';
 import type { PreparedEditProposal } from '../editing/proposals';
@@ -40,7 +41,7 @@ export class EditReviewModal extends Modal {
       contentEl.createEl('p', { cls: 't3c-edit-review-blocked', text: blocked });
     }
     for (const proposal of this.proposals) this.renderProposal(contentEl, proposal);
-    const footer = contentEl.createDiv({ cls: 't3c-edit-review-footer' });
+    const footer = div(contentEl, 't3c-edit-review-footer');
     const close = footer.createEl('button', { text: '关闭', attr: { type: 'button' } });
     close.onclick = () => this.close();
   }
@@ -51,15 +52,15 @@ export class EditReviewModal extends Modal {
 
   private renderProposal(parent: HTMLElement, proposal: PreparedEditProposal): void {
     const card = parent.createDiv({ cls: 't3c-edit-proposal', attr: { 'data-proposal-id': proposal.id } });
-    const head = card.createDiv({ cls: 't3c-edit-proposal-head' });
-    const title = head.createDiv({ cls: 't3c-edit-proposal-title' });
-    setIcon(title.createSpan({ cls: 't3c-edit-proposal-ico' }), proposal.risk === 'high' ? 'shield-alert' : 'file-pen-line');
+    const head = div(card, 't3c-edit-proposal-head');
+    const title = div(head, 't3c-edit-proposal-title');
+    setIcon(span(title, 't3c-edit-proposal-ico'), proposal.risk === 'high' ? 'shield-alert' : 'file-pen-line');
     title.createSpan({ text: `${proposal.kind} · ${proposal.path}` });
-    const risk = head.createSpan({ cls: `t3c-edit-risk is-${proposal.risk}`, text: `风险 ${proposal.risk}` });
+    const risk = span(head, `t3c-edit-risk is-${proposal.risk}`, `风险 ${proposal.risk}`);
     risk.title = proposal.reason;
     card.createEl('p', { cls: 't3c-edit-reason', text: proposal.reason });
     if (proposal.kind === 'update-properties') {
-      const props = card.createDiv({ cls: 't3c-edit-properties' });
+      const props = div(card, 't3c-edit-properties');
       for (const [key, value] of Object.entries(proposal.properties ?? {})) {
         props.createEl('code', { text: `${key}: ${JSON.stringify(value)}` });
       }
@@ -73,9 +74,9 @@ export class EditReviewModal extends Modal {
     const diff = card.createDiv({ cls: 't3c-edit-diff', attr: { role: 'group', 'aria-label': '编辑差异' } });
     const acceptButtonRef: { current?: HTMLButtonElement } = {};
     for (const row of proposal.diff.slice(0, 240)) {
-      const line = diff.createDiv({ cls: `t3c-edit-diff-row is-${row.type}` });
-      line.createSpan({ cls: 't3c-edit-diff-sign', text: row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ' });
-      line.createSpan({ cls: 't3c-edit-diff-text', text: row.text || ' ' });
+      const line = div(diff, `t3c-edit-diff-row is-${row.type}`);
+      span(line, 't3c-edit-diff-sign', row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ');
+      span(line, 't3c-edit-diff-text', row.text || ' ');
     }
     if (proposal.diff.length > 240) {
       const expand = diff.createEl('button', {
@@ -85,9 +86,9 @@ export class EditReviewModal extends Modal {
       });
       expand.onclick = () => {
         for (const row of proposal.diff.slice(240)) {
-          const line = diff.createDiv({ cls: `t3c-edit-diff-row is-${row.type}` });
-          line.createSpan({ cls: 't3c-edit-diff-sign', text: row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ' });
-          line.createSpan({ cls: 't3c-edit-diff-text', text: row.text || ' ' });
+          const line = div(diff, `t3c-edit-diff-row is-${row.type}`);
+          span(line, 't3c-edit-diff-sign', row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ');
+          span(line, 't3c-edit-diff-text', row.text || ' ');
         }
         expand.remove();
         if (
@@ -100,8 +101,8 @@ export class EditReviewModal extends Modal {
         }
       };
     }
-    const actions = card.createDiv({ cls: 't3c-edit-proposal-actions' });
-    const status = actions.createSpan({ cls: 't3c-edit-status', text: '等待审批' });
+    const actions = div(card, 't3c-edit-proposal-actions');
+    const status = span(actions, 't3c-edit-status', '等待审批');
     const accept = actions.createEl('button', { cls: 'mod-cta', text: '接受写入', attr: { type: 'button' } });
     acceptButtonRef.current = accept;
     if (proposal.diff.length > 240) accept.disabled = true;

@@ -460,6 +460,11 @@ function sortPinnedFirst(threads: CliThread[]): CliThread[] {
   return threads.slice().sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
 }
 
+export function threadWakeTime(thread: CliThread, now = Date.now()): number | undefined {
+  const wakeAt = Date.parse(thread.snoozedUntil ?? '');
+  return wakeAt > now ? wakeAt : undefined;
+}
+
 /** Group threads either chronologically (pinned / recent 7 days / older) or by T3 Inbox state. */
 export function groupThreads(
   threads: readonly CliThread[],
@@ -469,10 +474,13 @@ export function groupThreads(
   if (mode === 'inbox') {
     const active: CliThread[] = [];
     const open: CliThread[] = [];
+    const snoozed: CliThread[] = [];
     const settled: CliThread[] = [];
     for (const thread of threads) {
       if (ACTIVE_THREAD_STATUSES.has(thread.status) || (thread.pendingRequestCount ?? 0) > 0) {
         active.push(thread);
+      } else if (threadWakeTime(thread, nowMs)) {
+        snoozed.push(thread);
       } else if (thread.settled) {
         settled.push(thread);
       } else {
@@ -482,6 +490,7 @@ export function groupThreads(
     return [
       { label: '进行中 / 待处理', threads: sortPinnedFirst(active) },
       { label: '活跃会话', threads: sortPinnedFirst(open) },
+      { label: '稍后处理', threads: sortPinnedFirst(snoozed) },
       { label: '已完成 (Settled)', threads: sortPinnedFirst(settled) },
     ].filter(group => group.threads.length > 0);
   }

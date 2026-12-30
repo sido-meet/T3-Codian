@@ -10,6 +10,8 @@ import {
   type ProviderDescriptor,
   type RemoteProjectDescriptor,
   type SendMessageInput,
+  type ThreadAction,
+  threadActionConfirmed,
 } from './backend';
 import type { CliThread } from './cli';
 import { discoverLocalServer } from './discovery';
@@ -57,6 +59,7 @@ export class T3BackendManager {
   private connectionGeneration = 0;
   // Pairing supersedes connection attempts, but an unsuccessful exchange leaves subscriptions intact.
   private subscriptionGeneration = 0;
+  private readonly uncertainActions = new Map<string, { key: string; commandId: string; action: ThreadAction }>();
 
   constructor(private readonly options: BackendManagerOptions) {
     this.store = options.store ?? new T3Store();
@@ -251,17 +254,15 @@ export class T3BackendManager {
       : (input.runtimeMode ?? input.knownRuntimeMode);
     const backendIdentity = this.rpcBackend.getConnectionIdentity?.();
 
+    // Keep the wire intent intact. Never retain the view callback in a retry record.
+    const message = { ...input };
+    delete message.onThreadReady;
+    delete message.knownRuntimeMode;
     this.store.upsertPendingDispatch({
-      commandId: input.commandId,
-      messageId: input.messageId,
-      threadId: input.threadId,
+      ...message,
       createdNewThread: flags.createdNewThread,
       projectId: input.projectId.trim() || backendIdentity?.projectId || '',
-      text: input.text,
-      title: input.title,
       runtimeMode: effectiveRuntimeMode,
-      modelSelection: input.modelSelection,
-      interactionMode: input.interactionMode,
       backendOrigin: backendIdentity?.origin,
       backendEnvironmentId: backendIdentity?.environmentId,
       status: 'sending',
@@ -351,6 +352,10 @@ export class T3BackendManager {
         await this.refreshThreads(isCurrent).catch(() => undefined);
         return { threadId: pending.threadId, deduplicated: true };
       }
+      if (status === 'missing' && !pending.createdNewThread) {
+        this.store.clearPendingDispatch(commandId);
+        throw new Error('原会话已不存在，已保留草稿。');
+      }
       if (status === 'unknown') {
         throw new Error('无法核对服务端消息状态，请稍后重试。');
       }
@@ -367,6 +372,10 @@ export class T3BackendManager {
         messageId: pending.messageId,
         text: pending.text,
         title: pending.title,
+        dispatchMode: pending.dispatchMode,
+        deliveryIntent: pending.deliveryIntent,
+        explicitQueue: pending.explicitQueue,
+        expectedRunId: pending.expectedRunId,
         ...(pending.modelSelection ? { modelSelection: pending.modelSelection } : {}),
         ...(pending.runtimeMode ? { runtimeMode: pending.runtimeMode, knownRuntimeMode: pending.runtimeMode } : {}),
         ...(pending.interactionMode ? { interactionMode: pending.interactionMode } : {}),
@@ -392,6 +401,29 @@ export class T3BackendManager {
     await this.rpcBackend.setInteractionMode(threadId, this.randomId(), mode);
   }
 
+  async manageThread(thread: CliThread, action: ThreadAction): Promise<void> {
+    const server = this.rpcBackend.getConnectionIdentity?.();
+    const key = JSON.stringify([server?.origin, server?.environmentId, thread.projectId, thread.latestRunId,
+      thread.latestRunCompletedAt, action.type]);
+    const previous = this.uncertainActions.get(thread.threadId);
+    const retry = previous?.key === key && (action.type !== 'snooze' || previous.action.type === 'snooze'
+      && Math.abs(Date.parse(action.snoozedUntil) - Date.parse(previous.action.snoozedUntil)) <= 90_000);
+    const request = retry ? previous : { key, commandId: this.randomId(), action };
+    this.uncertainActions.delete(thread.threadId);
+    if (retry && threadActionConfirmed(thread, thread, request.action)) return;
+    const generation = this.connectionGeneration;
+    try {
+      await this.rpcBackend.manageThread(thread, request.commandId, request.action);
+    } catch (error) {
+      if (error instanceof UncertainWriteError && generation === this.connectionGeneration) {
+        const projection = this.store.getSnapshot().threads.find(row => row.threadId === thread.threadId);
+        if (threadActionConfirmed(thread, projection, request.action)) return;
+        this.uncertainActions.set(thread.threadId, request);
+      }
+      throw error;
+    }
+  }
+
   async setThreadTag(threadId: string, tag: string, tagged: boolean): Promise<void> {
     if (!this.rpcBackend.setThreadTag) {
       throw new Error('当前连接不支持同步 T3 会话标签；本地笔记绑定仍可用。');
@@ -411,6 +443,7 @@ export class T3BackendManager {
     this.vaultPath = '';
     this.resolvedServerRoot = undefined;
     // Reset our own state before asynchronous cleanup can overlap a new connect().
+    this.uncertainActions.clear();
     this.store.reset(true);
     await this.rpcBackend.disconnect().catch(() => undefined);
   }
