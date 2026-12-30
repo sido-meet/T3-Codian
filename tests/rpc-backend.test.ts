@@ -41,6 +41,7 @@ class MockRpcSocket extends EventTarget implements RpcSocketLike {
 }
 
 function createHarness(options: {
+  delayOpen?: boolean;
   serverCapabilities?: Record<string, unknown>;
   socketResponder?: (socket: MockRpcSocket, req: Record<string, unknown>, connIndex: number) => void;
   boundedOverride?: () => Record<string, unknown>;
@@ -162,11 +163,13 @@ function createHarness(options: {
             socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: {} } });
           } else if (frame.tag === 'orchestration.dispatchCommand') {
             socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { sequence: 101 } } });
+          } else if (frame.tag === 'orchestration.forceStopThread') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { outcome: 'released', sharedWithThreadIds: [] } } });
           }
         });
       };
       sockets.push(socket);
-      socket.open();
+      if (!options.delayOpen) socket.open();
       return socket;
     },
     randomId: () => `uuid-${++ids}`,
@@ -178,6 +181,299 @@ function createHarness(options: {
 }
 
 describe('RpcBackend', () => {
+  it('cancels the opening socket immediately when disconnect precedes WebSocket open', async () => {
+    const { backend, sockets } = createHarness({ delayOpen: true });
+    const connecting = backend.connect('/repo', 'proj-1').catch(error => error);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    await backend.disconnect();
+    const wasClosed = sockets[0].closed;
+    if (!wasClosed) sockets[0].close();
+    expect(await connecting).toBeInstanceOf(LifecycleSupersededError);
+    expect(wasClosed).toBe(true);
+    expect(sockets[0].sent).toHaveLength(0);
+  });
+
+  it('uses an active run as a local guard and sends thread.stop when the server advertises threadStop', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadStop: true } });
+    await backend.connect('/repo', 'proj-1');
+    const thread = store.getSnapshot().threads[0];
+    store.setThreadDetail('th-1', {
+      thread, messages: [], turnItems: [], runtimeRequests: [], activeRunId: 'run-b',
+      contextUsage: { status: 'unknown' }, runIds: ['run-a', 'run-b'], lastSequence: 10, synchronized: true,
+    });
+    const input = { projectId: 'proj-1', threadId: 'th-1', messageId: 'm', commandId: 'c',
+      text: 'follow up', deliveryIntent: 'auto' as const, expectedRunId: 'run-a' };
+    await expect(backend.sendMessage(input)).rejects.toThrow('运行');
+    await expect(backend.stopThread('th-1', 'stop-old', 'run-a')).rejects.toThrow('运行');
+    await backend.sendMessage({ ...input, expectedRunId: 'run-b' });
+    await backend.stopThread('th-1', 'stop', 'run-b');
+    const commands = sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand').map(frame => frame.payload);
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).toMatchObject({ type: 'message.dispatch', deliveryIntent: 'auto' });
+    expect(commands[0]).not.toHaveProperty('expectedRunId');
+    expect(commands[1]).toMatchObject({ type: 'thread.stop', threadId: 'th-1' });
+    expect(commands[1]).not.toHaveProperty('runId');
+    await backend.disconnect();
+  });
+
+  it('rejects stop when the captured run has no synchronized current detail', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadStop: true } });
+    await backend.connect('/repo', 'proj-1');
+
+    await expect(backend.stopThread('th-1', 'missing-detail', 'run-a')).rejects.toThrow('同步');
+    store.setThreadDetail('th-1', {
+      thread: store.getSnapshot().threads[0], messages: [], turnItems: [], runtimeRequests: [],
+      activeRunId: 'run-a', contextUsage: { status: 'unknown' }, runIds: ['run-a'],
+      lastSequence: 10, synchronized: false,
+    });
+    await expect(backend.stopThread('th-1', 'unsynced', 'run-a')).rejects.toThrow('同步');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('uses forceStopThread only when threadForceStop is the advertised capability', async () => {
+    const harness = createHarness({ serverCapabilities: { threadForceStop: true } });
+    await harness.backend.connect('/repo', 'proj-1');
+    harness.store.setThreadDetail('th-1', {
+      thread: harness.store.getSnapshot().threads[0], messages: [], turnItems: [], runtimeRequests: [],
+      activeRunId: 'run-a', contextUsage: { status: 'unknown' }, runIds: ['run-a'],
+      lastSequence: 10, synchronized: true,
+    });
+
+    await harness.backend.stopThread('th-1', 'force-stop', 'run-a');
+    const forceStop = harness.sockets[0].sent.find(frame => frame.tag === 'orchestration.forceStopThread');
+    expect(forceStop?.payload).toEqual({ threadId: 'th-1', runId: 'run-a' });
+    expect(harness.sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await harness.backend.disconnect();
+  });
+
+  it('does not silently fall back to run.interrupt when no stop capability is advertised', async () => {
+    const harness = createHarness({ serverCapabilities: {} });
+    await harness.backend.connect('/repo', 'proj-1');
+    harness.store.setThreadDetail('th-1', {
+      thread: harness.store.getSnapshot().threads[0], messages: [], turnItems: [], runtimeRequests: [],
+      activeRunId: 'run-a', contextUsage: { status: 'unknown' }, runIds: ['run-a'],
+      lastSequence: 10, synchronized: true,
+    });
+
+    await expect(harness.backend.stopThread('th-1', 'unsupported-stop', 'run-a')).rejects.toThrow('停止能力');
+    expect(harness.sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await harness.backend.disconnect();
+  });
+
+  it('rejects sends against a stale project before issuing any command', async () => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('/repo', 'proj-1');
+    await expect(backend.sendMessage({
+      projectId: 'other', threadId: 'th-1', commandId: 'stale', messageId: 'msg', text: 'wrong',
+    })).rejects.toThrow('项目');
+    expect(sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    await backend.disconnect();
+  });
+
+  it('rejects direct thread writes when the shell project or thread projection is stale', async () => {
+    const { backend, sockets } = createHarness({
+      serverCapabilities: { threadStop: true, modelCatalogRefresh: true },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+
+    await expect(backend.setModelSelection('missing', 'missing-model', { instanceId: 'codex', model: 'gpt-5' }))
+      .rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'other-project', title: 'Moved', status: 'idle' },
+    });
+    await expect(backend.setModelSelection('th-1', 'stale-model', { instanceId: 'codex', model: 'gpt-5' }))
+      .rejects.toThrow('会话');
+    await expect(backend.setRuntimeMode('th-1', 'stale-runtime', 'approval-required')).rejects.toThrow('会话');
+    await expect(backend.setInteractionMode('th-1', 'stale-interaction', 'plan')).rejects.toThrow('会话');
+    await expect(backend.setThreadTag('th-1', 'stale-tag', '研究', true)).rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('keeps provider stream updates that arrive during a slow config request', async () => {
+    let respond!: () => void;
+    let calls = 0;
+    const { backend, store, sockets } = createHarness({
+      socketResponder: (socket, frame) => {
+        if (frame.tag !== 'server.getConfig') return;
+        respond = () => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+        if (++calls === 1) respond();
+      },
+    });
+    await backend.connect('/repo', 'proj-1');
+    const request = sockets[0].sent.find(frame => frame.tag === 'subscribeServerConfig')!;
+    const reading = backend.getProviders();
+    sockets[0].receive({ _tag: 'Chunk', requestId: request.id, values: [{
+      providers: [{ instanceId: 'codex', displayName: 'New', status: 'ready', enabled: true, installed: true, models: [] }],
+    }] });
+    expect(store.getSnapshot().providers[0]?.instanceId).toBe('codex');
+    respond();
+    expect((await reading)[0]?.instanceId).toBe('codex');
+    expect(store.getSnapshot().providers[0]?.instanceId).toBe('codex');
+    await backend.disconnect();
+  });
+
+  it('refuses thread commands while the displayed project root is being rechecked', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', '');
+    const target = store.getSnapshot().threads[0];
+    sockets[0].shell({ kind: 'project.updated', sequence: 101, project: { id: 'proj-1', workspaceRoot: '/moved' } });
+    expect(backend.getConnectionIdentity()?.projectId).toBeUndefined();
+    expect(store.getSnapshot().threads).toContain(target);
+    await expect(backend.manageThread(target, 'pin', { type: 'pin' })).rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('protects a replacement run and project from stale menu commands', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadSettlement: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const target = store.getSnapshot().threads[0];
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'proj-1', latestRunId: 'new-run', status: 'completed' },
+    });
+    await expect(backend.manageThread(target, 'old', { type: 'settle' })).rejects.toThrow('会话');
+    const current = store.getSnapshot().threads[0];
+    await expect(backend.manageThread({ ...current, projectId: 'other' }, 'wrong', { type: 'settle' })).rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('preserves knowledge tags sent before the first shell update of a newly created thread', async () => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('E:\\Repo', 'proj-1');
+    await backend.sendMessage({
+      commandId: 'create', messageId: 'm1', projectId: 'proj-1', text: 'question',
+      onThreadReady: threadId => backend.setThreadTag(threadId, 'tag', '研究', true),
+    });
+    const payloads = sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')
+      .map(frame => frame.payload as Record<string, unknown>);
+    expect(payloads[1]).toMatchObject({
+      type: 'thread.tag.set', threadId: payloads[0].threadId, tag: '研究', tagged: true,
+    });
+    await backend.disconnect();
+  });
+
+  it('dispatches lifecycle actions using the shell run and exact v2 fields even on unopened threads', async () => {
+    const completed = '2026-12-30T00:00:00.000Z';
+    const thread = { id: 'th-live', projectId: 'proj-1', latestRunId: 'run-latest', latestRunCompletedAt: completed };
+    const { backend, sockets, store } = createHarness({
+      serverCapabilities: { threadPinning: true, threadSnooze: true, threadSettlement: true, threadVisitedTracking: true },
+      shellHttp: () => ({ snapshotSequence: 100, threads: [thread], projects: [{ id: 'proj-1', workspaceRoot: 'E:\\Repo' }] }),
+      socketResponder(socket, frame) {
+        if (frame.tag === 'server.getConfig') {
+          socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+        } else if (frame.tag === 'orchestration.dispatchCommand') {
+          const sequence = 101 + socket.sent.length;
+          const command = frame.payload as { type: string; snoozedUntil?: string };
+          const projected = {
+            ...thread,
+            pinnedAt: command.type === 'thread.pin' ? completed : null,
+            settledAt: command.type === 'thread.settle' ? completed : null,
+            snoozedUntil: command.snoozedUntil ?? null,
+            lastVisitedAt: command.type === 'thread.mark-unread' ? '2026-12-29T10:00:00Z' : completed,
+          };
+          socket.shell({ kind: 'thread.updated', sequence, thread: projected });
+          socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { sequence } } });
+        }
+      },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const target = () => store.getSnapshot().threads[0];
+    const snoozedUntil = new Date(Date.now() + 3_600_000).toISOString();
+    await backend.manageThread(target(), 'c1', { type: 'pin' });
+    await backend.manageThread(target(), 'c2', { type: 'unpin' });
+    await backend.manageThread(target(), 'c3', { type: 'snooze', snoozedUntil });
+    await backend.manageThread(target(), 'c4', { type: 'unsnooze' });
+    await backend.manageThread(target(), 'c5', { type: 'settle' });
+    await backend.manageThread(target(), 'c6', { type: 'unsettle' });
+    await backend.manageThread(target(), 'c7', { type: 'mark-unread' });
+    await backend.manageThread(target(), 'c8', { type: 'visit' });
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand').map(frame => frame.payload)).toEqual([
+      { type: 'thread.pin', commandId: 'c1', threadId: 'th-live' },
+      { type: 'thread.unpin', commandId: 'c2', threadId: 'th-live' },
+      { type: 'thread.snooze', commandId: 'c3', threadId: 'th-live', snoozedUntil },
+      { type: 'thread.unsnooze', commandId: 'c4', threadId: 'th-live', reason: 'user' },
+      { type: 'thread.settle', commandId: 'c5', threadId: 'th-live', expectedLatestRunId: 'run-latest' },
+      { type: 'thread.unsettle', commandId: 'c6', threadId: 'th-live', reason: 'user' },
+      { type: 'thread.mark-unread', commandId: 'c7', threadId: 'th-live' },
+      { type: 'thread.visit', commandId: 'c8', threadId: 'th-live', visitedAt: completed },
+    ]);
+    await backend.disconnect();
+  });
+
+  it('publishes advertised lifecycle capabilities and validates command data before writing', async () => {
+    const { backend, sockets, store } = createHarness({
+      serverCapabilities: { threadPinning: true, threadSnooze: true, threadSettlement: false, threadVisitedTracking: true },
+    });
+    const caps = await backend.connect('E:\\Repo', 'proj-1');
+    expect(caps).toMatchObject({ threadPinning: true, threadSnooze: true, threadSettlement: false, threadVisitedTracking: true });
+    const target = store.getSnapshot().threads[0];
+    for (const snoozedUntil of ['', 'invalid', new Date(Date.now() - 5000).toISOString()]) {
+      await expect(backend.manageThread(target, 'later', { type: 'snooze', snoozedUntil })).rejects.toThrow('时间');
+    }
+    await expect(backend.manageThread(target, 'unsupported', { type: 'settle' })).rejects.toThrow('不支持');
+    await expect(backend.manageThread(target, 'unread', { type: 'mark-unread' })).rejects.toThrow('完成');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it.each(['project', 'transport'])('rejects a late menu receipt after %s replacement', async change => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const pending = backend.manageThread(store.getSnapshot().threads[0], 'pin', { type: 'pin' });
+    if (change === 'project') {
+      sockets[0].shell({ kind: 'project.updated', sequence: 101, project: { id: 'proj-1', workspaceRoot: '/replaced' } });
+    } else {
+      await backend.disconnect();
+    }
+    await expect(pending).rejects.toBeInstanceOf(LifecycleSupersededError);
+    await backend.disconnect();
+  });
+
+  it('does not confirm a receipt from a newer unrelated shell change', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const done = vi.fn();
+    const pin = backend.manageThread(store.getSnapshot().threads[0], 'pin', { type: 'pin' }).then(done);
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'proj-1', title: 'changed only' },
+    });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(done).not.toHaveBeenCalled();
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 102,
+      thread: { id: 'th-1', projectId: 'proj-1', pinnedAt: '2026-12-29T12:00:00Z' },
+    });
+    await pin;
+    expect(done).toHaveBeenCalledOnce();
+    await backend.disconnect();
+  });
+
+  it('waits for a shell projection after receipt and never fabricates the pinned state', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const done = vi.fn();
+    const pin = backend.manageThread(store.getSnapshot().threads[0], 'pin', { type: 'pin' }).then(done, done);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(store.getSnapshot().threads[0].pinned).toBe(false);
+    expect(done).not.toHaveBeenCalled();
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'proj-1', pinnedAt: '2026-12-29T12:00:00Z' },
+    });
+    await pin;
+    expect(done).toHaveBeenCalledWith(undefined);
+    expect(store.getSnapshot().threads[0].pinned).toBe(true);
+    await backend.disconnect();
+  });
+
   it('preserves the discovered T3 runtime version in the connection identity', async () => {
     const { backend } = createHarness();
 
@@ -334,9 +630,10 @@ describe('RpcBackend', () => {
       },
     });
     await backend.connect('E:\\Repo', 'proj-1');
-    const first = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    const { transport } = backend as unknown as { transport: { attemptReconnect(attempt: number): Promise<void> } };
+    const first = transport.attemptReconnect(0);
     await vi.waitFor(() => expect(shellCalls).toBe(2));
-    const second = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    const second = transport.attemptReconnect(0);
     await vi.waitFor(() => expect(sockets).toHaveLength(3));
     await second;
     releaseFirstShell();
@@ -1615,6 +1912,7 @@ describe('RpcBackend', () => {
 
   it('dispatches deterministic thread.create + message.dispatch, throws UncertainWriteError on transport drop, and enforces stop/feedback guards', async () => {
     const dispatchedCommands: Array<Record<string, unknown>> = [];
+    const forceStopCalls: Array<Record<string, unknown>> = [];
     let failDispatch = false;
 
     const harness = createHarness({
@@ -1633,6 +1931,11 @@ describe('RpcBackend', () => {
               return;
             }
             socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { sequence: 201 } } });
+            return;
+          }
+          if (frame.tag === 'orchestration.forceStopThread') {
+            forceStopCalls.push(frame.payload as Record<string, unknown>);
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { outcome: 'released', sharedWithThreadIds: [] } } });
           }
         });
       },
@@ -1673,13 +1976,14 @@ describe('RpcBackend', () => {
       ['cmd-1', 'msg-1', firstThreadId],
     ]);
 
-    // When threadStop is false, falls back to run.interrupt with holdQueue: true
-    await harness.backend.stopThread(firstThreadId, 'cmd-stop', 'run-active');
-    expect(dispatchedCommands[dispatchedCommands.length - 1]).toMatchObject({
-      type: 'run.interrupt',
-      runId: 'run-active',
-      holdQueue: true,
+    // When threadStop is false and threadForceStop is true, use the dedicated force-stop RPC.
+    harness.store.setThreadDetail(firstThreadId, {
+      thread: { threadId: firstThreadId, projectId: 'proj-1', title: 'Prompt-only title', status: 'running' },
+      messages: [], turnItems: [], runtimeRequests: [], activeRunId: 'run-active',
+      contextUsage: { status: 'unknown' }, runIds: ['run-active'], lastSequence: 201, synchronized: true,
     });
+    await harness.backend.stopThread(firstThreadId, 'cmd-stop', 'run-active');
+    expect(forceStopCalls).toEqual([{ threadId: firstThreadId, runId: 'run-active' }]);
 
     // Strict feedback guard: omit feedback when supportsFeedback is false or decision !== 'decline'
     harness.store.setThreadDetail('th-1', {

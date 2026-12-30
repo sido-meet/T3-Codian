@@ -1,7 +1,13 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectBundleViolations, MAX_BUNDLE_BYTES } from './bundlePolicy.mjs';
+import {
+  BUNDLE_ALERT_BYTES,
+  BUNDLE_WARN_BYTES,
+  classifyBundleSize,
+  collectBundleViolations,
+  MAX_BUNDLE_BYTES,
+} from './bundlePolicy.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const bundlePath = join(repoRoot, 'main.js');
@@ -35,3 +41,9 @@ if (violations.length > 0) {
 }
 
 console.log(`[verify-bundle] OK: main.js ${sizeBytes} bytes (< ${MAX_BUNDLE_BYTES}), obsidian external, version ${manifest.version}.`);
+const budgetStatus = classifyBundleSize(sizeBytes);
+if (budgetStatus === 'alert') {
+  console.warn(`[verify-bundle] WARNING: main.js is above the 95% early-warning threshold (${BUNDLE_ALERT_BYTES} bytes).`);
+} else if (budgetStatus === 'warn') {
+  console.warn(`[verify-bundle] WARNING: main.js is above the 90% budget threshold (${BUNDLE_WARN_BYTES} bytes).`);
+}

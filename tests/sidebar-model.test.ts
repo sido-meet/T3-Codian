@@ -144,6 +144,15 @@ describe('sidebar-model session filtering, grouping, tabs, and silent banners', 
     ]);
   });
 
+  it('separates snoozed work in the inbox but keeps outstanding approvals visible', () => {
+    const later = { threadId: 'later', title: '查资料', status: 'idle', snoozed: true, snoozedUntil: new Date(now + 60000).toISOString() };
+    const groups = groupThreads([later, { ...later, threadId: 'urgent', pendingRequestCount: 1 }], 'inbox', now);
+    expect(groups.map(group => [group.label, group.threads.map(t => t.threadId)])).toEqual([
+      ['进行中 / 待处理', ['urgent']], ['稍后处理', ['later']],
+    ]);
+    expect(groupThreads([later], 'inbox', now + 60001)[0].label).toBe('活跃会话');
+  });
+
   it('resolves tab badge border status', () => {
     expect(resolveTabBadgeStatus({ status: 'waiting' })).toBe('action');
     expect(resolveTabBadgeStatus({ status: 'idle', pendingRequestCount: 2 })).toBe('action');

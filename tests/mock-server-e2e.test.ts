@@ -560,7 +560,7 @@ describe('Headless loopback HTTP/WS Mock Server E2E (#12)', () => {
     const finalDetail = store.getSnapshot().activeThreadDetails.get(activeThreadId)!;
     expect(finalDetail.messages.at(-1)?.text).toBe('[1][2][3][4][5][6][7][8][9][10]');
     expect(seenTexts.length).toBeGreaterThanOrEqual(10);
-    expect(mockServer.getLogs().ackedRequestIds.length).toBeGreaterThanOrEqual(10);
+    await vi.waitFor(() => expect(mockServer.getLogs().ackedRequestIds.length).toBeGreaterThanOrEqual(10));
 
     // 3. Mid-stream interrupt (Stop)
     mockServer.setStreamMode('interruptible');

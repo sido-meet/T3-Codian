@@ -3,6 +3,7 @@ import { App, Component, MarkdownRenderer } from 'obsidian';
 import {
   MAX_RICH_MARKDOWN_CHARS,
   hardenRenderedMarkdown,
+  renderedPlainText,
   renderSafeMarkdown,
   sanitizeMarkdownForInsertion,
   sanitizeUntrustedMarkdown,
@@ -76,6 +77,24 @@ class MiniDoc {
 }
 
 describe('safe native markdown sanitization & rendering', () => {
+  it('copies rendered heading, list and link labels while excluding renderer controls', () => {
+    const body = new MiniDoc().createElement('div');
+    const button = body.appendChild(body.ownerDocument.createElement('button'));
+    const control = button as unknown as HTMLButtonElement;
+    control.hidden = false;
+    Object.defineProperty(body, 'innerText', {
+      get: () => ['标题', '', '项目', '说明', '', 'const value = 1;', ...(control.hidden ? [] : ['Copy code'])].join('\n'),
+    });
+    expect(renderedPlainText(body as unknown as HTMLElement)).toBe('标题\n\n项目\n说明\n\nconst value = 1;');
+    expect(control.hidden).toBe(false);
+  });
+
+  it('preserves code literals, underscores, Windows paths, and balanced URLs in a plain fallback', () => {
+    const body = new MiniDoc().createElement('div');
+    body.textContent = '    user_id = a * b\n\n~/work_dir/C:\\temp\\file.ts\nhttps://example.com/A_(B)\n';
+    expect(renderedPlainText(body as unknown as HTMLElement)).toBe(body.textContent);
+  });
+
   it('rewrites executable/plugin fences to text while keeping passive code fences, math, and unclosed fences', () => {
     const input = [
       '# Heading',

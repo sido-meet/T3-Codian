@@ -111,6 +111,15 @@ export const MarkdownRenderer = {
         pre.appendChild(h);
         continue;
       }
+      const listItem = line.match(/^\s*[-*+]\s+(.+)$/);
+      if (listItem) {
+        const list = doc.createElement('ul');
+        const item = doc.createElement('li');
+        item.textContent = listItem[1];
+        list.appendChild(item);
+        pre.appendChild(list);
+        continue;
+      }
       const p = doc.createElement('p');
       p.textContent = line;
       pre.appendChild(p);
@@ -345,4 +354,64 @@ export function addIcon(iconId: string, svgContent: string): void {
 
 export function setIcon(el: HTMLElement, name: string): void {
   el.setAttribute('data-icon', name);
+}
+
+export interface MockMenuItem {
+  title: string;
+  icon?: string;
+  disabled?: boolean;
+  click: () => void;
+}
+
+export class Menu {
+  static instances: Menu[] = [];
+  readonly items: Array<MockMenuItem | { separator: true }> = [];
+  shownAt?: unknown;
+  private onHidden?: () => void;
+
+  constructor() {
+    Menu.instances.push(this);
+  }
+
+  addItem(callback: (item: {
+    setTitle(title: string): unknown;
+    setIcon(icon: string): unknown;
+    setDisabled(disabled: boolean): unknown;
+    onClick(callback: () => void): unknown;
+  }) => void): this {
+    const entry: MockMenuItem = { title: '', click: () => undefined };
+    const item = {
+      setTitle: (title: string) => { entry.title = title; return item; },
+      setIcon: (icon: string) => { entry.icon = icon; return item; },
+      setDisabled: (disabled: boolean) => { entry.disabled = disabled; return item; },
+      onClick: (callback: () => void) => { entry.click = callback; return item; },
+    };
+    callback(item);
+    this.items.push(entry);
+    return this;
+  }
+
+  addSeparator(): this {
+    this.items.push({ separator: true });
+    return this;
+  }
+
+  showAtMouseEvent(event: unknown): this {
+    this.shownAt = event;
+    return this;
+  }
+
+  showAtPosition(position: unknown): this {
+    this.shownAt = position;
+    return this;
+  }
+
+  onHide(callback: () => void): void {
+    this.onHidden = callback;
+  }
+
+  hide(): this {
+    this.onHidden?.();
+    return this;
+  }
 }

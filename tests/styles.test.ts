@@ -9,4 +9,9 @@ describe('sidebar layering contracts', () => {
     expect(match).not.toBeNull();
     expect(Number(match![1])).toBeGreaterThanOrEqual(40);
   });
+
+  it('keeps rendered conversation text selectable across Obsidian markdown styles', () => {
+    expect(styles).toMatch(/\.t3c-markdown\s*\{[^}]*user-select:\s*text\s*!important/s);
+    expect(styles).toMatch(/\.t3c-markdown\s*\{[^}]*-webkit-user-select:\s*text\s*!important/s);
+  });
 });

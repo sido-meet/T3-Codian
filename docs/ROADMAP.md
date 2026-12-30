@@ -6,6 +6,39 @@
 
 本路线图把下一阶段分成三个方向。优先级由数据正确性、写入安全、可诊断性和维护成本决定。新需求只有在不破坏核心原则的情况下进入排期。
 
+## 方向零：T3 原生线程管理与单 Vault 交互
+
+目标是优先吸收 T3 Code 的线程对象管理能力，修正之前过度参考其他产品而忽略 T3 Code 原生右键菜单的问题。T3-Codian 固定绑定当前 Obsidian Vault，因此保留线程管理语义，收缩项目管理语义。
+
+### 设计判断
+
+- 会话行是可管理对象，右键打开线程生命周期动作。
+- Pin、Snooze、Settle、Mark unread 适合当前插件的第一阶段。Rename、Copy 和 Tags 等组织增强能力在包体预算允许后加入。
+- Move to project、Change project folder、New worktree、Hand off、Pop out into window 属于 T3 Code 控制平面能力，不进入插件核心路径。
+- Archive 和 Delete 需要恢复入口、确认机制和兼容性测试后再开放。
+- 线程动作必须等待 RPC 投影确认，不能只修改本地列表状态。
+
+### 近期交付
+
+- P0 线程右键菜单。
+- P0 置顶、稍后处理、结算和标记未读。
+- P1 手动重命名、复制会话 ID 或稳定链接、标签组织入口，复用已核对的协议命令并先解决包体预算。
+- P1 归档恢复、删除确认、标题重新生成和撤销提示。
+- P2 单 Vault 线程组、排序、PR 关联和跨端入口评估。
+
+### 验收指标
+
+| 指标 | 目标 |
+| --- | --- |
+| 历史弹层和宽屏列表右键行为一致率 | 100% |
+| P0 线程动作经 RPC 服务端确认的比例 | 100% |
+| 当前线程运行时其他线程仍可管理的比例 | 100% |
+| 项目切换类入口出现在插件核心菜单的数量 | 0 |
+| P0 动作失败后错误状态和恢复动作可见率 | 100% |
+| 隔离 Vault 菜单真机回归通过率 | 100% |
+
+详细实施计划见 [T3 原生线程管理交互实施计划](superpowers/plans/2026-12-30-t3-native-thread-management-ux.md)，架构取舍见 [ADR-0013](adr/0013-t3-native-thread-management.md)。
+
 ## 方向一：上下文正确性与可观测性
 
 目标是让每次发送都能解释、复现和回放。
@@ -54,9 +87,20 @@
 
 目标是降低单体视图、协议变化和发布流程对项目的长期风险。
 
+### 2026-12-30 分层实施后的现状
+
+当前 `main.js` 为 294,890 B，距离 294,912 B 硬门禁还有 22 B。`ObsidianT3CodeView.ts` 仍是主要产物来源，纯状态和 RPC 边界已经抽出，但组合根仍负责 DOM、Obsidian 事件、订阅生命周期和渲染。
+
+审计结论是保留 RPC-only Bridge、T3Store 和 Context Pack 纯函数边界，已经完成第一阶段控制器抽离和第二阶段 RPC 传输、订阅、线程服务拆分。完整证据、拆分顺序和不建议方向记录在 [代码设计与包体审计](autonomous-dev/research/2026-12-30/design-and-bundle-audit.md) 与 [架构拆分计划](superpowers/plans/2026-12-30-architecture-and-interaction-split.md)。
+
+不提高 288 KiB 硬上限，也不继续扩大私有属性压缩白名单。后续拆分只在能减少职责耦合或提高可验证性时进行，必须用真实入口回归和 metafile 变化证明收益。优先把视图剩余的 Obsidian 事件、渲染和订阅释放按生命周期归拢，再评估是否有安全的产物优化空间。
+
 ### 近期交付
 
 - 以 context、retrieval、editing、sessions、transport、view model 和 rendering 为边界拆分 `ObsidianT3CodeView` 的职责。
+- 让 `session-state`、`context-controller`、`thread-actions` 成为稳定的纯边界，继续迁移视图调用方，避免重新把业务状态塞回组合根。
+- 让 `rpc-transport`、`rpc-subscriptions`、`rpc-thread-service` 逐步成为真实所有者，`RpcBackend` 只保留兼容 facade，新增调用不得绕过边界。
+- 建立插话、打断、排队、重试、复制和流式选区的交互状态矩阵，所有状态都要有用户可见的原因与恢复动作。
 - 增加协议兼容矩阵，覆盖当前支持的 T3 Code runtime、稳定版和 nightly 的 discovery、thread、message、approval、usage 和 reconnect 行为。
 - 把 bundle 软阈值、metafile 体积报告和关键模块预算纳入 CI。
 - 为配置类错误、协议错误、权限错误和 transport 错误建立结构化错误类型，统一设置入口和恢复动作。
@@ -78,10 +122,11 @@
 
 ### P0
 
-1. Context Contract Matrix 与 dispatch freshness tracing。
-2. 插入光标位于 frontmatter 或未闭合代码围栏时的上下文守卫。
-3. `t3c-edit` 结构化提案与复制出口的统一 Markdown 安全策略。
-4. bundle 软阈值和 release workflow 门禁。
+1. T3 原生线程管理菜单与单 Vault 交互边界的真机回归和错误恢复。
+2. Context Contract Matrix 与 dispatch freshness tracing。
+3. 插话、排队、打断、停止回执和不确定发送的真实 RPC 兼容矩阵。
+4. 插入光标位于 frontmatter 或未闭合代码围栏时的上下文守卫。
+5. bundle 软阈值和 release workflow 门禁。
 
 ### P1
 

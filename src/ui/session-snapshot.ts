@@ -1,6 +1,7 @@
 import type { ModelSelection } from '../t3/cli';
 import { isContextMode, normalizeVaultPath, type ContextMode } from '../context/context-pack';
 
+export const NEW_SESSION_KEY = '__new__';
 export const SESSION_SNAPSHOT_VERSION = 1 as const;
 export const MAX_SNAPSHOT_TABS = 8;
 export const MAX_SNAPSHOT_DRAFT_CHARS = 200_000;
@@ -42,6 +43,11 @@ export interface PersistedTabSnapshot {
   selection?: ModelSelection;
   extraOptions?: Record<string, string | boolean>;
   selectionExplicit?: boolean;
+  stashedDrafts?: Record<string, {
+    draft: string;
+    notes: Array<{ path: string }>;
+    anchoredRefs?: Array<{ path: string; kind: 'section' | 'block'; anchor: string }>;
+  }>;
 }
 
 export interface SessionSnapshot {
@@ -131,14 +137,16 @@ function sanitizeAnchoredRefs(raw: unknown): PersistedTabSnapshot['anchoredRefs'
   return rows.length > 0 ? rows : undefined;
 }
 
+function sanitizeDraft(value: unknown, limit: number): string {
+  if (typeof value !== 'string') return '';
+  if (!Number.isFinite(limit) || value.length <= limit) return value;
+  return Array.from(value).slice(0, Math.max(0, limit)).join('');
+}
+
 function sanitizeTab(raw: unknown, maxDraftChars: number): PersistedTabSnapshot | undefined {
   if (!isRecord(raw)) return undefined;
   const threadId = cleanString(raw.threadId, ID_PATTERN);
-  const draft = typeof raw.draft === 'string'
-    ? (Number.isFinite(maxDraftChars)
-      ? Array.from(raw.draft).slice(0, Math.max(0, Math.floor(maxDraftChars))).join('')
-      : raw.draft)
-    : '';
+  const draft = sanitizeDraft(raw.draft, maxDraftChars);
   const selection = sanitizeSelection(raw.selection);
   const extraOptions = sanitizeExtraOptions(raw.extraOptions);
   const excludedContextPaths = sanitizeNotePaths(raw.excludedContextPaths);
@@ -149,6 +157,24 @@ function sanitizeTab(raw: unknown, maxDraftChars: number): PersistedTabSnapshot 
   const bindingRaw = isRecord(raw.knowledgeBinding) ? raw.knowledgeBinding : undefined;
   const bindingMode = bindingRaw?.mode;
   const anchoredRefs = sanitizeAnchoredRefs(raw.anchoredRefs);
+  const rawStashes = isRecord(raw.stashedDrafts) ? raw.stashedDrafts : undefined;
+  const stashedDrafts: NonNullable<PersistedTabSnapshot['stashedDrafts']> = {};
+  if (rawStashes) {
+    for (const [key, value] of Object.entries(rawStashes)) {
+      if (Object.keys(stashedDrafts).length >= MAX_SNAPSHOT_TABS) break;
+      if (!isRecord(value) || FORBIDDEN_KEYS.has(key) || (key !== NEW_SESSION_KEY && !ID_PATTERN.test(key))) continue;
+      const rawNotes: unknown = value.notes;
+      const notes = sanitizeNotePaths(Array.isArray(rawNotes)
+        ? (rawNotes as unknown[]).map(note => isRecord(note) && typeof note.path === 'string' ? note.path : note)
+        : rawNotes);
+      const refs = sanitizeAnchoredRefs(value.anchoredRefs);
+      stashedDrafts[key] = {
+        draft: sanitizeDraft(value.draft, maxDraftChars),
+        notes: notes.map(path => ({ path })),
+        ...(refs ? { anchoredRefs: refs } : {}),
+      };
+    }
+  }
   const bindingNotePath = normalizeVaultPath(bindingRaw?.notePath);
   const bindingProjectEntryPath = normalizeVaultPath(bindingRaw?.projectEntryPath);
   const knowledgeBinding: PersistedTabSnapshot['knowledgeBinding'] = bindingRaw
@@ -169,6 +195,7 @@ function sanitizeTab(raw: unknown, maxDraftChars: number): PersistedTabSnapshot 
     notePaths: sanitizeNotePaths(raw.notePaths),
     ...(excludedContextPaths.length > 0 ? { excludedContextPaths } : {}),
     ...(anchoredRefs ? { anchoredRefs } : {}),
+    ...(Object.keys(stashedDrafts).length > 0 ? { stashedDrafts } : {}),
     ...(includeCurrentNote !== undefined ? { includeCurrentNote } : {}),
     ...(contextMode ? { contextMode } : {}),
     ...(raw.relationDepth === 1 || raw.relationDepth === 2 ? { relationDepth: raw.relationDepth } : {}),

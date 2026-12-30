@@ -1,7 +1,7 @@
 # T3-Codian 架构说明
 
 > **状态**：Accepted
-> **更新日期**：2026-12-27
+> **更新日期**：2026-12-30
 > **适用范围**：RPC-only Bridge 重构后的实现
 
 ## 1. 定位
@@ -37,7 +37,7 @@ Obsidian
 - `src/main.ts` 管理插件生命周期、设置保存、视图注册和后端重载。
 - `src/settings.ts` 只保存连接地址、CLI 辅助路径、默认模型和本地模型预设等客户端配置。
 - `src/settings-tab.ts` 提供连接说明、服务地址、CLI 辅助路径和一次性配对入口。配对输入在提交后立即清空，访问令牌只保存在内存。
-- `src/ui/ObsidianT3CodeView.ts` 管理标签页、会话选择、Context Pack、草稿、流式渲染、审批卡片、停止操作和显式插入。
+- `src/ui/ObsidianT3CodeView.ts` 是组合根，管理 Obsidian DOM、事件、渲染、订阅释放和用户可见反馈。标签与草稿状态由 `src/ui/session-state.ts` 管理，来源和 Context Pack freshness 由 `src/ui/context-controller.ts` 管理，线程菜单和命令确认由 `src/ui/thread-actions.ts` 管理。
 - `src/ui/sidebar-model.ts` 把状态投影为横幅、模型目录、用量和权限提示。连接失败只显示断开或重试语义。
 
 ### 3.2 状态与生命周期层
@@ -55,16 +55,18 @@ Obsidian
 
 ### 3.3 RPC 传输层
 
-`RpcBackend` 通过以下步骤建立连接：
+`RpcBackend` 目前保留兼容 facade。连接、订阅归约和线程领域命令分别由 `src/t3/rpc-transport.ts`、`src/t3/rpc-subscriptions.ts` 和 `src/t3/rpc-thread-service.ts` 负责。新增调用优先进入对应模块，迁移期间由 facade 保持现有调用契约。
+
+`RpcTransport` 通过以下步骤建立连接：
 
 1. 读取本机 `server-runtime.json`，或使用设置中的显式 origin。
 2. 请求 `/.well-known/t3/environment`，验证 Orchestration Protocol v2 和 environment identity。
 3. 本机需要鉴权时，通过 `t3 auth session issue` 获取短期 session。远程连接使用一次性配对码兑换内存 Bearer token。
 4. 调用 `/api/auth/websocket-ticket/rpc`，服务端不支持时回退到兼容端点 `/api/auth/websocket-ticket`。
 5. 建立 `/ws` WebSocket，并通过 Effect-RPC v2 的 request、chunk、ack、interrupt、ping 和 pong 帧通信。
-6. 订阅 shell、provider、thread 和 server config 流，按 sequence 归约快照与增量事件。
+6. 建立连接后由 `RpcSubscriptions` 订阅 shell、provider、thread 和 server config 流，按 sequence 归约快照与增量事件，并负责断开清理和 HTTP resync。
 
-RPC 写入包括 `thread.create`、`message.dispatch`、`thread.stop`、`run.interrupt`、模型/权限/交互模式变更、`runtime-request.respond` 和线程标签。每个写入使用稳定的 `commandId` 与 `messageId`，避免断线重试产生重复消息。
+`RpcThreadService` 负责线程查询、分页、创建、消息派发、停止、模型/运行模式变更、审批响应和不确定写入核对。RPC 写入包括 `thread.create`、`message.dispatch`、`thread.stop`、`orchestration.forceStopThread`、显式声明时的 `run.interrupt`、模型/权限/交互模式变更、`runtime-request.respond` 和线程标签。停止命令按服务端能力选择，`threadStop` 使用 `thread.stop`，`threadForceStop` 使用独立的 `orchestration.forceStopThread`，没有明确停止能力时拒绝写入。每个写入使用稳定的 `commandId` 与 `messageId`，避免断线重试产生重复消息。线程写入在派发前同时校验当前项目、线程 shell/detail 投影、同步状态以及 transport epoch/attempt。忙碌跟进在本地捕获 `expectedRunId`，默认自动策略可以由服务端能力选择插话或排队，显式模式只发送一个明确的 `dispatchMode`。
 
 ### 3.4 协议归约层
 
@@ -125,3 +127,4 @@ RPC-only 方案减少了两套会话状态、两种权限语义、两套重试�
 - [ADR-0012 RPC-only Bridge](adr/0012-t3-codian-rpc-only-bridge.md)
 - [ADR-0010 T3 Code 后端方向](adr/0010-t3-code-backend-adaptation-direction.md)
 - [ADR-0011 会话生命周期状态模型](adr/0011-session-lifecycle-state-machine.md)
+- [ADR-0014 会话状态与 RPC 生命周期的职责边界](adr/0014-session-and-rpc-boundaries.md)

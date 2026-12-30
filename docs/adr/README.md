@@ -21,6 +21,8 @@
 | [0010](0010-t3-code-backend-adaptation-direction.md) | 坚持 T3 Code 作为 Agent 后端，插件专注 Obsidian 适配层与远程/后台服务接入方向 | **Superseded by 0012** | 2026-12-20 |
 | [0011](0011-session-lifecycle-state-machine.md) | 渐进式连接与会话生命周期状态模型 | **Accepted** | 2026-12-26 |
 | [0012](0012-t3-codian-rpc-only-bridge.md) | T3-Codian Bridge 定位与 RPC-only 架构 | **Accepted** | 2026-12-27 |
+| [0013](0013-t3-native-thread-management.md) | 吸收 T3 Code 原生线程管理并保持单 Vault 交互边界 | **Accepted** | 2026-12-30 |
+| [0014](0014-session-and-rpc-boundaries.md) | 会话状态与 RPC 生命周期的职责边界 | **Accepted** | 2026-12-30 |
 
 ---
 

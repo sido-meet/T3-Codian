@@ -238,12 +238,19 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
   const sel = parseThreadSelection(t.modelSelection);
   const pendingReq = record(t.pendingRuntimeRequest);
   const hasPending = Boolean(str(pendingReq.id) && pendingReq.status === 'pending');
-  const settledAt = str(t.settledAt);
+  const settledAt = t.settledOverride === 'active' ? undefined : str(t.settledAt);
   const settled = Boolean(settledAt) || t.settledOverride === 'settled';
   const pinned = Boolean(t.pinnedAt);
-  const snoozed = Boolean(t.snoozedUntil || t.snoozedAt);
+  const snoozedUntil = t.snoozedUntil === null
+    ? undefined
+    : str(t.snoozedUntil) ?? str(t.snoozedAt);
+  const snoozed = Boolean(snoozedUntil && Date.parse(snoozedUntil) > Date.now());
   const archived = Boolean(t.archivedAt);
   const status = str(t.status) ?? 'idle';
+  const latestRunId = str(t.latestRunId);
+  const completed = str(t.latestRunCompletedAt);
+  const completedAt = Date.parse(completed ?? '');
+  const canMarkUnread = Number.isFinite(completedAt) && status !== 'cancelled' && status !== 'interrupted';
   const tags = Array.isArray(t.tags)
     ? t.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 20)
     : [];
@@ -260,10 +267,16 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
     ...(str(t.runtimeMode) ? { runtimeMode: str(t.runtimeMode) } : {}),
     ...(str(t.interactionMode) ? { interactionMode: str(t.interactionMode) } : {}),
     ...(str(t.link) ? { link: str(t.link) } : {}),
+    ...(latestRunId ? { latestRunId } : {}),
+    ...(canMarkUnread ? {
+      latestRunCompletedAt: completed,
+      unread: completedAt > Date.parse(str(t.lastVisitedAt) ?? ''),
+    } : {}),
     settled,
     ...(settledAt ? { settledAt } : {}),
     pinned,
     snoozed,
+    snoozedUntil: snoozed ? snoozedUntil : undefined,
     archived,
     ...(tags.length > 0 ? { tags } : {}),
     ...(hasPending ? { pendingRequestCount: 1 } : {}),
@@ -1118,6 +1131,13 @@ export function reduceThreadStreamItem(
   } else if (evType === 'run.created' || evType === 'run.updated') {
     const runId = str(payload.id);
     const runStatus = str(payload.status);
+    const lateKnownRun = Boolean(
+      runId
+      && nextDetail.runIds.includes(runId)
+      && nextDetail.latestRunId
+      && nextDetail.latestRunId !== runId
+      && nextDetail.activeRunId !== runId,
+    );
     const runIds = runId && !nextDetail.runIds.includes(runId) ? [...nextDetail.runIds, runId] : nextDetail.runIds;
     if (runId) {
       const existingRuns = Array.isArray(acc.rawProjection.runs) ? acc.rawProjection.runs.map(r => record(r)) : [];
@@ -1126,7 +1146,7 @@ export function reduceThreadStreamItem(
         runs: upsertById(existingRuns as Array<{ id: string }>, payload as { id: string }),
       };
     }
-    const nextThread = runStatus ? { ...nextDetail.thread, status: runStatus } : nextDetail.thread;
+    const nextThread = runStatus && !lateKnownRun ? { ...nextDetail.thread, status: runStatus } : nextDetail.thread;
     const isActiveRun = Boolean(runStatus && ACTIVE_RUN_STATUSES.has(runStatus));
     const clearedActiveRun = Boolean(
       runStatus
@@ -1161,10 +1181,10 @@ export function reduceThreadStreamItem(
       thread: nextThread,
       ...(nextMessages !== nextDetail.messages ? { messages: nextMessages } : {}),
       runIds,
-      ...(runId ? { latestRunId: runId } : {}),
-      ...(isActiveRun
+      ...(!lateKnownRun && runId ? { latestRunId: runId } : {}),
+      ...(!lateKnownRun && isActiveRun
         ? { activeRunId: runId ?? nextDetail.activeRunId }
-        : clearedActiveRun ? { activeRunId: undefined } : {}),
+        : !lateKnownRun && clearedActiveRun ? { activeRunId: undefined } : {}),
     };
   } else if (evType === 'provider-turn.updated') {
     const providerTurns = upsertProviderTurn(acc.rawProjection.providerTurns, payload);

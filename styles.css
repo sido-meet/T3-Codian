@@ -116,7 +116,12 @@
 }
 
 .t3c-msg-user-body,
-.t3c-msg-plain { white-space: pre-wrap; }
+.t3c-msg-plain,
+.t3c-markdown {
+  white-space: pre-wrap;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
 
 .t3c-markdown > :first-child { margin-top: 0; }
 .t3c-markdown > :last-child { margin-bottom: 0; }
@@ -143,17 +148,21 @@
   border: 1px solid var(--background-modifier-border);
 }
 
+.t3c-msg-tools,
 .t3c-msg-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.t3c-msg-tools {
   margin-top: 4px;
   transition: opacity 0.12s ease;
 }
+.t3c-msg.is-user .t3c-msg-tools { justify-content: flex-end; }
 @media (hover: hover) {
-  .t3c-msg.is-assistant .t3c-msg-actions { opacity: 0; }
-  .t3c-msg.is-assistant:hover .t3c-msg-actions,
-  .t3c-msg.is-assistant:focus-within .t3c-msg-actions { opacity: 1; }
+  .t3c-msg-tools { opacity: 0; }
+  .t3c-msg:hover .t3c-msg-tools,
+  .t3c-msg:focus-within .t3c-msg-tools { opacity: 1; }
 }
 .t3c-msg.is-assistant.is-streaming .t3c-markdown::after {
   content: '▍';
@@ -487,6 +496,7 @@
 .obsidian-t3-code .t3c-textarea,
 .obsidian-t3-code .t3c-textarea:focus {
   flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   min-height: 44px;
   max-height: 180px;
@@ -517,6 +527,11 @@
   color: var(--text-on-accent);
 }
 .obsidian-t3-code .t3c-send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.obsidian-t3-code .t3c-delivery-btn {
+  flex: none;
+  width: 22px;
+  padding: 0;
+}
 .obsidian-t3-code .t3c-stop-btn {
   flex-shrink: 0;
   border-radius: 50%;
@@ -988,6 +1003,26 @@
 /* 历史、用量、权限弹层细节 */
 .t3c-history-list { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .t3c-group-label { padding: 6px 6px 2px; color: var(--text-faint); font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); }
+.t3c-session-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px;
+}
+.t3c-session-entry > .t3c-icon-btn {
+  color: var(--text-faint);
+}
+.t3c-session-entry:is(:hover, :focus-within) > .t3c-icon-btn {
+  color: var(--text-normal);
+}
+.t3c-rename {
+  display: flex;
+  gap: var(--size-4-2);
+}
+.t3c-rename input {
+  min-width: 0;
+  flex: 1;
+}
 .obsidian-t3-code .t3c-session-row {
   display: flex;
   flex-direction: column;
@@ -1007,6 +1042,7 @@
   cursor: pointer;
 }
 .obsidian-t3-code .t3c-session-row:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.obsidian-t3-code .t3c-session-row:focus-visible { box-shadow: var(--input-shadow-focus); }
 .obsidian-t3-code .t3c-session-row[aria-current="true"] { background: var(--background-modifier-hover); color: var(--text-accent); }
 .t3c-session-row-top {
   display: flex;

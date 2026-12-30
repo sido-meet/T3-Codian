@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "build": "node scripts/sync-skills.mjs && node esbuild.config.mjs --production && node scripts/verify-bundle.mjs",
+    "verify-bundle": "node scripts/verify-bundle.mjs",
     "dev": "node esbuild.config.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",

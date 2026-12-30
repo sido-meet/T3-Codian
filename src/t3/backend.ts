@@ -3,6 +3,55 @@ import type { Message } from './transcript';
 
 export type BackendMode = 'rpc';
 
+export type ThreadAction =
+  | { type: 'pin' | 'unpin' | 'unsnooze' | 'settle' | 'unsettle' | 'mark-unread' | 'visit' }
+  | { type: 'snooze'; snoozedUntil: string };
+
+export interface ThreadCapabilities {
+  threadPinning?: boolean;
+  threadSnooze?: boolean;
+  threadSettlement?: boolean;
+  threadVisitedTracking?: boolean;
+}
+
+export function supportsThreadAction(caps: ThreadCapabilities, type: ThreadAction['type']): boolean {
+  switch (type) {
+    case 'pin':
+    case 'unpin': return caps.threadPinning === true;
+    case 'snooze':
+    case 'unsnooze': return caps.threadSnooze === true;
+    case 'settle':
+    case 'unsettle': return caps.threadSettlement === true;
+    case 'visit':
+    case 'mark-unread': return caps.threadVisitedTracking === true;
+  }
+}
+
+export function threadActionConfirmed(target: CliThread, thread: CliThread | undefined, action: ThreadAction): boolean {
+  if (!thread || !target.projectId || thread.projectId !== target.projectId || thread.threadId !== target.threadId) return false;
+  if ((action.type === 'settle' || action.type === 'visit' || action.type === 'mark-unread')
+    && thread.latestRunId !== target.latestRunId) return false;
+  const snoozeConfirmed = (requested: string): boolean => {
+    const actual = thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : NaN;
+    const expected = Date.parse(requested);
+    return thread.snoozed === true
+      && Number.isFinite(actual)
+      && Number.isFinite(expected)
+      && Math.abs(actual - expected) <= 90_000;
+  };
+  switch (action.type) {
+    case 'pin': return thread.pinned === true;
+    case 'unpin': return thread.pinned === false;
+    case 'snooze': return snoozeConfirmed(action.snoozedUntil);
+    case 'unsnooze': return thread.snoozed === false && !thread.snoozedUntil;
+    case 'settle': return thread.settled === true;
+    case 'unsettle': return thread.settled === false;
+    case 'mark-unread':
+    case 'visit':
+      return thread.latestRunCompletedAt === target.latestRunCompletedAt && thread.unread === (action.type === 'mark-unread');
+  }
+}
+
 export type ConnectionPhase =
   | 'idle'
   | 'connecting'
@@ -10,7 +59,7 @@ export type ConnectionPhase =
   | 'reconnecting'
   | 'disconnected';
 
-export interface BackendCapabilities {
+export interface BackendCapabilities extends ThreadCapabilities {
   mode: BackendMode;
   supportsLiveCatalog: boolean;
   supportsProviderRefresh: boolean;
@@ -239,9 +288,19 @@ export interface SendMessageInput {
   modelSelection?: BackendModelSelection;
   runtimeMode?: string;
   interactionMode?: 'default' | 'plan';
+  dispatchMode?: MessageDispatchMode;
+  deliveryIntent?: 'auto' | 'steer' | 'restart';
+  explicitQueue?: boolean;
   expectedRunId?: string;
   onThreadReady?: (threadId: string) => Promise<void> | void;
 }
+
+export type MessageDispatchMode =
+  | { type: 'start_immediately' }
+  | { type: 'queue_after_active' }
+  | { type: 'steer_active'; targetRunId: string }
+  | { type: 'restart_active'; targetRunId: string }
+  | { type: 'defer_start'; workspaceStrategy?: string };
 
 export interface ApprovalResponseInput {
   threadId: string;
@@ -269,6 +328,7 @@ export interface T3Backend {
   setModelSelection(threadId: string, commandId: string, selection: BackendModelSelection): Promise<void>;
   setRuntimeMode(threadId: string, commandId: string, runtimeMode: string): Promise<void>;
   setInteractionMode(threadId: string, commandId: string, mode: 'default' | 'plan'): Promise<void>;
+  manageThread(thread: CliThread, commandId: string, action: ThreadAction): Promise<void>;
   respondRuntimeRequest(input: ApprovalResponseInput): Promise<void>;
   setThreadTag?(threadId: string, commandId: string, tag: string, tagged: boolean): Promise<void>;
   loadOlderThreads?(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage>;
