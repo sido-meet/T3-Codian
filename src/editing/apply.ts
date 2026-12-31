@@ -1,6 +1,7 @@
 import { FileSystemAdapter } from 'obsidian';
-import type { App, Editor, TAbstractFile, TFile } from 'obsidian';
+import type { App, Editor, TFile } from 'obsidian';
 import { resolve } from 'node:path';
+import { isMarkdownFile } from '../context/obsidian-index';
 import { VaultSafetyGuard } from '../t3/vault-guard';
 import {
   applySectionEdit,
@@ -20,10 +21,6 @@ function vaultFile(app: App, path: string): TFile | undefined {
   return isMarkdownFile(file) ? file : undefined;
 }
 
-function isMarkdownFile(file: TAbstractFile | null | undefined): file is TFile {
-  return Boolean(file && 'extension' in file && file.extension === 'md');
-}
-
 async function assertVaultTarget(app: App, path: string): Promise<void> {
   const adapter = app.vault.adapter;
   if (!(adapter instanceof FileSystemAdapter)) {
@@ -41,10 +38,11 @@ function assertActiveEditor(app: App, proposal: PreparedEditProposal, deps: Edit
     throw new Error('请先打开目标笔记，并在原文选区上应用替换。');
   }
   const leaf = app.workspace.getMostRecentLeaf(app.workspace.rootSplit);
-  const view = leaf?.view as { file?: TFile; editor?: Editor } | undefined;
+  const view = leaf?.view as { file?: TFile; editor?: Editor; getMode?: () => string } | undefined;
   if (view?.file?.path !== proposal.path || view.editor !== deps.activeEditor) {
     throw new Error(`当前编辑器未显示目标笔记：${proposal.path}。`);
   }
+  if (view.getMode?.() === 'preview') throw new Error('请切换到编辑模式后再替换选区。');
   return deps.activeEditor;
 }
 
@@ -128,14 +126,19 @@ function activeMarkdownText(content: string): string {
   return output.join('');
 }
 
-function containsActiveWikilink(content: string, link: string): boolean {
-  return activeMarkdownText(content).includes(link);
+function containsActiveWikilink(content: string, path: string): boolean {
+  const visible = activeMarkdownText(content).replace(/(`+)[^`\n]*?\1/g, '');
+  for (const match of visible.matchAll(/(?<!\\)\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
+    if (wikilinkTarget(match[1].trim()) === wikilinkTarget(path)) return true;
+  }
+  return false;
 }
 
 function stableJson(value: Record<string, unknown>): string {
   const clean: Record<string, unknown> = {};
   for (const key of Object.keys(value).sort()) {
-    if (key === 'position') continue;
+    const field = value[key];
+    if (key === 'position' && field && typeof field === 'object' && 'start' in field && 'end' in field) continue;
     clean[key] = value[key];
   }
   return JSON.stringify(clean);
@@ -157,6 +160,7 @@ export async function prepareEditProposal(
     throw new Error(`未找到笔记：${proposal.path}`);
   }
   let before: string;
+  let diffBefore: string | undefined;
   let after = proposal.after;
   let diffAfter = proposal.after;
   let mtime = 0;
@@ -171,12 +175,21 @@ export async function prepareEditProposal(
       await assertVaultTarget(app, proposal.linkFrom);
       const source = vaultFile(app, proposal.linkFrom);
       if (!source) throw new Error(`未找到要追加链接的笔记：${proposal.linkFrom}`);
-      linkBaseRevision = revision(source, await app.vault.cachedRead(source));
+      const content = await app.vault.cachedRead(source);
+      if (!containsActiveWikilink(content, proposal.path) && !activeMarkdownText(content + '\n\nx').endsWith('x')) {
+        throw new Error('链接将落入未结束的代码块、属性或注释，请先补齐来源笔记。');
+      }
+      linkBaseRevision = revision(source, content);
     }
   } else if (proposal.kind === 'update-properties') {
     before = frontmatterJson(app, file!);
-    after = JSON.stringify({ ...JSON.parse(before), ...(proposal.properties ?? {}) });
-    diffAfter = after;
+    const original = JSON.parse(before) as Record<string, unknown>;
+    const changed = Object.entries(proposal.properties ?? {})
+      .filter(([key, value]) => JSON.stringify(original[key]) !== JSON.stringify(value));
+    if (changed.length === 0) throw new Error('Properties 已一致，无需重复写入。');
+    diffBefore = JSON.stringify(Object.fromEntries(changed.map(([key]) => [key, original[key]])), null, 2);
+    diffAfter = JSON.stringify(Object.fromEntries(changed), null, 2);
+    after = JSON.stringify({ ...original, ...(proposal.properties ?? {}) });
     mtime = file!.stat.mtime;
   } else {
     const content = await app.vault.cachedRead(file!);
@@ -184,6 +197,9 @@ export async function prepareEditProposal(
     mtime = file!.stat.mtime;
     if (proposal.kind === 'replace-selection') {
       const selection = deps.activePath === proposal.path ? deps.activeEditor?.getSelection() : '';
+      if (selection && proposal.before && selection.replace(/\r\n?/g, '\n') !== proposal.before.replace(/\r\n?/g, '\n')) {
+        throw new Error('当前选区与提案原文不一致，请重新选择原文。');
+      }
       before = selection || proposal.before;
       if (!before) throw new Error('replace-selection 需要当前选区或提案中的 before 内容。');
       if (deps.activePath === proposal.path && deps.activeEditor) {
@@ -208,7 +224,7 @@ export async function prepareEditProposal(
     baseRevision: file
       ? revision(file, baseContent ?? await app.vault.cachedRead(file))
       : { mtime, hash: contentHash('') },
-    diff: lineDiff(before, diffAfter),
+    diff: lineDiff(diffBefore ?? before, diffAfter),
     targetExists: Boolean(file),
     ...(selectionRange ? { selectionRange } : {}),
   };
@@ -270,7 +286,7 @@ export async function applyPreparedEdit(
     case 'insert-section':
     case 'complete-section':
       await app.vault.process(file!, content => {
-        if (contentHash(content) !== proposal.baseRevision.hash) {
+        if (file!.path !== proposal.path || contentHash(content) !== proposal.baseRevision.hash) {
           throw new Error(`「${proposal.path}」已被外部修改，已中止写入。请重新生成编辑提案。`);
         }
         return applySectionEdit(content, proposal);
@@ -279,7 +295,7 @@ export async function applyPreparedEdit(
     case 'update-properties':
       await app.fileManager.processFrontMatter(file!, rawFrontmatter => {
         const frontmatter = rawFrontmatter as Record<string, unknown>;
-        if (stableJson(frontmatter) !== proposal.before) {
+        if (file!.path !== proposal.path || stableJson(frontmatter) !== proposal.before) {
           throw new Error(`「${proposal.path}」的 Properties 已被外部修改，已中止写入。请重新生成编辑提案。`);
         }
         for (const [key, value] of Object.entries(proposal.properties ?? {})) {
@@ -295,11 +311,11 @@ export async function applyPreparedEdit(
         const link = `[[${wikilinkTarget(proposal.path)}]]`;
         try {
           await app.vault.process(linkSource, content => {
-            if (contentHash(content) !== proposal.linkBaseRevision!.hash) {
+            if (linkSource.path !== proposal.linkFrom || contentHash(content) !== proposal.linkBaseRevision!.hash) {
               throw new Error(`「${proposal.linkFrom}」已被外部修改，已中止创建与链接写入。请重新生成编辑提案。`);
             }
             const newline = content.includes('\r\n') ? '\r\n' : content.includes('\r') ? '\r' : '\n';
-            if (containsActiveWikilink(content, link)) return content;
+            if (containsActiveWikilink(content, proposal.path)) return content;
             const suffix = content.match(/(?:\r\n|\n|\r)+$/)?.[0] ?? '';
             const trimmed = content.slice(0, content.length - suffix.length);
             const separator = trimmed ? `${newline}${newline}` : '';

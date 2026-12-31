@@ -25,7 +25,6 @@ const PASSIVE_CODE_LANGUAGES = new Set([
 ]);
 
 const ALLOWED_LINK_SCHEMES = /^(?:https?:|mailto:)/i;
-const URL_RE = /^<([^>]*)>|^(\S+)/;
 const DANGEROUS_ELEMENTS = 'script, iframe, object, embed, img, audio, video, style, form, link, picture, source, base, meta';
 const DANGEROUS_TAG_SET = new Set(DANGEROUS_ELEMENTS.split(', ').map(s => s.toUpperCase()));
 
@@ -43,8 +42,9 @@ interface SanitizeState {
 function fenceInfo(info: string): [string, boolean] {
   const t = info.trim();
   if (t === '') return ['', false];
-  const lang = t.split(/\s+/)[0].toLowerCase();
-  return PASSIVE_CODE_LANGUAGES.has(lang) && t === lang ? [lang, false] : ['text', true];
+  const lower = t.toLowerCase();
+  const lang = lower.split(/\s+/)[0];
+  return lower === lang && PASSIVE_CODE_LANGUAGES.has(lang) ? [lang, false] : ['text', true];
 }
 
 function isEscaped(s: string, i: number): boolean {
@@ -73,12 +73,58 @@ function keepsContainer(line: string, openPrefix: string): boolean {
   if (!/\S/.test(openPrefix)) {
     return line.trim() === '' || /^(?: {4}|\t)/.test(line);
   }
-  return line.trim() === '' || /^(?:[ \t]+|[-*+]|\d+[.)]|>)/.test(line);
+  return line.trim() === '' || /^(?: {2,}|\t)/.test(line);
 }
 
-function normalizeLinkUrl(rawInner: string): string {
-  const m = URL_RE.exec(rawInner.trim());
-  return (m ? m[1] ?? m[2] : '').trim();
+interface LinkDestination {
+  url: string;
+  title?: string;
+  wrapped: boolean;
+}
+
+function validLinkTitle(rest: string): string | undefined {
+  const quote = rest[0];
+  if (quote !== '"' && quote !== "'" && quote !== '(') return undefined;
+  const close = quote === '(' ? ')' : quote;
+  if (rest.length < 2 || rest[rest.length - 1] !== close) return undefined;
+  for (let i = 1; i < rest.length - 1; i++) {
+    const c = rest[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '\n' || c === '\r' || c === close) return undefined;
+  }
+  return rest;
+}
+
+function parseLinkDestination(raw: string): LinkDestination | null {
+  const s = raw.trim();
+  if (s === '') return null;
+  let url: string;
+  let rest: string;
+  let wrapped = false;
+  if (s[0] === '<') {
+    const close = s.indexOf('>');
+    if (close < 0) return null;
+    url = s.slice(1, close).replace(/ /g, '%20');
+    rest = s.slice(close + 1).trim();
+    wrapped = true;
+  } else {
+    let end = 0;
+    let depth = 0;
+    while (end < s.length) {
+      const c = s[end];
+      if (c === '\\') { end += 2; continue; }
+      if (c === '(') depth++;
+      else if (c === ')') {
+        if (depth === 0) break;
+        depth--;
+      } else if (/\s/.test(c) && depth === 0) break;
+      end++;
+    }
+    url = s.slice(0, end);
+    if (url === '') return null;
+    rest = s.slice(end).trim();
+  }
+  return { url, title: rest ? validLinkTitle(rest) : undefined, wrapped };
 }
 
 function isSafeUrl(url: string): boolean {
@@ -88,6 +134,15 @@ function isSafeUrl(url: string): boolean {
     if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return false;
   }
   return true;
+}
+
+function isSafeInternalHref(href: string): boolean {
+  if (!href || href.startsWith('//')) return false;
+  for (let i = 0; i < href.length; i++) {
+    const code = href.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return false;
+  }
+  return !/^[a-z][a-z0-9+.-]*:/i.test(href);
 }
 
 function bracketMatch(s: string): Int32Array {
@@ -203,9 +258,9 @@ function neutralizeLinks(s: string, state: SanitizeState, depth: number): string
       continue;
     }
     const safeLabel = fixLabel(label, state, depth);
-    const url = normalizeLinkUrl(s.slice(close + 2, p - 1));
-    if (isSafeUrl(url)) {
-      out += `[${safeLabel}](${url})`;
+    const dest = parseLinkDestination(s.slice(close + 2, p - 1));
+    if (dest && isSafeUrl(dest.url)) {
+      out += `[${safeLabel}](${dest.url}${dest.title ? ` ${dest.title}` : ''})`;
     } else {
       out += `${safeLabel.trim() || 'link'} (blocked link)`;
       state.n++;
@@ -215,9 +270,8 @@ function neutralizeLinks(s: string, state: SanitizeState, depth: number): string
   return out;
 }
 
-function parseDefDest(text: string): [string, boolean] | null {
-  const m = URL_RE.exec(text.trim());
-  return m ? [m[1] ?? m[2], m[1] !== undefined] : null;
+function parseDefDest(text: string): LinkDestination | null {
+  return parseLinkDestination(text.trim());
 }
 
 function neutralizeRefDefs(block: string, state: SanitizeState): string {
@@ -256,10 +310,11 @@ function neutralizeRefDefs(block: string, state: SanitizeState): string {
       next = dest !== null;
     }
     if (!dest) continue;
-    if (isSafeUrl(dest[0])) {
-      if (dest[1]) {
-        if (next) lines[endIdx + 1] = `${nextPrefix}${dest[0]}`;
-        else if (endIdx === i) lines[i] = `${prefix}[${label}]: ${dest[0]}`;
+    if (isSafeUrl(dest.url)) {
+      if (dest.wrapped) {
+        const value = `${dest.url}${dest.title ? ` ${dest.title}` : ''}`;
+        if (next) lines[endIdx + 1] = `${nextPrefix}${value}`;
+        else if (endIdx === i) lines[i] = `${prefix}[${label}]: ${value}`;
       }
       i = endIdx;
       continue;
@@ -289,9 +344,10 @@ function rewriteImagesAndLinks(s: string, state: SanitizeState, code: boolean): 
       return '&lt;';
     });
   }
-  return s.replace(/<(?=[/?!]?[a-zA-Z!])/g, () => {
+  return s.replace(/<([^<>\s]+)>|<(?=[/?!]?[a-zA-Z!])/g, (match, inner?: string) => {
+    if (inner !== undefined && isSafeUrl(inner)) return match;
     state.n++;
-    return '&lt;';
+    return inner !== undefined ? `&lt;${inner}>` : '&lt;';
   });
 }
 
@@ -307,6 +363,11 @@ function transformPlain(chunk: string, insertion: boolean, state: SanitizeState,
     state.n++;
     return '(blocked math)';
   });
+}
+
+function interruptsParagraph(line: string): boolean {
+  const rest = line.replace(/^ {0,3}/, '');
+  return /^(?:#{1,6}(?:[ \t]|$)|>|[-*+](?:[ \t]|$)|\d+[.)](?:[ \t]|$)|`{3,}|~{3,}|\[\^[^\]\r\n]+\]:)/.test(rest);
 }
 
 function sanitizeProseBlock(block: string, insertion: boolean, state: SanitizeState, code: boolean): string {
@@ -347,6 +408,8 @@ function sanitizeProseBlock(block: string, insertion: boolean, state: SanitizeSt
           let k = j + 1;
           while (block[k] === ' ' || block[k] === '\t') k++;
           if (block[k] === '\n') break;
+          const lineEnd = block.indexOf('\n', j + 1);
+          if (interruptsParagraph(block.slice(j + 1, lineEnd < 0 ? block.length : lineEnd))) break;
           j++;
         } else if (block[j] === '`') {
           let run = 0;
@@ -578,12 +641,13 @@ export function hardenRenderedMarkdown(container: HTMLElement): void {
     }
     if (tag === 'A') {
       const href = root.getAttribute('href')?.trim() ?? '';
-      if (!isSafeUrl(href)) {
-        root.removeAttribute('href');
-        root.classList?.add('is-blocked-link');
-      } else {
+      const internal = root.classList?.contains('internal-link') || root.classList?.contains('footnote-backref') || href.startsWith('#');
+      if (isSafeUrl(href)) {
         root.setAttribute('target', '_blank');
         root.setAttribute('rel', 'noopener noreferrer');
+      } else if (!(internal && isSafeInternalHref(href))) {
+        root.removeAttribute('href');
+        root.classList?.add('is-blocked-link');
       }
     }
     for (const child of Array.from(root.children)) {

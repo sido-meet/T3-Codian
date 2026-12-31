@@ -143,4 +143,147 @@ describe('session-state', () => {
     expect(parked.a.notes).toEqual([{ path: 'a.md' }]);
     expect(Object.getPrototypeOf(parked)).toBe(Object.prototype);
   });
+
+  it('isolates the active-note and Related mode when switching history sessions', () => {
+    const threadA = { threadId: 'th-a', title: 'A', status: 'idle' };
+    const threadB = { threadId: 'th-b', title: 'B', status: 'idle' };
+    const tab = createSessionTab({ id: 'tab-1', badgeNumber: 1, threadId: 'th-a', draft: 'A draft' });
+    tab.contextMode = 'related';
+    tab.includeCurrentNote = true;
+    tab.contextOrigin = 'manual';
+
+    changeSessionThread(tab, threadB);
+    expect(tab).toMatchObject({ contextMode: 'explicit', includeCurrentNote: false });
+
+    changeSessionThread(tab, threadA);
+    expect(tab).toMatchObject({
+      contextMode: 'related',
+      includeCurrentNote: true,
+      contextOrigin: 'manual',
+    });
+  });
+
+  it('keeps two-hop Related expansion with the session that enabled it', () => {
+    const threadA = { threadId: 'th-a', title: 'A', status: 'idle' };
+    const threadB = { threadId: 'th-b', title: 'B', status: 'idle' };
+    const tab = createSessionTab({ id: 'tab-1', badgeNumber: 1, threadId: 'th-a', draft: 'compare notes' });
+    tab.contextMode = 'related';
+    tab.includeCurrentNote = true;
+    tab.relationDepth = 2;
+
+    changeSessionThread(tab, threadB);
+    expect(tab.relationDepth).toBe(1);
+
+    changeSessionThread(tab, threadA);
+    expect(tab.relationDepth).toBe(2);
+  });
+
+  it('keeps excluded Related notes isolated to their session', () => {
+    const threadA = { threadId: 'th-a', title: 'A', status: 'idle' };
+    const threadB = { threadId: 'th-b', title: 'B', status: 'idle' };
+    const tab = createSessionTab({ id: 'tab-1', badgeNumber: 1, threadId: 'th-a', draft: 'compare notes' });
+    tab.contextMode = 'related';
+    tab.includeCurrentNote = true;
+    tab.excludedContextPaths.add('Related/blocked.md');
+
+    changeSessionThread(tab, threadB);
+    expect(tab.excludedContextPaths.size).toBe(0);
+
+    changeSessionThread(tab, threadA);
+    expect([...tab.excludedContextPaths]).toEqual(['Related/blocked.md']);
+  });
+
+  it('preserves a pinned note across a history visit even before the draft is typed', () => {
+    const threadB = { threadId: 'th-b', title: 'B', status: 'idle' };
+    const tab = createSessionTab({ id: 'tab-1', badgeNumber: 1 });
+    tab.knowledgeBinding = {
+      mode: 'pinned',
+      notePath: 'Projects/Alpha.md',
+      projectId: 'project-alpha',
+      projectEntryPath: 'Projects/Alpha.md',
+    };
+    tab.includeCurrentNote = true;
+    tab.contextMode = 'active';
+
+    changeSessionThread(tab, threadB);
+    expect(tab.knowledgeBinding).toEqual({ mode: 'none' });
+
+    changeSessionThread(tab, undefined);
+    expect(tab.knowledgeBinding).toEqual({
+      mode: 'pinned',
+      notePath: 'Projects/Alpha.md',
+      projectId: 'project-alpha',
+      projectEntryPath: 'Projects/Alpha.md',
+    });
+  });
+
+  it('restores the parked-draft Return banner after a snapshot reload', () => {
+    const threadA = { threadId: 'th-a', title: 'A', status: 'idle' };
+    const threadB = { threadId: 'th-b', title: 'B', status: 'idle' };
+    const tab = createSessionTab({ id: 'tab-1', badgeNumber: 1, threadId: 'th-a', draft: 'parked draft' });
+    tab.thread = threadA;
+    changeSessionThread(tab, threadB);
+    expect(tab.draftHint).toEqual({ key: 'th-a', title: 'A' });
+
+    const snapshot = sanitizeSessionSnapshot(buildSessionSnapshot({
+      key: 'vault::project',
+      tabs: [tab],
+      activeTabId: tab.id,
+      updatedAt: 1,
+    }));
+    expect(snapshot?.tabs[0]?.draftHint).toEqual({ key: 'th-a', title: 'A' });
+
+    const restored = restoreSession(snapshot!, path => ({ path }));
+    expect(restored.tabs[0]!.draftHint).toEqual({ key: 'th-a', title: 'A' });
+    expect(restored.tabs[0]!.stashedDrafts.has('th-a')).toBe(true);
+  });
+
+  it('round-trips a parked draft with its context and knowledge binding through reload', () => {
+    const threadB = { threadId: 'th-b', title: 'B', status: 'idle' };
+    const tab = createSessionTab({ id: 'tab-1', badgeNumber: 1, threadId: 'th-a', draft: 'continue in A' });
+    tab.includeCurrentNote = true;
+    tab.contextMode = 'related';
+    tab.contextOrigin = 'manual';
+    tab.relationDepth = 2;
+    tab.excludedContextPaths.add('Related/blocked.md');
+    tab.knowledgeBinding = {
+      mode: 'pinned',
+      notePath: 'Projects/Alpha.md',
+      projectId: 'project-alpha',
+      projectEntryPath: 'Projects/Alpha.md',
+    };
+    changeSessionThread(tab, threadB);
+
+    tab.draft = 'continue in B';
+    tab.includeCurrentNote = false;
+    tab.contextMode = 'explicit';
+    tab.contextOrigin = 'manual';
+    tab.relationDepth = 1;
+    tab.excludedContextPaths.clear();
+
+    const snapshot = sanitizeSessionSnapshot(buildSessionSnapshot({
+      key: 'vault::project',
+      tabs: [tab],
+      activeTabId: tab.id,
+      updatedAt: 2,
+    }));
+    const restored = restoreSession(snapshot!, path => ({ path }));
+    const restoredTab = restored.tabs[0]!;
+    restoreDraft(restoredTab, 'th-a');
+
+    expect(restoredTab).toMatchObject({
+      draft: 'continue in A',
+      contextMode: 'related',
+      includeCurrentNote: true,
+      contextOrigin: 'manual',
+      relationDepth: 2,
+      knowledgeBinding: {
+        mode: 'pinned',
+        notePath: 'Projects/Alpha.md',
+        projectId: 'project-alpha',
+        projectEntryPath: 'Projects/Alpha.md',
+      },
+    });
+    expect([...restoredTab.excludedContextPaths]).toEqual(['Related/blocked.md']);
+  });
 });

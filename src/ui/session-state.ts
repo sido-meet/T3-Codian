@@ -8,12 +8,29 @@ import { NEW_SESSION_KEY, sanitizeSessionSnapshot, type SessionSnapshot } from '
 
 export type NoteReference = { path: string };
 
+export interface SessionKnowledgeBinding {
+  mode: KnowledgeBindingMode;
+  notePath?: string;
+  projectId?: string;
+  projectEntryPath?: string;
+}
+
 interface StashedDraft {
   draft: string;
   notes: NoteReference[];
   anchoredRefs?: AnchoredContextRef[];
   thread?: CliThread;
+  includeCurrentNote?: boolean;
+  contextMode?: ContextMode;
+  relationDepth?: 1 | 2;
+  excludedContextPaths?: string[];
+  knowledgeBinding?: SessionKnowledgeBinding;
+  contextOrigin?: 'global-default' | 'restored' | 'manual';
 }
+
+type StashSeed = Omit<StashedDraft, 'excludedContextPaths'> & {
+  excludedContextPaths?: Iterable<string>;
+};
 
 export interface SessionTabState extends ContextController {
   id: string;
@@ -31,11 +48,10 @@ export interface SessionTabState extends ContextController {
   sessionOrigin: 'new' | 'restored' | 'existing';
   relationDepth: 1 | 2;
   excludedContextPaths: Set<string>;
-  knowledgeBinding: {
-    mode: KnowledgeBindingMode;
-    notePath?: string;
-    projectId?: string;
-    projectEntryPath?: string;
+  knowledgeBinding: SessionKnowledgeBinding;
+  contextDefaults: {
+    includeCurrentNote: boolean;
+    contextMode: ContextMode;
   };
   messages: Message[];
   turnItems: TurnItemSummary[];
@@ -89,6 +105,7 @@ type TabSeed = Pick<SessionTabState, 'id' | 'badgeNumber'> & Partial<Pick<Sessio
 
 export function createSessionTab(input: TabSeed, defaults: SessionDefaults = {}): SessionTabState {
   const include = defaults.includeNote ?? false;
+  const defaultContextMode: ContextMode = include ? 'active' : 'explicit';
   return {
     ...input,
     selection: input.selection ?? defaults.selection,
@@ -97,10 +114,14 @@ export function createSessionTab(input: TabSeed, defaults: SessionDefaults = {})
     notes: input.notes?.slice() ?? [],
     anchoredRefs: [],
     includeCurrentNote: input.includeCurrentNote ?? (input.knowledgeBinding?.mode === 'pinned' || include),
-    contextMode: input.contextMode ?? (include ? 'active' : 'explicit'),
+    contextMode: input.contextMode ?? defaultContextMode,
     relationDepth: 1,
     excludedContextPaths: new Set(),
     knowledgeBinding: input.knowledgeBinding ?? { mode: 'none' },
+    contextDefaults: {
+      includeCurrentNote: include,
+      contextMode: defaultContextMode,
+    },
     contextOrigin: 'global-default',
     sessionOrigin: input.threadId ? 'existing' : 'new',
     ...createContextController(),
@@ -135,12 +156,23 @@ export function closeSessionTab(state: SessionState, tabId: string): SessionStat
   return { tabs, activeTabId };
 }
 
-export function stashDraft(tab: SessionTabState, draft: StashedDraft, key = tab.threadId ?? NEW_SESSION_KEY): SessionTabState {
+export function stashDraft(tab: SessionTabState, draft: StashSeed, key = tab.threadId ?? NEW_SESSION_KEY): SessionTabState {
+  return stashDraftState(tab, draft, key);
+}
+
+function stashDraftState(tab: SessionTabState, draft: StashSeed, key: string): SessionTabState {
+  tab.stashedDrafts.delete(key);
   tab.stashedDrafts.set(key, {
     draft: draft.draft,
     notes: draft.notes.slice(),
     anchoredRefs: draft.anchoredRefs?.slice(),
     thread: draft.thread,
+    includeCurrentNote: draft.includeCurrentNote,
+    contextMode: draft.contextMode,
+    relationDepth: draft.relationDepth,
+    excludedContextPaths: draft.excludedContextPaths ? [...draft.excludedContextPaths] : undefined,
+    knowledgeBinding: draft.knowledgeBinding ? { ...draft.knowledgeBinding } : undefined,
+    contextOrigin: draft.contextOrigin,
   });
   return tab;
 }
@@ -148,13 +180,47 @@ export function stashDraft(tab: SessionTabState, draft: StashedDraft, key = tab.
 export function restoreDraft(tab: SessionTabState, key: string, swap = false): SessionTabState {
   const parked = tab.stashedDrafts.get(key);
   if (!parked) return tab;
-  if (swap) stashDraft(tab, tab, key);
+  if (swap) stashDraftState(tab, tab, key);
   else tab.stashedDrafts.delete(key);
   tab.draft = parked.draft;
-  tab.notes = parked.notes;
-  tab.anchoredRefs = parked.anchoredRefs ?? [];
+  tab.notes = parked.notes.slice();
+  tab.anchoredRefs = parked.anchoredRefs?.slice() ?? [];
+  const binding = parked.knowledgeBinding ? { ...parked.knowledgeBinding } : { mode: 'none' as const };
+  tab.knowledgeBinding = binding;
+  tab.includeCurrentNote = parked.includeCurrentNote
+    ?? (binding.mode === 'pinned' || tab.contextDefaults.includeCurrentNote);
+  tab.contextMode = parked.contextMode ?? tab.contextDefaults.contextMode;
+  tab.contextOrigin = parked.contextOrigin ?? 'global-default';
+  tab.relationDepth = parked.relationDepth ?? 1;
+  tab.excludedContextPaths = new Set(parked.excludedContextPaths ?? []);
+  tab.contextPack = undefined;
+  tab.ignoredSelection = undefined;
   if (!swap && tab.draftHint?.key === key) tab.draftHint = undefined;
   return tab;
+}
+
+function resetContextForThread(tab: SessionTabState): void {
+  tab.includeCurrentNote = tab.contextDefaults.includeCurrentNote;
+  tab.contextMode = tab.contextDefaults.contextMode;
+  tab.contextOrigin = 'global-default';
+  tab.relationDepth = 1;
+  tab.excludedContextPaths = new Set();
+  tab.knowledgeBinding = { mode: 'none' };
+  tab.contextPack = undefined;
+  tab.ignoredSelection = undefined;
+}
+
+function hasVisibleDraftContent(tab: SessionTabState): boolean {
+  return Boolean(tab.draft.trim() || tab.notes.length || tab.anchoredRefs.length);
+}
+
+function hasContextState(tab: SessionTabState): boolean {
+  return tab.knowledgeBinding.mode !== 'none'
+    || tab.includeCurrentNote !== tab.contextDefaults.includeCurrentNote
+    || tab.contextMode !== tab.contextDefaults.contextMode
+    || tab.contextOrigin === 'manual'
+    || tab.relationDepth !== 1
+    || tab.excludedContextPaths.size > 0;
 }
 
 /** The view releases the live subscription before changing a tab's thread identity. */
@@ -197,9 +263,10 @@ export function changeSessionThread(tab: SessionTabState, thread?: CliThread, ke
   const previousKey = tab.threadId ?? NEW_SESSION_KEY;
   const nextKey = thread?.threadId ?? NEW_SESSION_KEY;
   if (previousKey !== nextKey) {
-    if (tab.draft.trim() || tab.notes.length || tab.anchoredRefs.length) {
-      stashDraft(tab, tab, previousKey);
-      if (!keepDraft || !tab.stashedDrafts.has(nextKey)) {
+    const visibleContent = hasVisibleDraftContent(tab);
+    if (tab.draft.length > 0 || tab.notes.length || tab.anchoredRefs.length || hasContextState(tab)) {
+      stashDraftState(tab, tab, previousKey);
+      if (visibleContent && (!keepDraft || !tab.stashedDrafts.has(nextKey))) {
         const title = tab.threadId ? tab.thread?.title ?? '上一个会话' : '新会话';
         tab.draftHint = { key: previousKey, title };
       }
@@ -208,16 +275,20 @@ export function changeSessionThread(tab: SessionTabState, thread?: CliThread, ke
       tab.draft = '';
       tab.notes = [];
       tab.anchoredRefs = [];
-      restoreDraft(tab, nextKey);
     }
   }
   resetSessionThread(tab, true);
   tab.thread = thread;
   tab.threadId = thread?.threadId;
   tab.sessionOrigin = thread ? 'existing' : 'new';
-  tab.knowledgeBinding = { mode: 'none' };
-  tab.ignoredSelection = undefined;
-  tab.contextPack = undefined;
+  if (previousKey !== nextKey && !keepDraft) {
+    resetContextForThread(tab);
+    restoreDraft(tab, nextKey);
+  } else {
+    tab.knowledgeBinding = { mode: 'none' };
+    tab.ignoredSelection = undefined;
+    tab.contextPack = undefined;
+  }
 }
 
 export function buildSessionSnapshot(input: SessionState & {
@@ -238,6 +309,7 @@ export function buildSessionSnapshot(input: SessionState & {
     contextMode: tab.contextMode,
     relationDepth: tab.relationDepth,
     knowledgeBinding: tab.knowledgeBinding.mode === 'none' ? undefined : tab.knowledgeBinding,
+    draftHint: tab.draftHint,
     selection: tab.selection,
     extraOptions: tab.extraOptions,
     selectionExplicit: tab.selectionExplicit,
@@ -272,6 +344,9 @@ export function restoreSession(
     tab.anchoredRefs = saved.anchoredRefs ?? [];
     for (const [key, parked] of Object.entries(saved.stashedDrafts ?? {})) {
       stashDraft(tab, { ...parked, notes: parked.notes.map(note => resolveNote(note.path)) }, key);
+    }
+    if (saved.draftHint && tab.stashedDrafts.has(saved.draftHint.key)) {
+      tab.draftHint = { ...saved.draftHint };
     }
     if (saved.selection) {
       tab.extraOptions = { ...saved.extraOptions };

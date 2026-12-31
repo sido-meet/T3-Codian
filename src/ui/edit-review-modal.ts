@@ -7,6 +7,7 @@ export interface EditReviewCallbacks {
   apply: (proposal: PreparedEditProposal) => Promise<void>;
   reject: (proposal: PreparedEditProposal) => void;
   fail?: (proposal: PreparedEditProposal, error: unknown) => void;
+  prepareAgain?: (proposal: PreparedEditProposal) => Promise<PreparedEditProposal>;
 }
 
 export interface EditReviewOptions {
@@ -17,6 +18,9 @@ export interface EditReviewOptions {
 export class EditReviewModal extends Modal {
   private applied = new Set<string>();
   private rejected = new Set<string>();
+  private writingPaths = new Set<string>();
+  private readonly pathWriteEpoch = new Map<string, number>();
+  private blockedNotice?: HTMLElement;
 
   constructor(
     app: App,
@@ -38,7 +42,7 @@ export class EditReviewModal extends Modal {
     });
     const blocked = this.options.getBlockedReason?.();
     if (blocked) {
-      contentEl.createEl('p', { cls: 't3c-edit-review-blocked', text: blocked });
+      this.blockedNotice = contentEl.createEl('p', { cls: 't3c-edit-review-blocked', text: blocked });
     }
     for (const proposal of this.proposals) this.renderProposal(contentEl, proposal);
     const footer = div(contentEl, 't3c-edit-review-footer');
@@ -72,50 +76,78 @@ export class EditReviewModal extends Modal {
       });
     }
     const diff = card.createDiv({ cls: 't3c-edit-diff', attr: { role: 'group', 'aria-label': '编辑差异' } });
+    let currentProposal = proposal;
+    let preparedAtEpoch = this.proposalWriteEpoch(proposal);
     const acceptButtonRef: { current?: HTMLButtonElement } = {};
-    for (const row of proposal.diff.slice(0, 240)) {
-      const line = div(diff, `t3c-edit-diff-row is-${row.type}`);
-      span(line, 't3c-edit-diff-sign', row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ');
-      span(line, 't3c-edit-diff-text', row.text || ' ');
-    }
-    if (proposal.diff.length > 240) {
-      const expand = diff.createEl('button', {
-        cls: 't3c-edit-diff-more',
-        text: `仅显示前 240 行，共 ${proposal.diff.length} 行差异。展开完整 Diff 后才能写入。`,
-        attr: { type: 'button' },
-      });
-      expand.onclick = () => {
-        for (const row of proposal.diff.slice(240)) {
-          const line = div(diff, `t3c-edit-diff-row is-${row.type}`);
-          span(line, 't3c-edit-diff-sign', row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ');
-          span(line, 't3c-edit-diff-text', row.text || ' ');
-        }
-        expand.remove();
-        if (
-          acceptButtonRef.current
-          && !this.applied.has(proposal.id)
-          && !this.rejected.has(proposal.id)
-          && !this.options.getBlockedReason?.()
-        ) {
-          acceptButtonRef.current.disabled = false;
-        }
-      };
-    }
+    const renderDiff = (): void => {
+      diff.empty();
+      for (const row of currentProposal.diff.slice(0, 240)) {
+        const line = div(diff, `t3c-edit-diff-row is-${row.type}`);
+        span(line, 't3c-edit-diff-sign', row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ');
+        span(line, 't3c-edit-diff-text', row.text || ' ');
+      }
+      if (currentProposal.diff.length > 240) {
+        const expand = diff.createEl('button', {
+          cls: 't3c-edit-diff-more',
+          text: `仅显示前 240 行，共 ${currentProposal.diff.length} 行差异。展开完整 Diff 后才能写入。`,
+          attr: { type: 'button' },
+        });
+        expand.onclick = () => {
+          for (const row of currentProposal.diff.slice(240)) {
+            const line = div(diff, `t3c-edit-diff-row is-${row.type}`);
+            span(line, 't3c-edit-diff-sign', row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' ');
+            span(line, 't3c-edit-diff-text', row.text || ' ');
+          }
+          expand.remove();
+          if (acceptButtonRef.current && !this.applied.has(currentProposal.id) && !this.rejected.has(currentProposal.id)) {
+            acceptButtonRef.current.disabled = false;
+          }
+        };
+      }
+    };
+    renderDiff();
     const actions = div(card, 't3c-edit-proposal-actions');
     const status = span(actions, 't3c-edit-status', '等待审批');
     const accept = actions.createEl('button', { cls: 'mod-cta', text: '接受写入', attr: { type: 'button' } });
     acceptButtonRef.current = accept;
-    if (proposal.diff.length > 240) accept.disabled = true;
+    if (currentProposal.diff.length > 240) accept.disabled = true;
     const reject = actions.createEl('button', { text: '拒绝', attr: { type: 'button' } });
+    let refresh: HTMLButtonElement | undefined;
+    const createRefreshButton = (): HTMLButtonElement | undefined => {
+      if (!this.callbacks.prepareAgain) return;
+      if (refresh) return refresh;
+      refresh = actions.createEl('button', { text: '刷新差异', attr: { type: 'button' } });
+      refresh.onclick = () => {
+        void (async () => {
+          refresh!.disabled = true;
+          status.setText('重新读取中…');
+          try {
+            currentProposal = await this.callbacks.prepareAgain!(currentProposal);
+            preparedAtEpoch = this.proposalWriteEpoch(currentProposal);
+            renderDiff();
+            status.removeClass('is-failed');
+            status.setText('等待审批');
+            accept.disabled = currentProposal.diff.length > 240;
+          } catch (error) {
+            status.setText(error instanceof Error ? error.message : '刷新差异失败');
+            status.addClass('is-failed');
+          } finally {
+            refresh!.disabled = false;
+          }
+        })();
+      };
+      return refresh;
+    };
     accept.onclick = () => {
-      void this.apply(card, status, accept, reject, proposal);
+      void this.apply(card, status, accept, reject, currentProposal, preparedAtEpoch, refresh, createRefreshButton);
     };
     reject.onclick = () => {
-      if (this.applied.has(proposal.id) || this.rejected.has(proposal.id)) return;
-      this.rejected.add(proposal.id);
+      if (reject.disabled || this.applied.has(currentProposal.id) || this.rejected.has(currentProposal.id)) return;
+      this.rejected.add(currentProposal.id);
+      status.removeClass('is-failed');
       status.setText('已拒绝');
       status.addClass('is-rejected');
-      this.callbacks.reject(proposal);
+      this.callbacks.reject(currentProposal);
       accept.disabled = true;
       reject.disabled = true;
     };
@@ -127,16 +159,32 @@ export class EditReviewModal extends Modal {
     accept: HTMLButtonElement,
     reject: HTMLButtonElement,
     proposal: PreparedEditProposal,
+    preparedAtEpoch: number,
+    refresh?: HTMLButtonElement,
+    showRefresh?: () => HTMLButtonElement | undefined,
   ): Promise<void> {
-    if (this.applied.has(proposal.id) || this.rejected.has(proposal.id)) return;
+    if (accept.disabled || this.applied.has(proposal.id) || this.rejected.has(proposal.id)) return;
+    if (this.writingPaths.has(proposal.path) || this.proposalWriteEpoch(proposal) > preparedAtEpoch) {
+      status.setText('同一笔记的另一项提案刚已写入，请刷新差异。');
+      status.addClass('is-failed');
+      const retryButton = refresh ?? showRefresh?.();
+      accept.disabled = Boolean(retryButton);
+      reject.disabled = false;
+      return;
+    }
     accept.disabled = true;
     reject.disabled = true;
+    this.writingPaths.add(proposal.path);
     status.setText('写入中…');
+    status.removeClass('is-failed');
     try {
       const blocked = this.options.getBlockedReason?.();
       if (blocked) throw new Error(blocked);
+      this.blockedNotice?.remove();
+      this.blockedNotice = undefined;
       await this.callbacks.apply(proposal);
       this.applied.add(proposal.id);
+      this.markProposalWritten(proposal);
       card.addClass('is-applied');
       const followUp = proposal.kind === 'replace-selection'
         ? '可在编辑器中 Ctrl+Z 撤销选区替换'
@@ -148,11 +196,28 @@ export class EditReviewModal extends Modal {
       new Notice(`已应用编辑：${proposal.path}`);
     } catch (error) {
       this.callbacks.fail?.(proposal, error);
-      accept.disabled = false;
+      const retryButton = refresh ?? showRefresh?.();
+      accept.disabled = Boolean(retryButton);
       reject.disabled = false;
       status.setText(error instanceof Error ? error.message : '写入失败');
       status.addClass('is-failed');
       new Notice(error instanceof Error ? error.message : '编辑写入失败。');
+    } finally {
+      this.writingPaths.delete(proposal.path);
     }
   }
+
+  private proposalWriteEpoch(proposal: PreparedEditProposal): number {
+    return Math.max(this.pathWriteEpoch.get(proposal.path) ?? 0, proposal.linkFrom
+      ? this.pathWriteEpoch.get(proposal.linkFrom) ?? 0
+      : 0);
+  }
+
+  private markProposalWritten(proposal: PreparedEditProposal): void {
+    for (const path of [proposal.path, proposal.linkFrom]) {
+      if (!path) continue;
+      this.pathWriteEpoch.set(path, (this.pathWriteEpoch.get(path) ?? 0) + 1);
+    }
+  }
+
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { runInNewContext } from 'node:vm';
+import { sharePropertyKeys } from '../scripts/share-property-keys.mjs';
 import {
   BUNDLE_ALERT_BYTES,
   BUNDLE_WARN_BYTES,
@@ -10,6 +12,39 @@ import {
 import { privateBundleProperties } from '../scripts/private-view-properties.mjs';
 
 const compliantBundle = 'var obsidian = require("obsidian");';
+
+it('shares repeated static keys without renaming host or wire properties, losing strict mode or changing receivers', () => {
+  const body = `"use strict";const host = {
+    threadIdentity: 'id',
+    getActiveThread() { return this.threadIdentity }
+  };
+  const read = ($0, $1) => [$0.getActiveThread(), $0?.getActiveThread(), $1?.getActiveThread(),
+    $0.threadIdentity, $0?.threadIdentity, $0["threadIdentity"], "host.threadIdentity"];
+  const data = JSON.stringify({ threadIdentity: host.threadIdentity });
+  [read(host), host.getActiveThread(), data, (function(){return this===undefined})()]`;
+  const packed = sharePropertyKeys(body);
+  expect(packed.length).toBeLessThan(body.length);
+  expect(runInNewContext(packed)).toEqual(runInNewContext(body));
+  expect(sharePropertyKeys(body)).toBe(packed);
+});
+
+it('keeps literal source, directives, short properties and one-off access byte-identical', () => {
+  const body = '"use strict";const s="x.name x.name x.name"; function f(x){return x.a + x.extraordinaryName + s}';
+  expect(sharePropertyKeys(body)).toBe(body);
+});
+
+it('preserves optional chain short circuits, assignments, nested reads and private names', () => {
+  const body = `class Example {
+    #threadIdentity = 2;
+    get() {return this.#threadIdentity}
+  }
+  const a = {threadIdentity: {threadIdentity: 1}}, b = null;
+  a.threadIdentity.threadIdentity++;
+  [a.threadIdentity.threadIdentity, b?.threadIdentity.threadIdentity, new Example().get()]`;
+  const packed = sharePropertyKeys(body);
+  expect(packed.length).toBeLessThan(body.length);
+  expect(runInNewContext(packed)).toEqual(runInNewContext(body));
+});
 
 it('allocates short collision-free names to frequently accessed private fields', () => {
   const fields = Array.from({ length: 80 }, (_, index) => 'private field' + index + ' = 0;');

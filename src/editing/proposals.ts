@@ -53,33 +53,25 @@ function stringValue(value: unknown, max = 200_000): string {
 }
 
 function sanitizePath(value: unknown): string | undefined {
-  return typeof value === 'string' ? normalizeVaultPath(value.replace(/^ *\.\/+/, '')) : undefined;
+  const path = typeof value === 'string' ? normalizeVaultPath(value.replace(/^ *\.\/+/, '')) : undefined;
+  return path && /\.md$/i.test(path) ? path : undefined;
 }
 
 function sanitizeProperties(value: unknown): NoteEditProposal['properties'] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const result: NonNullable<NoteEditProposal['properties']> = {};
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key)) continue;
-    if (raw === null || typeof raw === 'string' || typeof raw === 'boolean'
+    if (!/^[\p{L}\p{M}\p{N}_. -]{1,80}$/u.test(key) || key !== key.trim()
+      || ['__proto__', 'constructor', 'prototype'].includes(key)) return undefined;
+    if (raw === null || (typeof raw === 'string' && raw.length <= MAX_PROPERTY_LENGTH) || typeof raw === 'boolean'
       || (typeof raw === 'number' && Number.isFinite(raw))) {
-      result[key] = typeof raw === 'string' ? raw.slice(0, 10_000) : raw;
+      result[key] = raw;
     } else if (Array.isArray(raw) && raw.length <= MAX_PROPERTY_ITEMS
       && raw.every(item => typeof item === 'string' && item.length <= MAX_PROPERTY_ITEM_LENGTH)) {
       result[key] = raw;
-    }
+    } else return undefined;
   }
   return Object.keys(result).length > 0 ? result : undefined;
-}
-
-function hasOversizedProperties(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return Object.entries(value as Record<string, unknown>).some(([key, raw]) => {
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key)) return false;
-    return (typeof raw === 'string' && raw.length > MAX_PROPERTY_LENGTH)
-      || (Array.isArray(raw) && (raw.length > MAX_PROPERTY_ITEMS
-        || raw.some(item => typeof item === 'string' && item.length > MAX_PROPERTY_ITEM_LENGTH)));
-  });
 }
 
 function uniqueProposalId(raw: unknown, index: number, usedIds: Set<string>): string {
@@ -109,7 +101,6 @@ function sanitizeProposal(raw: unknown, index: number, usedIds: Set<string>): No
   if (!kind || !path) return undefined;
   if (typeof row.after === 'string' && row.after.length > MAX_BODY_LENGTH) return undefined;
   if (typeof row.before === 'string' && row.before.length > MAX_BODY_LENGTH) return undefined;
-  if (hasOversizedProperties(row.properties)) return undefined;
   const anchorRaw = row.anchor;
   if (anchorRaw && typeof anchorRaw === 'object' && !Array.isArray(anchorRaw)) {
     const rawAnchor = anchorRaw as Record<string, unknown>;
@@ -131,7 +122,7 @@ function sanitizeProposal(raw: unknown, index: number, usedIds: Set<string>): No
       })()
     : undefined;
   const properties = sanitizeProperties(row.properties);
-  if (kind === 'update-properties' && !properties) return undefined;
+  if ((kind === 'update-properties' || row.properties !== undefined) && !properties) return undefined;
   if ((kind === 'insert-section' || kind === 'complete-section')
     && (!anchor || (anchor.type !== 'heading' && anchor.type !== 'block'))) return undefined;
   const after = stringValue(row.after);
@@ -157,8 +148,10 @@ function sanitizeProposal(raw: unknown, index: number, usedIds: Set<string>): No
 }
 
 export function parseEditProposals(markdown: string): NoteEditProposal[] {
+  if (!/t3c-edit/i.test(markdown)) return [];
   const proposals: NoteEditProposal[] = [];
-  const lines = markdown.split(LINE_BREAK);
+  const rawLines = markdownLines(markdown);
+  const lines = maskedCommentLines(rawLines, ignoredMarkdownLines(rawLines));
   const usedIds = new Set<string>();
   let fenceLength = 0;
   let buffer: string[] | undefined;
@@ -264,19 +257,21 @@ function markdownLines(markdown: string): MarkdownLine[] {
  * Marks frontmatter and fenced-code lines so Markdown-looking text inside them
  * cannot be mistaken for a real heading or block anchor.
  */
-function ignoredMarkdownLines(lines: MarkdownLine[]): boolean[] {
-  const ignored = lines.map(() => false);
-  let inFrontmatter = lines.length > 0 && lines[0].text === '---';
+type ProtectedLine = 'Properties' | '代码块' | undefined;
+
+function ignoredMarkdownLines(lines: MarkdownLine[]): ProtectedLine[] {
+  const ignored = new Array<ProtectedLine>(lines.length);
+  let inFrontmatter = lines.length > 0 && /^\uFEFF?---[ \t]*$/.test(lines[0].text);
   let fence: { marker: string; length: number } | undefined;
   for (let index = 0; index < lines.length; index++) {
     const text = lines[index].text;
     if (inFrontmatter) {
-      ignored[index] = true;
-      if (index > 0 && text.trim() === '---') inFrontmatter = false;
+      ignored[index] = 'Properties';
+      if (index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(text)) inFrontmatter = false;
       continue;
     }
     if (fence) {
-      ignored[index] = true;
+      ignored[index] = '代码块';
       const closing = new RegExp(`^\\s{0,3}${fence.marker}{${fence.length},}\\s*$`);
       if (closing.test(text)) {
         fence = undefined;
@@ -286,17 +281,20 @@ function ignoredMarkdownLines(lines: MarkdownLine[]): boolean[] {
     const opening = text.match(/^\s{0,3}(`{3,}|~{3,})/);
     if (opening) {
       fence = { marker: opening[1][0], length: opening[1].length };
-      ignored[index] = true;
+      ignored[index] = '代码块';
     }
   }
   return ignored;
 }
 
-function maskedCommentLines(lines: MarkdownLine[], ignored: boolean[]): string[] {
+function maskedCommentLines(lines: MarkdownLine[], ignored: ProtectedLine[]): string[] {
   const masked = lines.map(line => line.text);
   let comment: 'obsidian' | 'html' | undefined;
   for (let index = 0; index < lines.length; index++) {
-    if (ignored[index]) continue;
+    if (ignored[index]) {
+      if (comment || ignored[index] === 'Properties') masked[index] = '';
+      continue;
+    }
     const text = lines[index].text;
     let cursor = 0;
     let output = '';
@@ -348,6 +346,21 @@ function maskedCommentLines(lines: MarkdownLine[], ignored: boolean[]): string[]
   return masked;
 }
 
+export function protectedInsertionArea(markdown: string, { line, ch }: { line: number; ch: number }): string | undefined {
+  const lines = markdownLines(markdown).slice(0, line + 1);
+  const current = lines[line];
+  if (!current) return;
+  const ignored = ignoredMarkdownLines(lines);
+  if (ignored[line]) return ignored[line];
+  const text = current.text;
+  for (const match of text.matchAll(/\[\[[^\]]*\]\]|\]\([^)]*\)/g)) {
+    if (ch > match.index && ch < match.index + match[0].length) return '链接';
+  }
+  // Probe the insertion point even on an empty line inside a multiline comment.
+  current.text = text.slice(0, ch) + 'x' + text.slice(ch);
+  if (maskedCommentLines(lines, ignored)[line][ch] === ' ') return '注释';
+}
+
 export function sectionBounds(markdown: string, heading: string): { start: number; end: number } | undefined {
   const lines = markdownLines(markdown);
   const ignored = ignoredMarkdownLines(lines);
@@ -359,17 +372,21 @@ export function sectionBounds(markdown: string, heading: string): { start: numbe
   for (let index = 0; index < lines.length; index++) {
     if (ignored[index]) continue;
     const match = visible[index].match(/^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
-    if (!match) continue;
+    const underline = !match && !ignored[index + 1] && /^ {0,3}[^\s>]/.test(visible[index])
+      ? visible[index + 1]?.match(/^ {0,3}(=+|-+)\s*$/) : undefined;
+    if (!match && !underline) continue;
+    const title = (match?.[2] ?? visible[index]).trim().toLocaleLowerCase();
+    const headingLevel = match ? match[1].length : underline?.[1][0] === '=' ? 1 : 2;
     if (startLine < 0) {
-      if (match[2].trim().toLocaleLowerCase() !== wanted) continue;
+      if (title !== wanted) continue;
       startLine = index;
-      level = match[1].length;
+      level = headingLevel;
       continue;
     }
-    if (match[2].trim().toLocaleLowerCase() === wanted) {
+    if (title === wanted) {
       throw new Error(`锚点不唯一：heading「${heading}」。`);
     }
-    if (end === markdown.length && match[1].length <= level) end = lines[index].start;
+    if (end === markdown.length && headingLevel <= level) end = lines[index].start;
   }
   return startLine >= 0 ? { start: lines[startLine].start, end } : undefined;
 }
@@ -460,6 +477,15 @@ export function applySectionEdit(markdown: string, proposal: NoteEditProposal): 
     : blockBounds(markdown, proposal.anchor.value);
   if (!bounds) {
     throw new Error(`未找到 ${proposal.anchor.type}「${proposal.anchor.value}」。`);
+  }
+  const normalizedAddition = proposal.after.replace(/\r\n|\r/g, '\n').trim();
+  if (!normalizedAddition) throw new Error('编辑内容不能为空。');
+  const scope = markdown.slice(bounds.start, bounds.end).replace(/\r\n|\r/g, '\n');
+  const following = markdown.slice(bounds.end)
+    .replace(/^(?:\r\n|\n|\r)+/, '')
+    .replace(/\r\n|\r/g, '\n');
+  if (scope.includes(normalizedAddition) || following.startsWith(normalizedAddition)) {
+    throw new Error('该内容已存在，拒绝重复写入。');
   }
   return appendAfterBounds(markdown, bounds, proposal.after);
 }

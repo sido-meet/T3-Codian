@@ -84,9 +84,38 @@ describe('Obsidian metadata retrieval', () => {
     expect(scoreMention(item, 'Evidence')).toMatchObject({ reasons: ['alias:Evidence Ledger'] });
     expect(scoreMention(item, 'project/dca')).toMatchObject({ reasons: ['tag:#project/dca'] });
     expect(scoreMention(item, 'Limitations')).toMatchObject({ reasons: ['heading:Limitations'] });
-    expect(scoreMention(item, 'reviewing')).toMatchObject({ reasons: ['property'] });
+    expect(scoreMention(item, 'reviewing')).toMatchObject({ reasons: ['property:status:reviewing'] });
     expect(scoreMention(item, 'canary', 'body CANARY text')).toMatchObject({ reasons: ['body'], snippet: expect.stringContaining('CANARY') });
     expect(searchMentionIndex([item], 'audit')).toHaveLength(1);
+  });
+
+  it('ranks exact heading and Property matches above substring matches', () => {
+    const records = [
+      record('A.md', { headings: ['Methodology'], properties: { project: 'DCA-old' } }),
+      record('Z.md', { headings: ['Method'], properties: { project: 'DCA' } }),
+    ];
+
+    expect(searchMentionIndex(records, 'Method').map(item => item.path)).toEqual(['Z.md', 'A.md']);
+    expect(searchMentionIndex(records, 'DCA').map(item => item.path)).toEqual(['Z.md', 'A.md']);
+  });
+
+  it('counts repeated headings once and returns one section option', () => {
+    const repeated = record('A.md', { headings: ['Method', 'Method', 'METHOD'] });
+    const single = record('Z.md', { headings: ['Method'] });
+
+    expect(scoreMention(repeated, 'Method')?.score).toBe(scoreMention(single, 'Method')?.score);
+    expect(searchMentionIndex([repeated], '#method')).toHaveLength(1);
+  });
+
+  it('identifies the matching Property locally and keeps its value out of Related evidence', () => {
+    const records = [
+      record('A.md', { properties: { project: 'DCA' } }),
+      record('B.md', { properties: { project: 'dca' } }),
+    ];
+
+    expect(scoreMention(records[0]!, 'DCA')?.reasons).toContain('property:project:DCA');
+    expect(findRelatedCandidates(records, 'A.md', 1, 10)[0]?.retrievalReason)
+      .toEqual(['shared-property:project']);
   });
 
   it('keeps body snippets aligned when Unicode lowercasing expands a character', () => {

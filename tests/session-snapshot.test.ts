@@ -362,4 +362,20 @@ describe('session snapshot module', () => {
       .toEqual([projectId, undefined, undefined, 'paper']);
     expect(snapshot.tabs.every(tab => tab.knowledgeBinding?.notePath === 'A.md')).toBe(true);
   });
+
+  it('keeps the newest parked drafts when snapshot stash storage reaches its limit', () => {
+    const stashedDrafts = Object.fromEntries(Array.from({ length: MAX_SNAPSHOT_TABS + 1 }, (_, index) => [
+      `th-${index}`,
+      { draft: `draft-${index}`, notes: [] },
+    ]));
+    const snapshot = sanitizeSessionSnapshot({
+      version: 1,
+      key: 'k',
+      tabs: [{ draft: '', notePaths: [], stashedDrafts }],
+    });
+
+    expect(Object.keys(snapshot?.tabs[0]?.stashedDrafts ?? {})).toEqual(
+      Array.from({ length: MAX_SNAPSHOT_TABS }, (_, index) => `th-${index + 1}`),
+    );
+  });
 });

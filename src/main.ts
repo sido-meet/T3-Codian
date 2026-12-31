@@ -71,6 +71,22 @@ export default class ObsidianT3CodePlugin extends Plugin {
     return write;
   }
 
+  private chatViews(): ObsidianT3CodeView[] {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
+      .map(leaf => (leaf as WorkspaceLeaf & { view?: unknown }).view)
+      .filter((view): view is ObsidianT3CodeView => view instanceof ObsidianT3CodeView);
+  }
+
+  /** Captures live tabs/drafts under the current server/project key before that key changes. */
+  private captureViewSnapshots(views: ObsidianT3CodeView[] = this.chatViews()): void {
+    const merged = { ...this.sessionSnapshots };
+    for (const view of views) {
+      const snapshot = view.captureSessionSnapshot();
+      if (snapshot) merged[snapshot.key] = snapshot;
+    }
+    this.sessionSnapshots = sanitizeSnapshotMap(merged, LIVE_SNAPSHOT_LIMITS);
+  }
+
   async updateSettings(patch: Partial<Settings>): Promise<void> {
     const write = this.saving.then(async () => {
       const settings = normalizeSettings({ ...this.settings, ...patch });
@@ -78,18 +94,9 @@ export default class ObsidianT3CodePlugin extends Plugin {
         || settings.serverUrl !== this.settings.serverUrl;
       const changedModels = settings.provider !== this.settings.provider || settings.model !== this.settings.model ||
         settings.modelPresets !== this.settings.modelPresets;
-      const views = this.app.workspace.getLeavesOfType(VIEW_TYPE_OBSIDIAN_T3_CODE)
-        .map(leaf => (leaf as WorkspaceLeaf & { view?: unknown }).view)
-        .filter((view): view is ObsidianT3CodeView => view instanceof ObsidianT3CodeView);
+      const views = this.chatViews();
       // Capture snapshots under the previous project key before settings change (no queued save here).
-      if (changedBackend) {
-        const merged = { ...this.sessionSnapshots };
-        for (const view of views) {
-          const snapshot = view.captureSessionSnapshot();
-          if (snapshot) merged[snapshot.key] = snapshot;
-        }
-        this.sessionSnapshots = sanitizeSnapshotMap(merged, LIVE_SNAPSHOT_LIMITS);
-      }
+      if (changedBackend) this.captureViewSnapshots(views);
       await this.persistData(settings);
       this.settings = settings;
       if (changedBackend || changedModels) {
@@ -210,12 +217,13 @@ export default class ObsidianT3CodePlugin extends Plugin {
    */
   async adoptPairedServer(origin: string): Promise<void> {
     const serverUrl = origin.trim();
-    const next = normalizeSettings({
-      ...this.settings,
-      serverUrl,
-    });
-    if (next.serverUrl === this.settings.serverUrl) return;
     const write = this.saving.then(async () => {
+      const next = normalizeSettings({
+        ...this.settings,
+        serverUrl,
+      });
+      if (next.serverUrl === this.settings.serverUrl) return;
+      this.captureViewSnapshots();
       await this.persistData(next);
       this.settings = next;
     });

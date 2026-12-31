@@ -69,6 +69,17 @@ describe('history replies module', () => {
     expect(buildReplyExcerpt('')).toBe('');
   });
 
+  it('counts and excerpts replies by Unicode code points without splitting astral characters', () => {
+    const atBoundary = 'a'.repeat(MAX_EXCERPT_CHARS - 2) + '😀z';
+    expect(Array.from(atBoundary)).toHaveLength(MAX_EXCERPT_CHARS);
+    expect(buildReplyExcerpt(atBoundary)).toBe(atBoundary);
+    const [item] = collectHistoryReplies(
+      [thread()],
+      new Map([['th-1', [msg('a', 'assistant', '😀')]]]),
+    );
+    expect(item.charCount).toBe(1);
+  });
+
   it('collects only non-empty assistant replies across non-archived threads, newest first', () => {
     const threads = [
       thread({ threadId: 'old', title: '旧会话', updatedAt: '2026-12-01T00:00:00Z' }),
@@ -77,7 +88,7 @@ describe('history replies module', () => {
       thread({ threadId: 'missing', title: '无消息', updatedAt: '2026-12-16T00:00:00Z' }),
     ];
     const messages = new Map<string, Message[]>([
-      ['old', [msg('m1', 'user', '问'), msg('m2', 'assistant', '旧回复一'), msg('m3', 'assistant', '旧回复二')]],
+      ['old', [msg('m1', 'user', '问'), msg('m2', 'assistant', '旧回复一'), msg('u2', 'user', '追问'), msg('m3', 'assistant', '旧回复二')]],
       ['new', [msg('n1', 'assistant', '新回复'), msg('n2', 'assistant', '   ')]],
       ['archived', [msg('a1', 'assistant', '归档回复')]],
     ]);
@@ -92,6 +103,21 @@ describe('history replies module', () => {
       excerpt: '新回复',
     });
     expect(items[0]!.charCount).toBe(3);
+  });
+
+  it('keeps a multi-part assistant reply together in history instead of splitting its paragraphs', () => {
+    const messages = new Map<string, Message[]>([
+      ['th-1', [
+        msg('u1', 'user', '问'),
+        msg('a1', 'assistant', '第一段'),
+        msg('a2', 'assistant', '第二段'),
+        msg('u2', 'user', '追问'),
+        msg('a3', 'assistant', '第三段'),
+      ]],
+    ]);
+    const items = collectHistoryReplies([thread()], messages);
+    expect(items.map(item => item.id)).toEqual(['th-1:a3', 'th-1:a2']);
+    expect(items.map(item => item.text)).toEqual(['第三段', '第一段\n\n第二段']);
   });
 
   it('filters replies by every whitespace-separated token across title, body and model', () => {
@@ -109,8 +135,20 @@ describe('history replies module', () => {
     expect(filterHistoryReplies(items, '不存在')).toEqual([]);
   });
 
+  it('matches history replies and queries across Unicode normalization forms and full-width input', () => {
+    const items = collectHistoryReplies(
+      [thread({ title: 'Cafe\u0301 计划' })],
+      new Map<string, Message[]>([['th-1', [msg('a', 'assistant', 'Use ＡＰＩ safely')]]]),
+    );
+    expect(filterHistoryReplies(items, 'CAFÉ').map(item => item.id)).toEqual(['th-1:a']);
+    expect(filterHistoryReplies(items, 'api').map(item => item.id)).toEqual(['th-1:a']);
+  });
+
   it('caps total collected replies', () => {
-    const many: Message[] = Array.from({ length: 150 }, (_, i) => msg(`m${i}`, 'assistant', `回复 ${i}`));
+    const many: Message[] = Array.from({ length: 150 }, (_, i) => [
+      msg(`u${i}`, 'user', `问 ${i}`),
+      msg(`m${i}`, 'assistant', `回复 ${i}`),
+    ]).flat();
     const items = collectHistoryReplies([thread()], new Map([['th-1', many]]));
     expect(items).toHaveLength(100);
     expect(items[0]!.text).toBe('回复 149');

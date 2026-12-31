@@ -1,5 +1,5 @@
 import { builtinModules } from 'node:module';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
@@ -30,6 +30,7 @@ const context = await esbuild.context({
   legalComments: 'none',
   external: ['obsidian', 'electron', 'node:*', ...builtinModules],
   minify: production,
+  write: !production,
   ...(production ? await productionOptions() : {}),
   sourcemap: production ? false : 'external',
   treeShaking: true,
@@ -39,10 +40,16 @@ const context = await esbuild.context({
 
 if (production) {
   const result = await context.rebuild();
+  const { sharePropertyKeys } = await import('./scripts/share-property-keys.mjs');
+  const main = result.outputFiles[0];
+  const packed = sharePropertyKeys(main.text);
+  await esbuild.transform(packed, { target: 'es2022' });
+  writeFileSync(main.path, packed);
+  console.log(`[bundle] main.js ${Buffer.byteLength(packed)} bytes`);
   const output = result.metafile?.outputs?.['main.js']
     ?? Object.values(result.metafile?.outputs ?? {})[0];
   if (output && result.metafile) {
-    console.log(`[bundle] main.js ${output.bytes} bytes`);
+    console.log(`[bundle] esbuild inputs before key sharing (${output.bytes} bytes)`);
     for (const input of summarizeBundleInputs(result.metafile).slice(0, 10)) {
       console.log(`[bundle] ${input.path} ${input.bytes} bytes`);
     }

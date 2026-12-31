@@ -3,6 +3,7 @@ import type { ContextSource } from './context-pack';
 import {
   collectBacklinkPaths,
   findRelatedCandidates,
+  normalizeSearchTerm,
   searchMentionIndex,
   type MentionMatch,
   type NoteMetadataIndex,
@@ -14,14 +15,17 @@ export type { MentionMatch } from './retrieval';
 const MAX_BODY_SCAN_FILES = 120;
 const MAX_RESULTS = 16;
 
-function isMarkdownFile(file: TAbstractFile | null | undefined): file is TFile {
-  return Boolean(file && 'extension' in file && file.extension === 'md');
+export function isMarkdownFile(file: TAbstractFile | null | undefined): file is TFile {
+  if (!file || 'children' in file) return false;
+  return 'extension' in file
+    ? typeof file.extension === 'string' && file.extension.toLowerCase() === 'md'
+    : /\.md$/i.test(file.path);
 }
 
 function aliasesOf(frontmatter: Record<string, unknown> | undefined): string[] {
   if (!frontmatter) return [];
   const values = Object.entries(frontmatter)
-    .filter(([key]) => key.toLocaleLowerCase() === 'aliases' || key.toLocaleLowerCase() === 'alias')
+    .filter(([key]) => normalizeSearchTerm(key) === 'aliases' || normalizeSearchTerm(key) === 'alias')
     .map(([, raw]) => raw)
     .flatMap(raw => typeof raw === 'string'
       ? [raw]
@@ -30,7 +34,7 @@ function aliasesOf(frontmatter: Record<string, unknown> | undefined): string[] {
         : []);
   const unique = new Map<string, string>();
   for (const value of values.map(item => item.trim()).filter(Boolean)) {
-    const key = value.toLocaleLowerCase();
+    const key = normalizeSearchTerm(value);
     if (!unique.has(key)) unique.set(key, value);
   }
   return [...unique.values()];
@@ -40,7 +44,7 @@ function propertyStrings(frontmatter: Record<string, unknown> | undefined): Reco
   const result: Record<string, string> = {};
   if (!frontmatter) return result;
   for (const [key, value] of Object.entries(frontmatter)) {
-    const normalizedKey = key.toLocaleLowerCase();
+    const normalizedKey = normalizeSearchTerm(key);
     if (normalizedKey === 'aliases' || normalizedKey === 'alias' || normalizedKey === 'tags') continue;
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       result[key] = String(value);
@@ -54,11 +58,15 @@ function propertyStrings(frontmatter: Record<string, unknown> | undefined): Reco
   return result;
 }
 
-function resolveLinkTarget(app: App, sourcePath: string, link: string): string | undefined {
-  const linkpath = link.split('|')[0]?.split('#')[0]?.trim();
-  if (!linkpath) return undefined;
-  const resolved = app.metadataCache?.getFirstLinkpathDest?.(linkpath, sourcePath);
-  return resolved?.path;
+function splitLinkTarget(link: string): { target: string; anchor?: string } {
+  const withoutAlias = link.split('|')[0] ?? '';
+  const hash = withoutAlias.indexOf('#');
+  return hash < 0
+    ? { target: withoutAlias.trim() }
+    : {
+      target: withoutAlias.slice(0, hash).trim(),
+      anchor: withoutAlias.slice(hash + 1).trim(),
+    };
 }
 
 function linkReference(app: App, sourcePath: string, link: string): {
@@ -66,10 +74,12 @@ function linkReference(app: App, sourcePath: string, link: string): {
   anchor?: string;
   kind: 'link' | 'heading' | 'block';
 } | undefined {
-  const [targetPart, anchorPart] = link.split('|')[0]?.split('#', 2) ?? [];
-  const target = resolveLinkTarget(app, sourcePath, targetPart ?? '');
+  const { target: linkpath, anchor: rawAnchor } = splitLinkTarget(link);
+  if (!linkpath) return undefined;
+  const resolved = app.metadataCache?.getFirstLinkpathDest?.(linkpath, sourcePath);
+  const target = resolved?.path;
   if (!target) return undefined;
-  const anchor = anchorPart?.trim();
+  const anchor = rawAnchor?.trim();
   return {
     path: target,
     ...(anchor ? { anchor } : {}),
@@ -80,7 +90,7 @@ function linkReference(app: App, sourcePath: string, link: string): {
 function indexRecord(app: App, file: TFile): NoteMetadataIndex {
   const metadata = app.metadataCache?.getFileCache(file);
   const frontmatterTags = Object.entries<unknown>(metadata?.frontmatter ?? {})
-    .filter(([key]) => key.toLocaleLowerCase() === 'tags')
+    .filter(([key]) => normalizeSearchTerm(key) === 'tags')
     .map(([, value]) => value);
   const tags = (metadata?.tags ?? [])
     .map(tag => tag.tag.replace(/^#/, ''))
@@ -92,12 +102,27 @@ function indexRecord(app: App, file: TFile): NoteMetadataIndex {
   const uniqueTags = [...new Map(tags
     .map(tag => tag.replace(/^#/, '').trim())
     .filter(Boolean)
-    .map(tag => [tag.toLocaleLowerCase(), tag] as const)).values()];
-  const metadataLinks = [...(metadata?.links ?? []), ...(metadata?.frontmatterLinks ?? [])];
-  const references = metadataLinks.flatMap(link => {
+    .map(tag => [normalizeSearchTerm(tag), tag] as const)).values()];
+  const metadataLinks = [
+    ...(metadata?.links ?? []),
+    ...(metadata?.embeds ?? []),
+    ...(metadata?.frontmatterLinks ?? []),
+  ];
+  const references: NonNullable<NoteMetadataIndex['references']> = [];
+  const propertyLinks: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
+  for (const link of metadataLinks) {
     const reference = linkReference(app, file.path, link.link);
-    return reference ? [reference] : [];
-  });
+    if (!reference) continue;
+    references.push(reference);
+    if ('key' in link && typeof link.key === 'string') {
+      const key = normalizeSearchTerm(link.key);
+      if (!key) continue;
+      const target = reference.path.replace(/\.md$/i, '');
+      const targets = propertyLinks[key] ?? [];
+      if (!targets.includes(target)) targets.push(target);
+      propertyLinks[key] = targets;
+    }
+  }
   const uniqueReferences = [...new Map(references.map(reference => [
     `${reference.path}\0${reference.kind}\0${reference.anchor ?? ''}`,
     reference,
@@ -110,6 +135,7 @@ function indexRecord(app: App, file: TFile): NoteMetadataIndex {
     headings: (metadata?.headings ?? []).map(heading => heading.heading),
     blocks: Object.keys(metadata?.blocks ?? {}),
     properties: propertyStrings(metadata?.frontmatter),
+    ...(Object.keys(propertyLinks).length > 0 ? { propertyLinks } : {}),
     links: [...new Set(uniqueReferences.map(reference => reference.path))],
     references: uniqueReferences,
     mtime: file.stat?.mtime ?? 0,
@@ -180,8 +206,7 @@ function loadVaultIndex(app: App): NoteMetadataIndex[] {
 }
 
 function bodyScanCandidates(records: NoteMetadataIndex[], query: string): NoteMetadataIndex[] {
-  const q = query.trim().toLocaleLowerCase();
-  if (q.length < 2) return [];
+  if (query.trim().length < 2) return [];
   return [...records]
     .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.path.localeCompare(b.path))
     .slice(0, MAX_BODY_SCAN_FILES);
@@ -189,14 +214,14 @@ function bodyScanCandidates(records: NoteMetadataIndex[], query: string): NoteMe
 
 async function scanBodies(app: App, records: NoteMetadataIndex[], query: string): Promise<Map<string, string>> {
   const result = new Map<string, string>();
-  const q = query.trim().toLocaleLowerCase();
+  const q = normalizeSearchTerm(query);
   if (!q) return result;
   await Promise.all(bodyScanCandidates(records, query).map(async record => {
     const file = app.vault.getAbstractFileByPath(record.path);
     if (!isMarkdownFile(file)) return;
     try {
       const body = await app.vault.cachedRead(file);
-      if (body.toLocaleLowerCase().includes(q)) result.set(record.path, body);
+      if (normalizeSearchTerm(body).includes(q)) result.set(record.path, body);
     } catch {
       // Unreadable files are omitted from search rather than failing the whole picker.
     }
@@ -235,20 +260,32 @@ function searchRecords(
   limit: number,
   relationRecords: NoteMetadataIndex[] = records,
 ): MentionMatch[] {
-  const normalized = query.trim().toLocaleLowerCase();
-  const backlinkTarget = normalized.startsWith('backlink:')
-    ? normalized.slice('backlink:'.length).trim()
+  const normalized = normalizeSearchTerm(query);
+  const backlinkQuery = normalized.startsWith('backlink:')
+    ? parseLinkSearch(normalized.slice('backlink:'.length))
     : normalized.startsWith('backlinks:')
-      ? normalized.slice('backlinks:'.length).trim()
-      : '';
-  if (backlinkTarget) {
+      ? parseLinkSearch(normalized.slice('backlinks:'.length))
+      : undefined;
+  if (backlinkQuery) {
     const targetsBySource = new Map<string, string[]>();
-    for (const target of relationRecords) {
-      if (!target.path.toLocaleLowerCase().includes(backlinkTarget)) continue;
-      for (const sourcePath of target.backlinks ?? []) {
-        const targets = targetsBySource.get(sourcePath);
-        if (targets) targets.push(target.path);
-        else targetsBySource.set(sourcePath, [target.path]);
+    if (backlinkQuery.anchor) {
+      for (const source of relationRecords) {
+        for (const reference of source.references ?? []) {
+          if (!matchesLinkSearch(reference, backlinkQuery)) continue;
+          const label = referenceLabel(reference);
+          const targets = targetsBySource.get(source.path);
+          if (!targets) targetsBySource.set(source.path, [label]);
+          else if (!targets.includes(label)) targets.push(label);
+        }
+      }
+    } else {
+      for (const target of relationRecords) {
+        if (!normalizeSearchTerm(target.path).includes(backlinkQuery.target)) continue;
+        for (const sourcePath of target.backlinks ?? []) {
+          const targets = targetsBySource.get(sourcePath);
+          if (targets) targets.push(target.path);
+          else targetsBySource.set(sourcePath, [target.path]);
+        }
       }
     }
     return records
@@ -257,28 +294,71 @@ function searchRecords(
         path: record.path,
         basename: record.basename,
         score: 100,
-        reasons: [`backlink:${backlinkTarget}`],
+        reasons: [linkSearchReason('backlink', backlinkQuery)],
         snippet: [...new Set(targetsBySource.get(record.path) ?? [])].sort().join(', '),
       }))
       .sort((a, b) => a.path.localeCompare(b.path))
       .slice(0, Math.max(0, limit));
   }
-  const outgoingTarget = normalized.startsWith('link:') || normalized.startsWith('outgoing:')
-    ? normalized.slice(normalized.indexOf(':') + 1).trim()
-    : '';
-  if (outgoingTarget) {
+  const outgoingQuery = normalized.startsWith('link:') || normalized.startsWith('outgoing:')
+    ? parseLinkSearch(normalized.slice(normalized.indexOf(':') + 1))
+    : undefined;
+  if (outgoingQuery) {
     return records.flatMap(record => {
-      if (!record.links.some(path => path.toLocaleLowerCase().includes(outgoingTarget))) return [];
+      const matched = outgoingQuery.anchor
+        ? (record.references ?? [])
+          .filter(reference => matchesLinkSearch(reference, outgoingQuery))
+          .map(referenceLabel)
+        : record.links.filter(path => normalizeSearchTerm(path).includes(outgoingQuery.target));
+      if (matched.length === 0) return [];
       return [{
         path: record.path,
         basename: record.basename,
         score: 100,
-        reasons: [`link:${outgoingTarget}`],
-        snippet: record.links.filter(path => path.toLocaleLowerCase().includes(outgoingTarget)).join(', '),
+        reasons: [linkSearchReason('link', outgoingQuery)],
+        snippet: [...new Set(matched)].join(', '),
       }];
     }).sort((a, b) => a.path.localeCompare(b.path)).slice(0, Math.max(0, limit));
   }
   return searchMentionIndex(records, query, limit, bodyByPath);
+}
+
+interface LinkSearch {
+  target: string;
+  anchor?: string;
+  block: boolean;
+}
+
+type NoteReference = NonNullable<NoteMetadataIndex['references']>[number];
+
+function parseLinkSearch(value: string): LinkSearch | undefined {
+  const hash = value.indexOf('#');
+  const target = (hash < 0 ? value : value.slice(0, hash)).trim();
+  if (!target) return undefined;
+  const rawAnchor = (hash < 0 ? '' : value.slice(hash + 1)).trim();
+  const block = rawAnchor.startsWith('^');
+  const anchor = normalizeSearchTerm(block ? rawAnchor.slice(1) : rawAnchor);
+  return anchor ? { target, anchor, block } : { target, block };
+}
+
+function matchesLinkSearch(reference: NoteReference, query: LinkSearch): boolean {
+  if (!normalizeSearchTerm(reference.path).includes(query.target)) return false;
+  if (!query.anchor) return true;
+  if (reference.kind === 'link' || !reference.anchor) return false;
+  if (query.block !== (reference.kind === 'block')) return false;
+  return normalizeSearchTerm(reference.anchor.replace(/^\^/, '')).includes(query.anchor);
+}
+
+function referenceLabel(reference: NoteReference): string {
+  return reference.path + (reference.anchor
+    ? `#${reference.kind === 'block' ? '^' : ''}${reference.anchor.replace(/^\^/, '')}`
+    : '');
+}
+
+function linkSearchReason(prefix: 'link' | 'backlink', query: LinkSearch): string {
+  return `${prefix}:${query.target}${query.anchor
+    ? `#${query.block ? '^' : ''}${query.anchor}`
+    : ''}`;
 }
 
 export async function readAnchoredExcerpt(
@@ -297,9 +377,9 @@ export async function readAnchoredExcerpt(
     if (!block) throw new Error(`未找到块引用：${path}#^${anchor}`);
     return content.slice(block.position.start.offset, block.position.end.offset);
   }
-  const wanted = anchor.trim().replace(/^#+\s*/, '').toLocaleLowerCase();
+  const wanted = normalizeSearchTerm(anchor.trim().replace(/^#+\s*/, ''));
   const headings = metadata?.headings ?? [];
-  const index = headings.findIndex(heading => heading.heading.toLocaleLowerCase() === wanted);
+  const index = headings.findIndex(heading => normalizeSearchTerm(heading.heading) === wanted);
   if (index < 0) throw new Error(`未找到 heading：${path}#${anchor}`);
   const heading = headings[index];
   const next = headings.slice(index + 1).find(candidate => candidate.level <= heading.level);
@@ -332,6 +412,7 @@ export function readNoteMetadata(app: App, path: string): NoteMetadataSummary | 
 export async function getBacklinks(app: App, path: string, limit = 20): Promise<MentionMatch[]> {
   const resolvedLinks = app.metadataCache?.resolvedLinks ?? {};
   const paths = collectBacklinkPaths(resolvedLinks, path).slice(0, Math.max(0, limit));
+  const normalizedPath = normalizeSearchTerm(path);
   return Promise.all(paths.map(async sourcePath => {
     const file = app.vault.getAbstractFileByPath(sourcePath);
     let snippet: string | undefined;
@@ -340,7 +421,7 @@ export async function getBacklinks(app: App, path: string, limit = 20): Promise<
         const body = await app.vault.cachedRead(file);
         snippet = body
           .split(/\r?\n/)
-          .find(line => line.toLocaleLowerCase().includes(path.toLocaleLowerCase()) || line.includes(`[[${path}`))
+          .find(line => normalizeSearchTerm(line).includes(normalizedPath) || line.includes(`[[${path}`))
           ?.trim()
           .slice(0, 160);
       } catch {
@@ -362,19 +443,27 @@ export function getRelatedNotes(
   path: string,
   depth = 1,
   limit = 8,
+  { excluded, attached }: { excluded?: ReadonlySet<string>; attached?: ReadonlySet<string> } = {},
 ): RelatedCandidate[] {
-  return findRelatedCandidates(loadVaultIndex(app), path, depth, limit);
+  const records = loadVaultIndex(app);
+  const eligible = excluded?.size
+    ? records.filter(record => record.path === path || !excluded.has(record.path))
+    : records;
+  // Attached notes can lead to more sources, but their bodies stay out of Related.
+  const candidates = findRelatedCandidates(eligible, path, depth, limit + (attached?.size ?? 0));
+  return attached?.size
+    ? candidates.filter(candidate => !attached.has(candidate.path)).slice(0, Math.max(0, limit))
+    : candidates;
 }
 
 export async function relatedContextSources(
   app: App,
   path: string,
   depth: number,
-  excludedPaths: Set<string>,
+  excluded: ReadonlySet<string>,
+  attached?: ReadonlySet<string>,
 ): Promise<ContextSource[]> {
-  const candidates = getRelatedNotes(app, path, depth, 8 + excludedPaths.size)
-    .filter(candidate => !excludedPaths.has(candidate.path))
-    .slice(0, 8);
+  const candidates = getRelatedNotes(app, path, depth, 8, { excluded, attached });
   const sources: ContextSource[] = [];
   for (const candidate of candidates) {
     const file = app.vault.getAbstractFileByPath(candidate.path);

@@ -1,6 +1,6 @@
-import type { App, MarkdownView, TFile } from 'obsidian';
+import type { App, MarkdownView } from 'obsidian';
 import { buildContextPack, type BuildContextPackInput, type ContextPack, type ContextSource } from '../context/context-pack';
-import { relatedContextSources } from '../context/obsidian-index';
+import { isMarkdownFile, relatedContextSources } from '../context/obsidian-index';
 import type { SessionTabState } from './session-state';
 
 export type ContextInvalidationReason = 'current-file-changed' | 'selection-changed' | 'related-changed'
@@ -37,13 +37,6 @@ export function invalidateContext(state: ContextController, reason: ContextInval
   if (reason === 'mode-changed' || reason === 'thread-changed') state.editorSource = undefined;
 }
 
-export function isMarkdownFile(file: unknown): file is TFile {
-  if (!file || typeof file !== 'object') return false;
-  const candidate = file as { extension?: unknown; path?: unknown };
-  return candidate.extension === 'md'
-    || (typeof candidate.path === 'string' && /\.md$/i.test(candidate.path));
-}
-
 export function noteReference(tab: ContextTab, view?: MarkdownView): NoteSource {
   const path = tab.knowledgeBinding.mode === 'pinned' ? tab.knowledgeBinding.notePath : view?.file?.path;
   const editor = path && view?.file?.path === path ? view.editor : undefined;
@@ -57,7 +50,7 @@ export function noteReference(tab: ContextTab, view?: MarkdownView): NoteSource 
   const first = from.line + 1;
   const last = Math.max(first, to.line + (to.ch === 0 ? 0 : 1));
   const anchor = first === last ? `L${first}` : `L${first}–${last}`;
-  const key = JSON.stringify([path, from, to]);
+  const key = JSON.stringify([path, from, to, text]);
   if (key !== tab.ignoredSelection) tab.ignoredSelection = undefined;
   return { path, selection: key === tab.ignoredSelection ? undefined : { text, anchor, key } };
 }
@@ -131,12 +124,16 @@ export async function collectContextSources(
 
   for (const ref of tab.anchoredRefs) {
     const file = app.vault.getAbstractFileByPath(ref.path);
+    const cache = isMarkdownFile(file) && app.metadataCache?.getFileCache(file);
+    const exists = cache && (ref.kind === 'section'
+      ? cache.headings?.some(heading => heading.heading === ref.anchor)
+      : Object.hasOwn(cache.blocks ?? {}, ref.anchor.replace(/^\^/, '')));
     push({
       ref: { kind: ref.kind, path: ref.path, anchor: ref.anchor },
       content: '',
       retrievalReason: [`explicit-${ref.kind}`, 'path-only'],
       trust: 'vault',
-      unavailable: !isMarkdownFile(file),
+      unavailable: !isMarkdownFile(file) || Boolean(app.metadataCache && !exists),
     });
   }
 
@@ -147,7 +144,7 @@ export async function collectContextSources(
       content: '',
       retrievalReason: ['explicit-attachment', 'path-only'],
       trust: 'vault',
-      unavailable: !app.vault.getAbstractFileByPath(file.path),
+      unavailable: !isMarkdownFile(app.vault.getAbstractFileByPath(file.path)),
     });
   }
 
@@ -157,7 +154,8 @@ export async function collectContextSources(
       app,
       activePath,
       tab.relationDepth,
-      new Set([...tab.excludedContextPaths, ...explicitPaths]),
+      tab.excludedContextPaths,
+      explicitPaths,
     );
     for (const source of related) push(source);
   }

@@ -136,6 +136,12 @@ export function upsertKnowledgeSession(
   const threadId = cleanIdentity(patch.threadId, 200);
   if (!threadId) return links;
   const existing = links.find(link => link.threadId === threadId);
+  const routineTitleRelink = Boolean(existing
+    && existing.taskTitle !== '知识工作会话'
+    && existing.bindingMode !== 'none'
+    && patch.taskTitle !== undefined
+    && patch.notePath !== undefined
+    && (patch.bindingMode === 'follow' || patch.bindingMode === 'pinned'));
   const mergedInput: Record<string, unknown> = {
     ...(existing ?? {
       taskTitle: '知识工作会话',
@@ -148,6 +154,7 @@ export function upsertKnowledgeSession(
     ...patch,
     threadId,
   };
+  if (routineTitleRelink && existing) mergedInput.taskTitle = existing.taskTitle;
   if ((patch.bindingMode === 'follow' || patch.bindingMode === 'pinned')
     && patch.notePath !== undefined
     && patch.projectId === undefined
@@ -222,10 +229,13 @@ export function recordApprovedOutput(
 
 export function projectEntryProjectId(frontmatter: Record<string, unknown> | undefined): string | undefined {
   if (!frontmatter) return undefined;
+  const entries = Object.entries(frontmatter);
   for (const key of ['t3_project', 'project_id', 'project']) {
-    const value = frontmatter[key];
-    const projectId = cleanIdentity(value, 200);
-    if (projectId) return projectId;
+    for (const [name, value] of entries) {
+      if (name.trim().toLowerCase() !== key) continue;
+      const projectId = cleanIdentity(value, 200);
+      if (projectId) return projectId;
+    }
   }
   return undefined;
 }

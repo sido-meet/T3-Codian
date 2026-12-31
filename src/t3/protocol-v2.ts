@@ -237,7 +237,10 @@ export function parseV2Thread(raw: unknown): CliThread | undefined {
   if (!threadId) return undefined;
   const sel = parseThreadSelection(t.modelSelection);
   const pendingReq = record(t.pendingRuntimeRequest);
-  const hasPending = Boolean(str(pendingReq.id) && pendingReq.status === 'pending');
+  const pendingStatus = str(pendingReq.status);
+  const hasPending = Boolean(
+    str(pendingReq.id) && (pendingStatus === undefined || pendingStatus === 'pending'),
+  );
   const settledAt = t.settledOverride === 'active' ? undefined : str(t.settledAt);
   const settled = Boolean(settledAt) || t.settledOverride === 'settled';
   const pinned = Boolean(t.pinnedAt);
@@ -560,6 +563,18 @@ function findMatchingContextTransferSnapshot(
   return undefined;
 }
 
+function rolledBackRunIds(projectionRaw: unknown): Set<string> {
+  const proj = record(projectionRaw);
+  const runs = Array.isArray(proj.runs) ? proj.runs : [];
+  const ids = new Set<string>();
+  for (const rawRun of runs) {
+    const run = record(rawRun);
+    const id = str(run.id);
+    if (id && run.status === 'rolled_back') ids.add(id);
+  }
+  return ids;
+}
+
 /** Prefer the active provider's own readings before falling back to a previous provider turn. */
 export function extractContextUsage(projectionRaw: unknown): ContextUsageSnapshot {
   const proj = record(projectionRaw);
@@ -580,11 +595,16 @@ export function extractContextUsage(projectionRaw: unknown): ContextUsageSnapsho
   if (providerThread) return providerThread;
 
   const items = Array.isArray(proj.turnItems) ? proj.turnItems : [];
-  const compaction = findLatestCompactionSnapshot(items, activePtId);
+  const rolledBackIds = rolledBackRunIds(proj);
+  const compaction = findLatestCompactionSnapshot(items, activePtId, rolledBackIds);
   if (compaction) return compaction;
   if (Array.isArray(proj.visibleTurnItems) && proj.visibleTurnItems.length > 0) {
     const mergedItems = mergeVisibleTurnItems(proj, str(thread.id) ?? '', items);
-    const visibleCompaction = findLatestCompactionSnapshot(mergedItems, activePtId);
+    const visibleCompaction = findLatestCompactionSnapshot(
+      mergedItems,
+      activePtId,
+      rolledBackIds,
+    );
     if (visibleCompaction) return visibleCompaction;
   }
 
@@ -592,11 +612,17 @@ export function extractContextUsage(projectionRaw: unknown): ContextUsageSnapsho
   return fallback ?? { status: 'unknown' };
 }
 
-function findLatestCompactionSnapshot(items: unknown[], activePtId?: string): ContextUsageSnapshot | undefined {
+function findLatestCompactionSnapshot(
+  items: unknown[],
+  activePtId?: string,
+  rolledBackIds?: ReadonlySet<string>,
+): ContextUsageSnapshot | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = record(items[i]);
     if (item.type !== 'compaction') continue;
     if (activePtId && str(item.providerThreadId) && str(item.providerThreadId) !== activePtId) continue;
+    const runId = str(item.runId);
+    if (runId && rolledBackIds?.has(runId)) continue;
     const afterTokens = tokenCount(item.afterTokenCount);
     if (afterTokens !== undefined) {
       return { status: 'available', usedTokens: afterTokens, source: 'compaction' };
@@ -618,6 +644,7 @@ function parseV2Message(raw: unknown): Message | undefined {
 }
 
 const ACTIVE_RUN_STATUSES = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
+const INTERRUPTIBLE_RUN_STATUSES = new Set(['preparing', 'starting', 'running']);
 const ACTIVE_ITEM_STATUSES = new Set(['running', 'in_progress', 'streaming', 'pending', 'starting', 'preparing']);
 const TERMINAL_ITEM_STATUSES = new Set(['completed', 'done', 'interrupted', 'failed', 'cancelled']);
 
@@ -692,11 +719,29 @@ function parseTurnItem(raw: unknown): TurnItemSummary | undefined {
   const id = str(item.id);
   const type = str(item.type);
   if (!id || !type) return undefined;
-  const title = str(item.title) ?? str(item.toolName) ?? str(item.description)
+  const fileName = type === 'file_change' ? str(item.fileName) : undefined;
+  const additions = num(item.additions);
+  const deletions = num(item.deletions);
+  const fileChangeDetail = fileName
+    ? [
+      fileName,
+      additions !== undefined ? `+${additions}` : undefined,
+      deletions !== undefined ? `-${deletions}` : undefined,
+    ].filter(Boolean).join(' · ')
+    : undefined;
+  const failure = record(item.failure);
+  const diagnosticDetail = type === 'error'
+    ? (str(failure.message) ?? str(item.message))
+    : type === 'system_notice'
+      ? str(item.message)
+      : undefined;
+  const title = fileName ?? str(item.title) ?? str(item.toolName) ?? str(item.description)
     ?? (type === 'approval_request' ? str(item.prompt) : undefined);
-  const detail = str(item.command) ?? serializeTurnItemValue(item.input) ?? str(item.description)
+  const detail = fileChangeDetail ?? diagnosticDetail
+    ?? str(item.command) ?? serializeTurnItemValue(item.input) ?? str(item.description)
     ?? (type === 'approval_request' ? (str(item.reason) ?? str(item.prompt)) : undefined);
   const rawBody = serializeTurnItemValue(item.output) ?? serializeTurnItemValue(item.text)
+    ?? (type === 'file_change' ? str(item.diffStr) : undefined)
     ?? (item.outputOmitted === true ? '（服务端已省略输出）' : undefined);
   const body = capTurnItemBody(rawBody);
   return {
@@ -765,6 +810,30 @@ function parseRuntimeRequest(raw: unknown, threadId: string): RuntimeRequestItem
   };
 }
 
+function isNonResumableRuntimeRequest(request: Record<string, unknown>): boolean {
+  return str(record(request.responseCapability).type) === 'not_resumable';
+}
+
+function isActionableRuntimeRequest(raw: unknown): boolean {
+  const request = record(raw);
+  const kind = str(request.kind) ?? 'command';
+  if (kind === 'user_input' || kind === 'auth_refresh' || kind === 'dynamic_tool_call') {
+    return false;
+  }
+  return !isNonResumableRuntimeRequest(request);
+}
+
+function countPendingRuntimeRequests(rawRequests: unknown[]): number {
+  let count = 0;
+  for (const rawRequest of rawRequests) {
+    const request = record(rawRequest);
+    if (str(request.status) !== 'pending' || isNonResumableRuntimeRequest(request)) continue;
+    const kind = str(request.kind) ?? 'command';
+    if (kind === 'user_input' || isActionableRuntimeRequest(request)) count += 1;
+  }
+  return count;
+}
+
 function summarizeRuntimeValue(value: Record<string, unknown>): string {
   const keys = Object.keys(value).slice(0, 8);
   if (keys.length === 0) return '';
@@ -785,7 +854,7 @@ function inferRuntimeOperation(
   command?: string,
 ): RuntimeRequestItem['operation'] {
   const probe = `${kind} ${toolName} ${command ?? ''}`.toLocaleLowerCase();
-  if (/(write|edit|patch|delete|remove|rename|move|create|mkdir|rmdir)/.test(probe)) return 'write';
+  if (/(write|edit|patch|delete|remove|rename|move|create|mkdir|rmdir|change)/.test(probe)) return 'write';
   if (/(network|http|fetch|curl|wget|download|upload)/.test(probe)) return 'network';
   if (/(read|list|get|search|find|grep|glob|cat|head|tail|stat)/.test(probe)) return 'read';
   if (/(exec|command|shell|terminal|run|spawn)/.test(probe)) return 'execute';
@@ -815,13 +884,22 @@ function attachRuntimeContext(
     : turnItems.find(item => item.type === 'approval_request' && item.requestId === request.id);
   const matchesRequest = (item: TurnItemSummary): boolean =>
     (Boolean(request.providerTurnId) && item.providerTurnId === request.providerTurnId)
-    || (Boolean(request.nodeId) && item.nodeId === request.nodeId);
+    || (Boolean(request.nodeId) && item.nodeId === request.nodeId)
+    || (Boolean(approval?.providerTurnId) && item.providerTurnId === approval?.providerTurnId)
+    || (Boolean(approval?.nodeId) && item.nodeId === approval?.nodeId);
   const commandCandidates = request.command
     ? []
     : turnItems.filter(item => item.type === 'command_execution'
       && (!approval || item.id !== approval.id)
       && (!approval?.runId || !item.runId || item.runId === approval.runId));
+  const fileChangeCandidates = turnItems.filter(item => item.type === 'file_change'
+    && (!approval || item.id !== approval.id)
+    && (!approval?.runId || !item.runId || item.runId === approval.runId));
   let commandItem = commandCandidates
+    .filter(matchesRequest)
+    .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
+    .at(-1);
+  let fileItem = fileChangeCandidates
     .filter(matchesRequest)
     .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
     .at(-1);
@@ -831,9 +909,14 @@ function attachRuntimeContext(
     const active = commandCandidates.filter(item => item.status && ACTIVE_ITEM_STATUSES.has(item.status));
     if (active.length === 1) commandItem = active[0];
   }
-  if (!approval && !commandItem && !request.command) return request;
+  if (!fileItem && !approval) {
+    const active = fileChangeCandidates.filter(item => item.status && ACTIVE_ITEM_STATUSES.has(item.status));
+    if (active.length === 1) fileItem = active[0];
+  }
+  if (!approval && !commandItem && !fileItem && !request.command) return request;
 
-  let command = request.command ?? commandItem?.detail ?? commandItem?.title;
+  let command = request.command ?? commandItem?.detail ?? commandItem?.title
+    ?? fileItem?.detail ?? fileItem?.title;
   let cwd = request.cwd;
   if (!request.command && command) {
     const cwdMatch = command.match(/\r?\n(cwd\s+[^\r\n]+)$/i);
@@ -846,12 +929,13 @@ function attachRuntimeContext(
       if (cwdValue) cwd = cwdValue;
     }
   }
-  const toolName = request.toolName || approval?.title || request.kind;
+  const toolName = request.toolName || approval?.title || fileItem?.title || request.kind;
   const rawTitle = approval?.title ?? request.title;
   const title = rawTitle && rawTitle !== command && !rawTitle.includes('\ncwd ')
     ? rawTitle
     : undefined;
-  const detailCandidate = request.detail ?? approval?.detail ?? approval?.body;
+  const detailCandidate = request.detail
+    ?? (fileItem ? (fileItem.body ?? fileItem.detail) : (approval?.detail ?? approval?.body));
   const detail = detailCandidate && detailCandidate !== command
     && !detailCandidate.startsWith(`${command ?? ''}\ncwd `)
     ? detailCandidate
@@ -865,7 +949,13 @@ function attachRuntimeContext(
     ...(command ? { command } : {}),
     ...(cwd ? { cwd } : {}),
     ...(detail ? { detail } : {}),
-    ...(commandItem?.id ? { turnItemId: commandItem.id } : approval?.id ? { turnItemId: approval.id } : {}),
+    ...(commandItem?.id
+      ? { turnItemId: commandItem.id }
+      : fileItem?.id
+        ? { turnItemId: fileItem.id }
+        : approval?.id
+          ? { turnItemId: approval.id }
+          : {}),
     ...(operation ? { operation } : {}),
     risk: command ? inferRuntimeRisk(operation, request.kind) : request.risk,
   };
@@ -905,6 +995,174 @@ function mergeVisibleTurnItems(
   return [...byId.values()];
 }
 
+type RawRun = Record<string, unknown>;
+
+interface RunProjection {
+  thread: CliThread;
+  activeRunId?: string;
+  latestRunId?: string;
+  runIds: string[];
+}
+
+function rawRuns(rawProjection: Record<string, unknown>): RawRun[] {
+  return (Array.isArray(rawProjection.runs) ? rawProjection.runs : []).map(run => record(run));
+}
+
+function runOrdinal(run: RawRun, index: number): number {
+  return num(run.ordinal) ?? index + 1;
+}
+
+function isRunOutlivedBeforeStart(run: RawRun, runs: RawRun[], index: number): boolean {
+  if (str(run.status) !== 'cancelled' || str(run.startedAt)) return false;
+  const completed = str(run.completedAt);
+  const cancelledAt = Date.parse(completed ?? '');
+  if (!completed || !Number.isFinite(cancelledAt)) return false;
+  const ordinal = runOrdinal(run, index);
+  return runs.some((earlier, earlierIndex) => {
+    if (earlierIndex === index || runOrdinal(earlier, earlierIndex) >= ordinal) return false;
+    if (str(earlier.status) === 'queued') return false;
+    const earlierCompleted = str(earlier.completedAt);
+    if (earlierCompleted) {
+      const earlierCompletedAt = Date.parse(earlierCompleted);
+      if (Number.isFinite(earlierCompletedAt) && earlierCompletedAt < cancelledAt) return false;
+    }
+    return true;
+  });
+}
+
+function latestUnheldRun(runs: RawRun[]): RawRun | undefined {
+  let latest: { run: RawRun; ordinal: number } | undefined;
+  runs.forEach((run, index) => {
+    if (run.status === 'queued' && run.queueHeld === true) return;
+    if (isRunOutlivedBeforeStart(run, runs, index)) return;
+    const ordinal = runOrdinal(run, index);
+    if (!latest || ordinal > latest.ordinal) latest = { run, ordinal };
+  });
+  return latest?.run;
+}
+
+function activeRun(runs: RawRun[]): RawRun | undefined {
+  let active: { run: RawRun; ordinal: number } | undefined;
+  runs.forEach((run, index) => {
+    const status = str(run.status);
+    if (!status || !INTERRUPTIBLE_RUN_STATUSES.has(status)) return;
+    const ordinal = runOrdinal(run, index);
+    if (!active || ordinal > active.ordinal) active = { run, ordinal };
+  });
+  return active?.run;
+}
+
+function applyRunProjection(
+  baseThread: CliThread,
+  rawThread: Record<string, unknown>,
+  runs: RawRun[],
+): RunProjection {
+  const runIds = runs.flatMap(run => {
+    const id = str(run.id);
+    return id ? [id] : [];
+  });
+  if (runs.length === 0) {
+    const latestRunId = str(rawThread.latestRunId) ?? baseThread.latestRunId;
+    const activeRunId = str(rawThread.activeRunId);
+    const thread: CliThread = { ...baseThread };
+    if (latestRunId) thread.latestRunId = latestRunId;
+    else delete thread.latestRunId;
+    return {
+      thread,
+      ...(activeRunId ? { activeRunId } : {}),
+      ...(latestRunId ? { latestRunId } : {}),
+      runIds,
+    };
+  }
+
+  const latest = latestUnheldRun(runs);
+  const active = activeRun(runs);
+  const latestRunId = str(latest?.id);
+  const activeRunId = str(active?.id);
+  const status = str(latest?.status) ?? 'idle';
+  const completed = str(latest?.completedAt);
+  const completedAt = Date.parse(completed ?? '');
+  const visitedAt = Date.parse(str(rawThread.lastVisitedAt) ?? '');
+  const canMarkUnread = Boolean(
+    completed
+    && Number.isFinite(completedAt)
+    && status !== 'cancelled'
+    && status !== 'interrupted',
+  );
+  const thread: CliThread = { ...baseThread, status };
+  if (latestRunId) thread.latestRunId = latestRunId;
+  else delete thread.latestRunId;
+  if (canMarkUnread && completed) {
+    thread.latestRunCompletedAt = completed;
+    thread.unread = Number.isFinite(visitedAt) ? completedAt > visitedAt : false;
+  } else {
+    delete thread.latestRunCompletedAt;
+    delete thread.unread;
+  }
+  return {
+    thread,
+    ...(activeRunId ? { activeRunId } : {}),
+    ...(latestRunId ? { latestRunId } : {}),
+    runIds,
+  };
+}
+
+function hiddenMessageIdsForRolledBack(rawProjection: Record<string, unknown>): Set<string> {
+  const hiddenRuns = rolledBackRunIds(rawProjection);
+  const ids = new Set<string>();
+  if (hiddenRuns.size === 0) return ids;
+  const addItem = (rawItem: unknown) => {
+    const item = record(rawItem);
+    const runId = str(item.runId);
+    if (!runId || !hiddenRuns.has(runId)) return;
+    const messageId = str(item.messageId) ?? str(item.id);
+    if (messageId) ids.add(messageId);
+  };
+  if (Array.isArray(rawProjection.turnItems)) {
+    for (const item of rawProjection.turnItems) addItem(item);
+  }
+  if (Array.isArray(rawProjection.visibleTurnItems)) {
+    for (const row of rawProjection.visibleTurnItems) addItem(record(row).item);
+  }
+  if (Array.isArray(rawProjection.messages)) {
+    for (const rawMessage of rawProjection.messages) {
+      const message = record(rawMessage);
+      const runId = str(message.runId);
+      const messageId = str(message.id);
+      if (runId && hiddenRuns.has(runId) && messageId) ids.add(messageId);
+    }
+  }
+  return ids;
+}
+
+function filterRawMessagesForRolledBack(
+  rawProjection: Record<string, unknown>,
+  rawMessages: unknown[],
+): unknown[] {
+  const hiddenRuns = rolledBackRunIds(rawProjection);
+  if (hiddenRuns.size === 0) return rawMessages;
+  const hiddenIds = hiddenMessageIdsForRolledBack(rawProjection);
+  return rawMessages.filter(rawMessage => {
+    const message = record(rawMessage);
+    const runId = str(message.runId);
+    const messageId = str(message.id);
+    if (runId && hiddenRuns.has(runId)) return false;
+    return !messageId || !hiddenIds.has(messageId);
+  });
+}
+
+function filterRawTurnItemsForRolledBack(
+  rawProjection: Record<string, unknown>,
+  rawTurnItems: unknown[],
+): unknown[] {
+  const hiddenRuns = rolledBackRunIds(rawProjection);
+  if (hiddenRuns.size === 0) return rawTurnItems;
+  return rawTurnItems.filter(rawItem => {
+    const runId = str(record(rawItem).runId);
+    return !runId || !hiddenRuns.has(runId);
+  });
+}
+
 /** Parses `/api/orchestration/threads/:id/bounded` or WS `subscribeThread` snapshot payload. */
 export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
   detail: ThreadDetail;
@@ -912,35 +1170,36 @@ export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
 } {
   const outer = record(raw);
   const rawProjection = outer.projection ? record(outer.projection) : outer;
-  const thread = parseV2Thread(rawProjection.thread) ?? {
+  const rawThread = record(rawProjection.thread);
+  const baseThread = parseV2Thread(rawProjection.thread) ?? {
     threadId: fallbackThreadId ?? 'unknown',
     title: '未命名会话',
     status: 'idle',
   };
-  let messages = (Array.isArray(rawProjection.messages) ? rawProjection.messages : []).flatMap(m => {
+  const runs = rawRuns(rawProjection);
+  const runProjection = applyRunProjection(baseThread, rawThread, runs);
+  const thread = runProjection.thread;
+  const rawMessages = Array.isArray(rawProjection.messages) ? rawProjection.messages : [];
+  let messages = filterRawMessagesForRolledBack(rawProjection, rawMessages).flatMap(m => {
     const parsed = parseV2Message(m);
     return parsed ? [parsed] : [];
   });
-  const runs: unknown[] = Array.isArray(rawProjection.runs) ? rawProjection.runs : [];
   const runStatuses = new Map<string, string>();
-  const runIds = runs.flatMap(r => {
-    const rr = record(r);
-    const id = str(rr.id);
-    const status = str(rr.status);
+  for (const run of runs) {
+    const id = str(run.id);
+    const status = str(run.status);
     if (id && status) runStatuses.set(id, status);
-    return id ? [id] : [];
-  });
-  const fallbackActiveRun = runs.find(r => {
-    const rr = record(r);
-    return typeof rr.id === 'string' && typeof rr.status === 'string' && ACTIVE_RUN_STATUSES.has(rr.status);
-  });
-  const activeRunId = str(record(rawProjection.thread).activeRunId) ?? str(record(fallbackActiveRun).id);
+  }
+  const activeRunId = runProjection.activeRunId;
   const snapshotHasActiveRun = Boolean(activeRunId || ACTIVE_RUN_STATUSES.has(thread.status));
 
-  const rawTurnItems = mergeVisibleTurnItems(
+  const rawTurnItems = filterRawTurnItemsForRolledBack(
     rawProjection,
-    thread.threadId,
-    Array.isArray(rawProjection.turnItems) ? rawProjection.turnItems : [],
+    mergeVisibleTurnItems(
+      rawProjection,
+      thread.threadId,
+      Array.isArray(rawProjection.turnItems) ? rawProjection.turnItems : [],
+    ),
   );
   for (const rawTi of rawTurnItems) {
     const streamMsg = parseAssistantTurnItemMessage(rawTi, runStatuses, snapshotHasActiveRun);
@@ -954,13 +1213,17 @@ export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
     const parsed = parseTurnItem(item);
     return parsed ? [parsed] : [];
   });
-  const runtimeRequests = (Array.isArray(rawProjection.runtimeRequests) ? rawProjection.runtimeRequests : []).flatMap(req => {
+  const rawRuntimeRequests = Array.isArray(rawProjection.runtimeRequests)
+    ? rawProjection.runtimeRequests
+    : [];
+  const runtimeRequests = rawRuntimeRequests.flatMap(req => {
+    if (!isActionableRuntimeRequest(req)) return [];
     const parsed = parseRuntimeRequest(req, thread.threadId);
     return parsed ? [parsed] : [];
   }).map(req => attachRuntimeContext(req, turnItems));
-  const pendingCount = runtimeRequests.filter(r => r.status === 'pending').length;
+  const pendingCount = countPendingRuntimeRequests(rawRuntimeRequests);
   const hydratedThread: CliThread = pendingCount > 0 ? { ...thread, pendingRequestCount: pendingCount } : thread;
-  const latestRunId = str(record(rawProjection.thread).latestRunId) ?? runIds[runIds.length - 1];
+  const latestRunId = runProjection.latestRunId;
 
   return {
     rawProjection,
@@ -972,7 +1235,7 @@ export function parseThreadSnapshot(raw: unknown, fallbackThreadId?: string): {
       contextUsage: extractContextUsage(rawProjection),
       ...(activeRunId ? { activeRunId } : {}),
       ...(latestRunId ? { latestRunId } : {}),
-      runIds,
+      runIds: runProjection.runIds,
       lastSequence: num(outer.snapshotSequence) ?? 0,
       synchronized: false,
     },
@@ -993,6 +1256,19 @@ function upsertById<T extends { id: string }>(list: readonly T[], item: T): T[] 
   if (idx < 0) return [...list, item];
   const copy = [...list];
   copy[idx] = item;
+  return copy;
+}
+
+function upsertRawEntity(
+  list: unknown[],
+  id: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown>[] {
+  const existing = list.map(row => record(row));
+  const idx = existing.findIndex(row => str(row.id) === id);
+  if (idx < 0) return [...existing, payload];
+  const copy = [...existing];
+  copy[idx] = { ...existing[idx], ...payload };
   return copy;
 }
 
@@ -1067,10 +1343,48 @@ export function reduceThreadStreamItem(
   };
 
   if (evType === 'message.updated' || evType === 'message.created') {
+    const messageId = str(payload.id);
+    if (messageId) {
+      const rawMessages = Array.isArray(acc.rawProjection.messages)
+        ? acc.rawProjection.messages
+        : [];
+      acc.rawProjection = {
+        ...acc.rawProjection,
+        messages: upsertRawEntity(rawMessages, messageId, payload),
+      };
+    }
     const msg = parseV2Message(payload);
-    if (msg) nextDetail = { ...nextDetail, messages: upsertById(nextDetail.messages, msg) };
+    if (msg) {
+      const hiddenRuns = rolledBackRunIds(acc.rawProjection);
+      const storedMessage = Array.isArray(acc.rawProjection.messages)
+        ? acc.rawProjection.messages
+          .map(row => record(row))
+          .find(row => str(row.id) === msg.id)
+        : undefined;
+      const runId = str(payload.runId) ?? str(storedMessage?.runId);
+      const hidden = Boolean(
+        (runId && hiddenRuns.has(runId))
+        || hiddenMessageIdsForRolledBack(acc.rawProjection).has(msg.id),
+      );
+      if (!hidden) {
+        nextDetail = { ...nextDetail, messages: upsertById(nextDetail.messages, msg) };
+      }
+    }
   } else if (evType === 'turn-item.updated') {
     const ti = parseTurnItem(payload);
+    const payloadId = str(payload.id);
+    if (payloadId) {
+      const existingRawTurnItems = Array.isArray(acc.rawProjection.turnItems)
+        ? acc.rawProjection.turnItems
+        : [];
+      acc.rawProjection = {
+        ...acc.rawProjection,
+        turnItems: upsertRawEntity(existingRawTurnItems, payloadId, payload),
+      };
+      if (payload.type === 'compaction') {
+        nextDetail = { ...nextDetail, contextUsage: extractContextUsage(acc.rawProjection) };
+      }
+    }
     const runStatuses = new Map<string, string>();
     if (Array.isArray(acc.rawProjection.runs)) {
       for (const r of acc.rawProjection.runs) {
@@ -1080,48 +1394,59 @@ export function reduceThreadStreamItem(
         if (rid && rstatus) runStatuses.set(rid, rstatus);
       }
     }
-    const existingRawTurnItems = Array.isArray(acc.rawProjection.turnItems)
-      ? acc.rawProjection.turnItems.flatMap(item => {
-        const row = record(item);
-        const id = str(row.id);
-        return id ? [{ ...row, id }] : [];
-      })
-      : [];
-    const payloadId = str(payload.id);
-    if (payloadId) {
-      acc.rawProjection = {
-        ...acc.rawProjection,
-        turnItems: upsertById(existingRawTurnItems, { ...payload, id: payloadId }),
-      };
-      if (payload.type === 'compaction') {
-        nextDetail = { ...nextDetail, contextUsage: extractContextUsage(acc.rawProjection) };
-      }
+    const hiddenRuns = rolledBackRunIds(acc.rawProjection);
+    const hiddenIds = hiddenMessageIdsForRolledBack(acc.rawProjection);
+    const tiHidden = Boolean(ti?.runId && hiddenRuns.has(ti.runId));
+    let nextTurnItems = nextDetail.turnItems;
+    if (ti && !tiHidden) nextTurnItems = upsertById(nextTurnItems, ti);
+    if (hiddenRuns.size > 0) {
+      nextTurnItems = nextTurnItems.filter(item => !item.runId || !hiddenRuns.has(item.runId));
     }
     let nextMessages = nextDetail.messages;
     const hasAnyActiveRun = Boolean(nextDetail.activeRunId || ACTIVE_RUN_STATUSES.has(nextDetail.thread.status));
     const streamMsg = parseAssistantTurnItemMessage(payload, runStatuses, hasAnyActiveRun);
-    if (streamMsg) {
+    if (streamMsg && !tiHidden && !hiddenIds.has(streamMsg.id)) {
       nextMessages = mergeAssistantTurnItemMessage(nextMessages, streamMsg);
     }
-    if (ti || nextMessages !== nextDetail.messages) {
-      const nextTurnItems = ti ? upsertById(nextDetail.turnItems, ti) : nextDetail.turnItems;
+    if (nextTurnItems !== nextDetail.turnItems || nextMessages !== nextDetail.messages) {
       nextDetail = {
         ...nextDetail,
         ...(nextMessages !== nextDetail.messages ? { messages: nextMessages } : {}),
-        ...(ti ? { turnItems: nextTurnItems } : {}),
-        ...(ti && nextDetail.runtimeRequests.length > 0
+        ...(nextTurnItems !== nextDetail.turnItems ? { turnItems: nextTurnItems } : {}),
+        ...(nextTurnItems !== nextDetail.turnItems && nextDetail.runtimeRequests.length > 0
           ? { runtimeRequests: refreshRuntimeContext(nextDetail.runtimeRequests, nextTurnItems) }
           : {}),
       };
     }
   } else if (evType === 'runtime-request.updated') {
-    const rr = parseRuntimeRequest(payload, nextDetail.thread.threadId);
+    const requestId = str(payload.id);
+    if (requestId) {
+      const existingRawRequests = Array.isArray(acc.rawProjection.runtimeRequests)
+        ? acc.rawProjection.runtimeRequests
+        : [];
+      acc.rawProjection = {
+        ...acc.rawProjection,
+        runtimeRequests: upsertRawEntity(existingRawRequests, requestId, payload),
+      };
+    }
+    const storedRequest = requestId && Array.isArray(acc.rawProjection.runtimeRequests)
+      ? acc.rawProjection.runtimeRequests
+        .map(row => record(row))
+        .find(row => str(row.id) === requestId)
+      : undefined;
+    const mergedPayload = storedRequest ?? payload;
+    const rr = parseRuntimeRequest(mergedPayload, nextDetail.thread.threadId);
     if (rr) {
-      const runtimeRequests = upsertById(
-        nextDetail.runtimeRequests,
-        attachRuntimeContext(rr, nextDetail.turnItems),
-      );
-      const pendingCount = runtimeRequests.filter(r => r.status === 'pending').length;
+      const runtimeRequests = isActionableRuntimeRequest(mergedPayload)
+        ? upsertById(
+          nextDetail.runtimeRequests,
+          attachRuntimeContext(rr, nextDetail.turnItems),
+        )
+        : nextDetail.runtimeRequests.filter(request => request.id !== rr.id);
+      const rawRequests = Array.isArray(acc.rawProjection.runtimeRequests)
+        ? acc.rawProjection.runtimeRequests
+        : [mergedPayload];
+      const pendingCount = countPendingRuntimeRequests(rawRequests);
       nextDetail = {
         ...nextDetail,
         runtimeRequests,
@@ -1130,62 +1455,76 @@ export function reduceThreadStreamItem(
     }
   } else if (evType === 'run.created' || evType === 'run.updated') {
     const runId = str(payload.id);
-    const runStatus = str(payload.status);
-    const lateKnownRun = Boolean(
-      runId
-      && nextDetail.runIds.includes(runId)
-      && nextDetail.latestRunId
-      && nextDetail.latestRunId !== runId
-      && nextDetail.activeRunId !== runId,
-    );
-    const runIds = runId && !nextDetail.runIds.includes(runId) ? [...nextDetail.runIds, runId] : nextDetail.runIds;
     if (runId) {
-      const existingRuns = Array.isArray(acc.rawProjection.runs) ? acc.rawProjection.runs.map(r => record(r)) : [];
+      const runs = upsertRawEntity(rawRuns(acc.rawProjection), runId, payload);
       acc.rawProjection = {
         ...acc.rawProjection,
-        runs: upsertById(existingRuns as Array<{ id: string }>, payload as { id: string }),
+        runs,
       };
-    }
-    const nextThread = runStatus && !lateKnownRun ? { ...nextDetail.thread, status: runStatus } : nextDetail.thread;
-    const isActiveRun = Boolean(runStatus && ACTIVE_RUN_STATUSES.has(runStatus));
-    const clearedActiveRun = Boolean(
-      runStatus
-      && !isActiveRun
-      && (!nextDetail.activeRunId || nextDetail.activeRunId === runId),
-    );
-    let nextMessages = nextDetail.messages;
-    if (runStatus && !isActiveRun) {
-      const messageIdsForRun = new Set<string>();
-      const rawTurnItems = Array.isArray(acc.rawProjection.turnItems) ? acc.rawProjection.turnItems : [];
-      for (const rawTi of rawTurnItems) {
-        const ti = record(rawTi);
-        if (str(ti.runId) === runId) {
-          const mid = str(ti.messageId) ?? str(ti.id);
-          if (mid) messageIdsForRun.add(mid);
+      const mergedRun = runs.find(run => str(run.id) === runId);
+      const runStatus = str(mergedRun?.status) ?? str(payload.status);
+      const runProjection = applyRunProjection(
+        nextDetail.thread,
+        record(acc.rawProjection.thread),
+        runs,
+      );
+      const isActiveRun = Boolean(runStatus && ACTIVE_RUN_STATUSES.has(runStatus));
+      const clearedActiveRun = Boolean(
+        runStatus
+        && !isActiveRun
+        && (!nextDetail.activeRunId || nextDetail.activeRunId === runId),
+      );
+      let nextMessages = nextDetail.messages;
+      if (runStatus && !isActiveRun) {
+        const messageIdsForRun = new Set<string>();
+        const rawTurnItems = Array.isArray(acc.rawProjection.turnItems) ? acc.rawProjection.turnItems : [];
+        for (const rawTi of rawTurnItems) {
+          const ti = record(rawTi);
+          if (str(ti.runId) === runId) {
+            const mid = str(ti.messageId) ?? str(ti.id);
+            if (mid) messageIdsForRun.add(mid);
+          }
+        }
+        const rawMessages = Array.isArray(acc.rawProjection.messages)
+          ? acc.rawProjection.messages
+          : [];
+        for (const rawMessage of rawMessages) {
+          const message = record(rawMessage);
+          const mid = str(message.id);
+          if (mid && str(message.runId) === runId) messageIdsForRun.add(mid);
+        }
+        if (messageIdsForRun.size > 0 || clearedActiveRun) {
+          let changed = false;
+          const finalized = nextMessages.map(message => {
+            if (message.streaming && (messageIdsForRun.has(message.id) || clearedActiveRun)) {
+              changed = true;
+              return { ...message, streaming: false };
+            }
+            return message;
+          });
+          if (changed) nextMessages = finalized;
         }
       }
-      if (messageIdsForRun.size > 0 || clearedActiveRun) {
-        let changed = false;
-        const finalized = nextMessages.map(m => {
-          if (m.streaming && (messageIdsForRun.has(m.id) || clearedActiveRun)) {
-            changed = true;
-            return { ...m, streaming: false };
-          }
-          return m;
-        });
-        if (changed) nextMessages = finalized;
+      const hiddenRuns = rolledBackRunIds(acc.rawProjection);
+      let nextTurnItems = nextDetail.turnItems;
+      if (hiddenRuns.size > 0) {
+        const hiddenIds = hiddenMessageIdsForRolledBack(acc.rawProjection);
+        nextMessages = nextMessages.filter(message => !hiddenIds.has(message.id));
+        nextTurnItems = nextTurnItems.filter(item => !item.runId || !hiddenRuns.has(item.runId));
       }
+      nextDetail = {
+        ...nextDetail,
+        thread: runProjection.thread,
+        ...(nextMessages !== nextDetail.messages ? { messages: nextMessages } : {}),
+        ...(nextTurnItems !== nextDetail.turnItems ? { turnItems: nextTurnItems } : {}),
+        runIds: runProjection.runIds,
+        latestRunId: runProjection.latestRunId,
+        activeRunId: runProjection.activeRunId,
+        ...(runStatus === 'rolled_back'
+          ? { contextUsage: extractContextUsage(acc.rawProjection) }
+          : {}),
+      };
     }
-    nextDetail = {
-      ...nextDetail,
-      thread: nextThread,
-      ...(nextMessages !== nextDetail.messages ? { messages: nextMessages } : {}),
-      runIds,
-      ...(!lateKnownRun && runId ? { latestRunId: runId } : {}),
-      ...(!lateKnownRun && isActiveRun
-        ? { activeRunId: runId ?? nextDetail.activeRunId }
-        : !lateKnownRun && clearedActiveRun ? { activeRunId: undefined } : {}),
-    };
   } else if (evType === 'provider-turn.updated') {
     const providerTurns = upsertProviderTurn(acc.rawProjection.providerTurns, payload);
     acc.rawProjection = { ...acc.rawProjection, providerTurns };
@@ -1236,14 +1575,25 @@ export function reduceThreadStreamItem(
       const usageSourceChanged = prevRawThread.activeProviderThreadId !== mergedRawThread.activeProviderThreadId
         || record(prevRawThread.modelSelection).instanceId !== record(mergedRawThread.modelSelection).instanceId
         || prevRawThread.forkedFrom !== mergedRawThread.forkedFrom;
+      const runs = rawRuns(acc.rawProjection);
+      const runProjection = applyRunProjection(updated, mergedRawThread, runs);
       acc.rawProjection = { ...acc.rawProjection, thread: mergedRawThread };
+      const rawRequests = Array.isArray(acc.rawProjection.runtimeRequests)
+        ? acc.rawProjection.runtimeRequests
+        : undefined;
+      const pendingCount = rawRequests
+        ? countPendingRuntimeRequests(rawRequests)
+        : (nextDetail.thread.pendingRequestCount ?? 0);
       nextDetail = {
         ...nextDetail,
         thread: {
           ...nextDetail.thread,
-          ...updated,
-          pendingRequestCount: nextDetail.runtimeRequests.filter(r => r.status === 'pending').length,
+          ...runProjection.thread,
+          pendingRequestCount: pendingCount,
         },
+        runIds: runProjection.runIds,
+        latestRunId: runProjection.latestRunId,
+        activeRunId: runProjection.activeRunId,
         ...(usageSourceChanged ? { contextUsage: extractContextUsage(acc.rawProjection) } : {}),
       };
     }
