@@ -5470,8 +5470,30 @@ describe('ObsidianT3CodeView V2 UI', () => {
     };
     const review = () => h.root.querySelector('[aria-label="审阅 1 个编辑提案"]');
     h.app.vault.cachedRead = async () => '# 决议\n待确认';
+    h.state.plugin.appendEditAudit = vi.fn(async () => undefined);
+    h.state.plugin.recordKnowledgeOutput = vi.fn(async () => undefined);
+    const write = vi.fn(async (_file: { path: string }, change: (content: string) => string) => change('# 决议\n待确认'));
+    Object.assign(h.app.vault, { process: write });
     render(fence);
-    return { ...h, open, fence, render, review, switchToNewThread: () => state.switchThread(makeThread({ threadId: 'another' })) };
+    const openReview = async () => {
+      review()!.click();
+      await waitUntil(() => open.mock.calls.length === 1);
+      const modal = open.mock.instances[0] as unknown as {
+        callbacks: EditReviewCallbacks;
+        proposals: Parameters<EditReviewCallbacks['apply']>[0][];
+      };
+      return { callbacks: modal.callbacks, proposal: modal.proposals[0]! };
+    };
+    return {
+      ...h,
+      open,
+      openReview,
+      write,
+      fence,
+      render,
+      review,
+      switchToNewThread: () => state.switchThread(makeThread({ threadId: 'another' })),
+    };
   }
 
   it('R2 drops obsolete review actions when the first paragraph of a multi-part answer changes', async () => {
@@ -5497,15 +5519,68 @@ describe('ObsidianT3CodeView V2 UI', () => {
     await h.view.onClose();
   });
 
+  it('R2 drops an edit review prepared while a new tab opens on the same note', async () => {
+    const h = await reviewWorkspace();
+    let resume!: (text: string) => void;
+    h.app.vault.cachedRead = () => new Promise<string>(resolve => { resume = resolve; });
+    h.review()!.click();
+    await waitUntil(() => Boolean(resume));
+    h.root.querySelector('[aria-label="新开标签页"]')!.click();
+    resume('# 决议\n待确认');
+    await flush();
+    expect(h.open).not.toHaveBeenCalled();
+    await h.view.onClose();
+  });
+
+  it.each(['标签', '会话', '笔记'])('R2 invalidates an open review after switching %s', async target => {
+    const h = await reviewWorkspace();
+    const { callbacks, proposal } = await h.openReview();
+    if (target === '标签') h.root.querySelector('[aria-label="新开标签页"]')!.click();
+    if (target === '会话') await h.switchToNewThread();
+    if (target === '笔记') h.md.file = h.files[1] as never;
+    await expect(callbacks.apply(proposal)).rejects.toThrow(target);
+    await expect(callbacks.prepareAgain!(proposal)).rejects.toThrow(target);
+    callbacks.reject(proposal);
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.state.plugin.appendEditAudit).not.toHaveBeenCalled();
+    expect(h.state.plugin.recordKnowledgeOutput).not.toHaveBeenCalled();
+    await h.view.onClose();
+  });
+
+  it('R2 records a committed edit on the original thread if the next conversation opens before acknowledgement', async () => {
+    const h = await reviewWorkspace();
+    h.tab.threadId = 'original';
+    const { callbacks, proposal } = await h.openReview();
+    h.write.mockImplementationOnce(async (_file, change) => {
+      const result = change('# 决议\n待确认');
+      await h.switchToNewThread();
+      return result;
+    });
+    await callbacks.apply(proposal);
+    expect(h.write).toHaveBeenCalledOnce();
+    expect(h.state.plugin.recordKnowledgeOutput).toHaveBeenCalledWith('original', '周会.md', 'note');
+    await h.view.onClose();
+  });
+
+  it('R2 aborts before the atomic edit when the conversation changes while waiting on the file', async () => {
+    const h = await reviewWorkspace();
+    const { callbacks, proposal } = await h.openReview();
+    h.write.mockImplementationOnce(async (_file, change) => {
+      await h.switchToNewThread();
+      return change('# 决议\n待确认');
+    });
+    await expect(callbacks.apply(proposal)).rejects.toThrow('会话');
+    expect(h.state.plugin.recordKnowledgeOutput).not.toHaveBeenCalled();
+    await h.view.onClose();
+  });
+
   it('R2 informs the writer when a rejected proposal cannot be recorded in the audit', async () => {
     const h = await reviewWorkspace();
     const failed = Promise.reject(new Error('本地保存失败'));
     void failed.catch(() => undefined);
     h.state.plugin.appendEditAudit = vi.fn(() => failed);
-    h.review()!.click();
-    await waitUntil(() => h.open.mock.calls.length === 1);
-    const modal = h.open.mock.instances[0] as unknown as { callbacks: EditReviewCallbacks; proposals: Parameters<EditReviewCallbacks['apply']>[0][] };
-    modal.callbacks.reject(modal.proposals[0]!);
+    const { callbacks, proposal } = await h.openReview();
+    callbacks.reject(proposal);
     await flush();
     expect((Notice as unknown as { messages: string[] }).messages.at(-1)).toContain('审计');
     await h.view.onClose();

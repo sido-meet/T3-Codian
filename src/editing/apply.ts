@@ -14,6 +14,8 @@ import {
 export interface EditApplyDeps {
   activePath?: string;
   activeEditor?: Editor;
+  /** Recheck the review owner after asynchronous reads and immediately before a write. */
+  assertCurrent?: () => void;
 }
 
 function vaultFile(app: App, path: string): TFile | undefined {
@@ -126,19 +128,30 @@ function activeMarkdownText(content: string): string {
   return output.join('');
 }
 
-function containsActiveWikilink(content: string, path: string): boolean {
+function containsActiveWikilink(app: App, content: string, path: string, sourcePath: string): boolean {
   const visible = activeMarkdownText(content).replace(/(`+)[^`\n]*?\1/g, '');
+  const target = wikilinkTarget(path);
+  const basename = target.slice(target.lastIndexOf('/') + 1).toLowerCase();
+  let pendingIndex = false;
   for (const match of visible.matchAll(/(?<!\\)\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
-    if (wikilinkTarget(match[1].trim()) === wikilinkTarget(path)) return true;
+    const link = match[1].trim();
+    const resolved = app.metadataCache?.getFirstLinkpathDest?.(link, sourcePath);
+    if (resolved) {
+      if (resolved.path === path) return true;
+      continue;
+    }
+    const unresolved = wikilinkTarget(link);
+    if (unresolved === target) return true;
+    if (unresolved.toLowerCase() === basename) pendingIndex = true;
   }
-  return false;
+  // A newly created file can be visible in the Vault before link resolution catches up.
+  return pendingIndex && Boolean(app.vault.getMarkdownFiles?.().every(file =>
+    file.path === path || file.basename.toLowerCase() !== basename));
 }
 
 function stableJson(value: Record<string, unknown>): string {
   const clean: Record<string, unknown> = {};
   for (const key of Object.keys(value).sort()) {
-    const field = value[key];
-    if (key === 'position' && field && typeof field === 'object' && 'start' in field && 'end' in field) continue;
     clean[key] = value[key];
   }
   return JSON.stringify(clean);
@@ -176,7 +189,7 @@ export async function prepareEditProposal(
       const source = vaultFile(app, proposal.linkFrom);
       if (!source) throw new Error(`未找到要追加链接的笔记：${proposal.linkFrom}`);
       const content = await app.vault.cachedRead(source);
-      if (!containsActiveWikilink(content, proposal.path) && !activeMarkdownText(content + '\n\nx').endsWith('x')) {
+      if (!containsActiveWikilink(app, content, proposal.path, proposal.linkFrom) && !activeMarkdownText(content + '\n\nx').endsWith('x')) {
         throw new Error('链接将落入未结束的代码块、属性或注释，请先补齐来源笔记。');
       }
       linkBaseRevision = revision(source, content);
@@ -235,6 +248,7 @@ export async function applyPreparedEdit(
   proposal: PreparedEditProposal,
   deps: EditApplyDeps = {},
 ): Promise<void> {
+  deps.assertCurrent?.();
   await assertVaultTarget(app, proposal.path);
   const file = vaultFile(app, proposal.path);
   if (proposal.kind !== 'create-note') {
@@ -280,12 +294,14 @@ export async function applyPreparedEdit(
         throw new Error('当前选区已变化，已中止写入。请重新生成编辑提案。');
       }
       const newline = editorValue.includes('\r\n') ? '\r\n' : editorValue.includes('\r') ? '\r' : '\n';
+      deps.assertCurrent?.();
       editor.replaceRange(proposal.after.replace(/\r\n|\n|\r/g, newline), currentFrom, currentTo);
       return;
     }
     case 'insert-section':
     case 'complete-section':
       await app.vault.process(file!, content => {
+        deps.assertCurrent?.();
         if (file!.path !== proposal.path || contentHash(content) !== proposal.baseRevision.hash) {
           throw new Error(`「${proposal.path}」已被外部修改，已中止写入。请重新生成编辑提案。`);
         }
@@ -294,6 +310,7 @@ export async function applyPreparedEdit(
       return;
     case 'update-properties':
       await app.fileManager.processFrontMatter(file!, rawFrontmatter => {
+        deps.assertCurrent?.();
         const frontmatter = rawFrontmatter as Record<string, unknown>;
         if (file!.path !== proposal.path || stableJson(frontmatter) !== proposal.before) {
           throw new Error(`「${proposal.path}」的 Properties 已被外部修改，已中止写入。请重新生成编辑提案。`);
@@ -305,7 +322,8 @@ export async function applyPreparedEdit(
       return;
     case 'create-note': {
       const parent = proposal.path.split('/').slice(0, -1).join('/');
-      if (parent) await ensureVaultFolder(app, parent);
+      if (parent) await ensureVaultFolder(app, parent, deps);
+      deps.assertCurrent?.();
       const created = await app.vault.create(proposal.path, proposal.after);
       if (linkSource) {
         const link = `[[${wikilinkTarget(proposal.path)}]]`;
@@ -315,7 +333,7 @@ export async function applyPreparedEdit(
               throw new Error(`「${proposal.linkFrom}」已被外部修改，已中止创建与链接写入。请重新生成编辑提案。`);
             }
             const newline = content.includes('\r\n') ? '\r\n' : content.includes('\r') ? '\r' : '\n';
-            if (containsActiveWikilink(content, proposal.path)) return content;
+            if (containsActiveWikilink(app, content, proposal.path, proposal.linkFrom)) return content;
             const suffix = content.match(/(?:\r\n|\n|\r)+$/)?.[0] ?? '';
             const trimmed = content.slice(0, content.length - suffix.length);
             const separator = trimmed ? `${newline}${newline}` : '';
@@ -349,7 +367,7 @@ export async function applyPreparedEdit(
   }
 }
 
-async function ensureVaultFolder(app: App, path: string): Promise<void> {
+async function ensureVaultFolder(app: App, path: string, deps: EditApplyDeps): Promise<void> {
   const segments = path.split('/').filter(Boolean);
   let current = '';
   for (const segment of segments) {
@@ -361,6 +379,7 @@ async function ensureVaultFolder(app: App, path: string): Promise<void> {
       }
       continue;
     }
+    deps.assertCurrent?.();
     try {
       await app.vault.createFolder(current);
     } catch (error) {

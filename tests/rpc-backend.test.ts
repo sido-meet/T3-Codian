@@ -1448,6 +1448,35 @@ describe('RpcBackend', () => {
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
   });
 
+  it('R2 clears the history inbox badge and rejects old approvals when a run rolls back', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', vi.fn());
+    try {
+      sockets[0].thread({
+        kind: 'snapshot', snapshotSequence: 101, projection: {
+          thread: { id: 'th-1', projectId: 'proj-1' },
+          runs: [{ id: 'run', status: 'waiting' }],
+          nodes: [{ id: 'n', runId: 'run' }],
+          runtimeRequests: [{ id: 'req', nodeId: 'n', status: 'pending', kind: 'command' }],
+        },
+      }, { kind: 'synchronized' });
+      expect(store.getSnapshot().threads[0]?.pendingRequestCount).toBe(1);
+      sockets[0].thread({ kind: 'event', sequence: 102, event: {
+        type: 'run.updated', payload: { id: 'run', status: 'rolled_back' },
+      } });
+      expect(store.getSnapshot().activeThreadDetails.get('th-1')?.runtimeRequests).toEqual([]);
+      expect(store.getSnapshot().threads[0]?.pendingRequestCount).toBeUndefined();
+      await expect(backend.respondRuntimeRequest({
+        commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      expect(sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    } finally {
+      sub.unsubscribe();
+      await backend.disconnect();
+    }
+  });
+
   it('does not treat the first resumed delta as a synchronization marker', async () => {
     const { backend, sockets, store } = createHarness();
     await backend.connect('/vault', 'proj-1');

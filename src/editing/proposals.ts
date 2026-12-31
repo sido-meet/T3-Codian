@@ -441,6 +441,10 @@ function leadingBreaks(value: string): string {
   return match?.[0] ?? '';
 }
 
+function paragraphText(value: string): string {
+  return value.trim().replace(/\r\n?/g, '\n').replace(/\n(?:[ \t]*\n)+/g, '\n\n');
+}
+
 function normalizeNewlines(value: string, newline: string): string {
   return value.replace(/\r\n|\n|\r/g, newline);
 }
@@ -478,13 +482,16 @@ export function applySectionEdit(markdown: string, proposal: NoteEditProposal): 
   if (!bounds) {
     throw new Error(`未找到 ${proposal.anchor.type}「${proposal.anchor.value}」。`);
   }
-  const normalizedAddition = proposal.after.replace(/\r\n|\r/g, '\n').trim();
-  if (!normalizedAddition) throw new Error('编辑内容不能为空。');
-  const scope = markdown.slice(bounds.start, bounds.end).replace(/\r\n|\r/g, '\n');
-  const following = markdown.slice(bounds.end)
-    .replace(/^(?:\r\n|\n|\r)+/, '')
-    .replace(/\r\n|\r/g, '\n');
-  if (scope.includes(normalizedAddition) || following.startsWith(normalizedAddition)) {
+  const addition = paragraphText(proposal.after);
+  if (!addition) throw new Error('编辑内容不能为空。');
+  // A replay must match whole paragraphs. Block inserts land immediately after the anchor.
+  const scope = paragraphText(markdown.slice(bounds.start, bounds.end));
+  const body = proposal.anchor.type === 'heading'
+    ? scope.replace(/^[^\n]*\n(?: {0,3}(?:=+|-+)[ \t]*\n)?/, '').trimStart()
+    : scope;
+  const following = paragraphText(markdown.slice(bounds.end));
+  if (('\n\n' + body + '\n\n').includes('\n\n' + addition + '\n\n')
+    || (following + '\n\n').startsWith(addition + '\n\n')) {
     throw new Error('该内容已存在，拒绝重复写入。');
   }
   return appendAfterBounds(markdown, bounds, proposal.after);

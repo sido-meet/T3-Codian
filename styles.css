@@ -1924,6 +1924,12 @@
   border-radius: var(--radius-s);
   padding: 6px 8px;
 }
+.t3c-edit-review-stale {
+  color: var(--text-error);
+  border: 1px solid var(--background-modifier-error);
+  border-radius: var(--radius-s);
+  padding: 6px 8px;
+}
 .t3c-edit-proposal {
   margin: 10px 0;
   border: 1px solid var(--background-modifier-border);

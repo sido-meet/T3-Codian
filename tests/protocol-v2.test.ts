@@ -2108,6 +2108,91 @@ describe('live context usage projection', () => {
     };
   }
 
+  const undone = {
+    id: 'turn-undo', providerThreadId: 'pt-a', runAttemptId: 'attempt-2',
+    tokenUsage: { usedTokens: 970, updatedAt: '2026-12-29T09:02:00Z' },
+    turnTokenUsage: { inputTokens: 900, cachedInputTokens: 810, outputTokens: 70 },
+  };
+  const rewind = {
+    thread,
+    runs: [{ id: 'run-1', status: 'completed' }, { id: 'run-2', status: 'rolled_back' }],
+    attempts: [{ id: 'attempt-1', runId: 'run-1' }, { id: 'attempt-2', runId: 'run-2' }],
+    providerTurns: [{ ...firstTurn, runAttemptId: 'attempt-1' }, undone],
+    providerThreads: [{ id: 'pt-a', contextUsage: { usedTokens: 970 } }],
+  };
+
+  it('R2 rewind keeps prior usage and totals on the same provider thread', () => {
+    const { detail } = parseThreadSnapshot({ projection: rewind });
+    expect(detail.contextUsage).toMatchObject({
+      source: 'providerTurn', usedTokens: 120,
+      usageBreakdown: { latestTurn: { inputTokens: 100 }, session: { turns: 1, inputTokens: 100 } },
+    });
+    expect(detail.contextUsage.usageBreakdown?.session?.cachedInputTokens).toBeUndefined();
+  });
+
+  it('R2 rewind excludes delayed turn readings and accepts the next real turn', () => {
+    const send = stream({ ...rewind, runs: [{ id: 'run-2', status: 'running' }] });
+    expect(send('run.updated', { id: 'run-2', status: 'rolled_back' })?.usedTokens).toBe(120);
+    expect(send('provider-turn.updated', {
+      id: undone.id, providerThreadId: 'pt-a', tokenUsage: { usedTokens: 999, updatedAt: '2026-12-29T09:03:00Z' },
+    })?.usedTokens).toBe(120);
+    expect(send('provider-thread.updated', rewind.providerThreads[0]!)?.usedTokens).toBe(120);
+    const next = send('provider-turn.updated', {
+      id: 'turn-3', providerThreadId: 'pt-a', runAttemptId: 'attempt-3',
+      tokenUsage: { usedTokens: 130, updatedAt: '2026-12-29T09:04:00Z' },
+      turnTokenUsage: { inputTokens: 30, outputTokens: 10 },
+    });
+    expect(next).toMatchObject({ usedTokens: 130, usageBreakdown: { session: { inputTokens: 130, turns: 2 } } });
+  });
+
+  it('R2 rewind uses live run-attempt events when retries share a run', () => {
+    const send = stream({ ...rewind, runs: [], attempts: [] });
+    send('run.created', { id: 'run-2', status: 'running' });
+    send('run-attempt.created', { id: 'attempt-2', runId: 'run-2' });
+    send('run-attempt.updated', { id: 'attempt-2', status: 'superseded' });
+    expect(send('run.updated', { id: 'run-2', activeAttemptId: 'retry', status: 'rolled_back' })?.usedTokens).toBe(120);
+  });
+
+  it('R2 rewind skips an obsolete thread reading and recovers from the last retained compaction', () => {
+    const snapshot = {
+      ...rewind, providerTurns: [undone], attempts: [],
+      runs: [{ id: 'run-2', activeAttemptId: 'attempt-2', status: 'rolled_back' }],
+      turnItems: [{ id: 'compact', type: 'compaction', runId: 'run-1', afterTokenCount: 42 }],
+    };
+    expect(extractContextUsage(snapshot)).toMatchObject({ source: 'compaction', usedTokens: 42 });
+    expect(extractContextUsage({ ...snapshot, providerTurns: [firstTurn] })).toMatchObject({ usedTokens: 120 });
+  });
+
+  it('R2 rewind follows a late node association for a provider turn without an attempt id', () => {
+    const send = stream({ ...rewind, providerTurns: [firstTurn, { ...undone, nodeId: 'node', runAttemptId: null }] });
+    expect(send('node.updated', { id: 'node', runId: 'run-2' })?.usedTokens).toBe(120);
+  });
+
+  it('R2 rewind accepts a thread reading owned by the next run on the same provider', () => {
+    const send = stream({ ...rewind, providerTurns: [undone] });
+    expect(send('provider-thread.updated', { id: 'pt-a', contextUsage: { usedTokens: 970 } })?.status).toBe('unknown');
+    send('run.created', { id: 'run-3', ordinal: 3, status: 'running', providerThreadId: 'pt-a' });
+    expect(send('provider-thread.updated', { id: 'pt-a', lastRunOrdinal: 3, contextUsage: { usedTokens: 25 } })).toMatchObject({
+      source: 'providerThread', usedTokens: 25,
+    });
+  });
+
+  it('R2 rewind ignores a provider summary copied forward when the checkpoint resets lastRunOrdinal', () => {
+    const send = stream({
+      ...rewind,
+      runs: [
+        { id: 'run-1', providerThreadId: 'pt-a', ordinal: 1, status: 'completed' },
+        { id: 'run-2', providerThreadId: 'pt-a', ordinal: 2, status: 'completed' },
+      ],
+      providerTurns: [undone],
+      turnItems: [{ id: 'kept', runId: 'run-1', type: 'compaction', afterTokenCount: 42 }],
+    });
+    send('provider-thread.updated', { id: 'pt-a', lastRunOrdinal: 1 });
+    expect(send('run.updated', { id: 'run-2', status: 'rolled_back' })).toMatchObject({
+      source: 'compaction', usedTokens: 42,
+    });
+  });
+
   it('reprojects the active usage on thread.provider-switched without waiting for another turn', () => {
     const send = stream({ thread, providerTurns: [firstTurn, otherTurn] });
     const next = send('thread.provider-switched', { ...thread, activeProviderThreadId: 'pt-b' });
@@ -2495,6 +2580,117 @@ describe('long conversation projection regressions', () => {
     });
     expect(resynced.detail.messages.map(message => message.id)).toEqual(['u1', 'a1']);
     expect(resynced.detail.contextUsage).toEqual({ status: 'available', usedTokens: 40, source: 'compaction' });
+  });
+
+  const approval = { id: 'approval', nodeId: 'n2', kind: 'command', status: 'pending' };
+  const question = { id: 'question', nodeId: 'q2', kind: 'user_input', status: 'pending' };
+  const pendingProjection = {
+    thread: baseThread,
+    runs: [{ id: 'r2', status: 'waiting', rootNodeId: 'root' }],
+    nodes: [{ id: 'n2', runId: 'r2' }, { id: 'q2', runId: 'r2' }],
+    runtimeRequests: [approval, question],
+  };
+
+  function requestStream(projection: Record<string, unknown>) {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, { kind: 'snapshot', snapshotSequence: 0, projection }, baseThread.id);
+    let sequence = 0;
+    return (type: string, payload: Record<string, unknown>) => reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: ++sequence, event: { id: String(sequence), type, payload },
+    }, baseThread.id).detail!;
+  }
+
+  it('R2 rewind removes pending approvals and input badges from snapshots and live updates', () => {
+    const rolledBack = { id: 'r2', status: 'rolled_back' };
+    const send = requestStream(pendingProjection);
+    expect(send('thread.metadata-updated', { title: '审批中' }).thread.pendingRequestCount).toBe(2);
+    for (const detail of [
+      send('run.updated', rolledBack),
+      send('runtime-request.updated', { id: approval.id, status: 'pending' }),
+      send('thread.metadata-updated', { title: '已撤回' }),
+      parseThreadSnapshot({ ...pendingProjection, runs: [rolledBack] }).detail,
+    ]) {
+      expect(detail.runtimeRequests).toEqual([]);
+      expect(detail.thread.pendingRequestCount).toBeUndefined();
+    }
+  });
+
+  it('R2 rewind keeps unrelated approvals visible when node events arrive first', () => {
+    const send = requestStream({
+      ...pendingProjection,
+      runtimeRequests: [...pendingProjection.runtimeRequests, { ...approval, id: 'keep', nodeId: 'n1' }],
+    });
+    const partial = send('node.updated', { id: 'n2', status: 'rolled_back' });
+    expect(partial.runtimeRequests.map(req => req.id)).toEqual(['keep']);
+    expect(partial.thread.pendingRequestCount).toBe(2);
+    const final = send('run.updated', { id: 'r2', status: 'rolled_back' });
+    expect(final.runtimeRequests.map(req => req.id)).toEqual(['keep']);
+    expect(final.thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 rewind resolves bounded requests through a root or provider turn and retains unlinked legacy cards', () => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      runs: [{ id: 'r2', status: 'rolled_back', rootNodeId: 'root', activeAttemptId: 'a2' }],
+      providerTurns: [{ id: 'turn-2', runAttemptId: 'a2' }],
+      runtimeRequests: [
+        { ...approval, nodeId: 'root' },
+        { ...question, providerTurnId: 'turn-2' },
+        { ...approval, id: 'keep', nodeId: 'unlinked' },
+      ],
+    });
+    expect(detail.runtimeRequests.map(req => req.id)).toEqual(['keep']);
+    expect(detail.thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 rewind keeps the pending summary in a legacy snapshot without a request list', () => {
+    const thread = { ...baseThread, pendingRuntimeRequest: { id: 'pending', kind: 'command' } };
+    const send = requestStream({ thread });
+    expect(parseThreadSnapshot({ thread }).detail.thread.pendingRequestCount).toBe(1);
+    expect(send('thread.metadata-updated', { title: '新标题' }).thread.pendingRequestCount).toBe(1);
+    expect(send('runtime-request.updated', { id: 'pending', status: 'resolved' }).thread.pendingRequestCount).toBeUndefined();
+  });
+
+  it('R2 rewind drops a legacy approval when an attempt and provider turn arrive after rollback', () => {
+    const send = requestStream({
+      thread: baseThread, runs: [{ id: 'r2', status: 'rolled_back' }],
+      runtimeRequests: [{ ...approval, providerTurnId: 'turn-2' }],
+    });
+    expect(send('run-attempt.updated', { id: 'a2', runId: 'r2' }).runtimeRequests).toHaveLength(1);
+    const detail = send('provider-turn.updated', { id: 'turn-2', runAttemptId: 'a2', providerThreadId: 'pt' });
+    expect(detail.runtimeRequests).toEqual([]);
+    expect(detail.thread.pendingRequestCount).toBeUndefined();
+  });
+
+  it('R2 rewind uses approval and input item owners in a bounded timeline missing the node table', () => {
+    const projection = {
+      thread: baseThread, runs: [{ id: 'r2', status: 'rolled_back' }],
+      runtimeRequests: [approval, question],
+      turnItems: [{ id: 't', type: 'approval_request', requestId: approval.id, runId: 'r2' }],
+      visibleTurnItems: [{ visibility: 'local', item: {
+        id: 'v', type: 'user_input_request', requestId: question.id, runId: 'r2',
+      } }],
+    };
+    const snapshot = parseThreadSnapshot(projection).detail;
+    expect(snapshot.runtimeRequests).toEqual([]);
+    expect(snapshot.thread.pendingRequestCount).toBeUndefined();
+    const send = requestStream({ ...projection, turnItems: [] });
+    expect(send('turn-item.updated', projection.turnItems[0]!).runtimeRequests).toEqual([]);
+  });
+
+  it('R2 rewind retains a live approval when two providers reuse a native turn id', () => {
+    const snapshot = parseThreadSnapshot({
+      thread: baseThread, runs: [{ id: 'old', status: 'rolled_back' }, { id: 'new', status: 'waiting' }],
+      nodes: [{ id: 'live-node', runId: 'new' }],
+      attempts: [{ id: 'old-a', runId: 'old' }, { id: 'new-a', runId: 'new' }],
+      providerTurns: [
+        { id: 'shared', providerThreadId: 'old-pt', runAttemptId: 'old-a' },
+        { id: 'shared', providerThreadId: 'new-pt', runAttemptId: 'new-a' },
+      ],
+      runtimeRequests: [{ ...approval, providerTurnId: 'shared', nodeId: 'live-node' }],
+    }).detail;
+    expect(snapshot.runtimeRequests.map(row => row.id)).toEqual([approval.id]);
+    expect(snapshot.thread.pendingRequestCount).toBe(1);
   });
 
   it('classifies a hyphenated file-change approval as a high-risk write operation', () => {

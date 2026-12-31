@@ -49,15 +49,19 @@ async function prepareSelectionReview() {
   return { app, deps, prepared, read, replaceRange, view: workspace.getMostRecentLeaf().view };
 }
 
-async function prepareLinkedCreation(content: string) {
+async function prepareLinkedCreation(content: string, target = 'Draft.md', existing: string[] = []) {
   const source = { path: 'Index.md', extension: 'md', stat: { mtime: 1 }, content };
   const files = new Map([[source.path, source]]);
   const beforeLink = vi.fn<() => void>();
   const read = async (file: typeof source) => file.content;
+  const getFirstLinkpathDest = vi.fn<(link: string, sourcePath: string) => { path: string } | null>(() => null);
   const app = {
+    metadataCache: { getFirstLinkpathDest },
     vault: {
       adapter: Object.assign(new FileSystemAdapter(), { getBasePath: () => process.cwd() }),
       getAbstractFileByPath: (path: string) => files.get(path),
+      getMarkdownFiles: () => [...existing, ...files.keys()].map(path => ({ path, basename: wikilinkTarget(path.split('/').pop()!) })),
+      createFolder: async () => undefined,
       cachedRead: read,
       read,
       create: async (path: string, body: string) => {
@@ -75,10 +79,10 @@ async function prepareLinkedCreation(content: string) {
     },
   } as unknown as App;
   const [proposal] = parseEditProposals(editFence({
-    kind: 'create-note', path: 'Draft.md', after: '# Draft', linkFrom: source.path,
+    kind: 'create-note', path: target, after: '# Draft', linkFrom: source.path,
   }));
   const prepared = await prepareEditProposal(app, proposal);
-  return { app, prepared, files, source, beforeLink };
+  return { app, prepared, files, source, beforeLink, getFirstLinkpathDest };
 }
 
 describe('structured edit proposals', () => {
@@ -152,6 +156,14 @@ describe('structured edit proposals', () => {
     expect(data.position).toBe('editor');
   });
 
+  it('R2 protects a nested position property when it changes during review', async () => {
+    const data = { position: { start: 'draft', end: 'review' }, status: 'open' };
+    const h = await propertyReview(data, { status: 'closed' });
+    data.position.start = 'published';
+    await expect(applyPreparedEdit(h.app, h.prepared)).rejects.toThrow('Properties');
+    expect(data.position.start).toBe('published');
+  });
+
   it('R2 does not offer a second approval for an already applied property update', async () => {
     await expect(propertyReview({ 负责人: '陈' }, { 负责人: '陈' })).rejects.toThrow('已一致');
   });
@@ -167,6 +179,42 @@ describe('structured edit proposals', () => {
     const prepared = await prepareEditProposal(h.app, propose('附录'));
     await applyPreparedEdit(h.app, prepared);
     expect(h.source.content).toContain('# 附录\n材料\n\n周五前交付。');
+  });
+
+  it('R2 allows an independent section block when the surrounding prose contains the same phrase', async () => {
+    const h = await prepareLinkedCreation('# 决议\n请在周五前确认交付日期。');
+    const [proposal] = parseEditProposals(editFence({
+      kind: 'insert-section', path: h.source.path, anchor: { type: 'heading', value: '决议' }, after: '周五前确认交付日期。',
+    }));
+    const prepared = await prepareEditProposal(h.app, proposal);
+    await applyPreparedEdit(h.app, prepared);
+    expect(h.source.content).toContain('请在周五前确认交付日期。\n\n周五前确认交付日期。');
+  });
+
+  it('R2 scopes replay detection to the chosen heading even when a later section contains the same block', () => {
+    const [proposal] = parseEditProposals(editFence({
+      kind: 'insert-section', path: '会议.md', anchor: { type: 'heading', value: '决议' }, after: '本周交付',
+    }));
+    const result = applySectionEdit('# 决议\n待确认\n\n# 附录\n\n本周交付', proposal);
+    expect(result).toBe('# 决议\n待确认\n\n本周交付\n\n# 附录\n\n本周交付');
+    expect(() => applySectionEdit('# 决议\n本周交付\n\n其他安排', proposal)).toThrow('已存在');
+  });
+
+  it.each(['heading', 'block'])('R2 prevents replay of a multi-paragraph addition at a %s anchor', type => {
+    const [proposal] = parseEditProposals(editFence({
+      kind: 'insert-section', path: '会议.md', anchor: { type, value: '目标' }, after: '本周交付\n\n负责人：林',
+    }));
+    const once = applySectionEdit('# 目标\r\n期限 ^目标\r\n\r\n# 附录\r\n其他', proposal);
+    expect(once).toContain('本周交付\r\n\r\n负责人：林');
+    expect(() => applySectionEdit(once, proposal)).toThrow('已存在');
+  });
+
+  it('R2 accepts a shorter block after an anchor when only the next paragraph prefix matches', () => {
+    const [proposal] = parseEditProposals(editFence({
+      kind: 'insert-section', path: '会议.md', anchor: { type: 'block', value: 'done' }, after: '本周交付',
+    }));
+    const once = applySectionEdit('期限 ^done\n\n本周交付第一批\n\n本周交付', proposal);
+    expect(once).toBe('期限 ^done\n\n本周交付\n\n本周交付第一批\n\n本周交付');
   });
 
   it('R2 appends a navigable reference when the only existing wikilink is inline code', async () => {
@@ -582,6 +630,31 @@ describe('structured edit proposals', () => {
     await applyPreparedEdit(app, prepared);
     expect(created).toEqual({ path: 'Notes/New.md' });
     expect(source).toBe('# Index\n\n[[Notes/New]]\n');
+  });
+
+  it('R2 reuses a short wikilink that Obsidian resolves to the created note', async () => {
+    const before = '# Index\n\n[[Draft#计划|草稿]]\n';
+    const h = await prepareLinkedCreation(before, 'Notes/Draft.md', ['Archive/Draft.md']);
+    h.getFirstLinkpathDest.mockReturnValue({ path: h.prepared.path });
+    await applyPreparedEdit(h.app, h.prepared);
+    expect(h.getFirstLinkpathDest).toHaveBeenCalledWith('Draft', h.source.path);
+    expect(h.source.content).toBe(before);
+  });
+
+  it('R2 appends the explicit path when a short wikilink resolves to a namesake', async () => {
+    const h = await prepareLinkedCreation('[[Draft]]', 'Notes/Draft.md', ['Archive/Draft.md']);
+    h.getFirstLinkpathDest.mockReturnValue({ path: 'Archive/Draft.md' });
+    await applyPreparedEdit(h.app, h.prepared);
+    expect(h.source.content).toBe('[[Draft]]\n\n[[Notes/Draft]]');
+  });
+
+  it('R2 ignores unrelated unresolved links and reuses an unambiguous basename during indexing', async () => {
+    const unrelated = await prepareLinkedCreation('[[Other]]', 'Notes/Draft.md');
+    await applyPreparedEdit(unrelated.app, unrelated.prepared);
+    expect(unrelated.source.content).toBe('[[Other]]\n\n[[Notes/Draft]]');
+    const unique = await prepareLinkedCreation('[[Draft.md|新笔记]]', 'Notes/Draft.md');
+    await applyPreparedEdit(unique.app, unique.prepared);
+    expect(unique.source.content).toBe('[[Draft.md|新笔记]]');
   });
 
   it('appends a wikilink when the same literal only appears in frontmatter, comments, or a code fence', async () => {

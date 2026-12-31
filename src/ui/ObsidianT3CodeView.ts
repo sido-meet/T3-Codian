@@ -5175,13 +5175,24 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private async openEditReview(proposals: NoteEditProposal[]): Promise<void> {
     const tab = this.activeTab;
+    const reviewThreadId = tab.threadId;
     const reviewRevision = this.backendRevision;
     const reviewSelectionRevision = tab.selectionRevision;
     const noteView = this.note();
-    const deps = {
-      ...(noteView?.file?.path ? { activePath: noteView.file.path } : {}),
-      ...(noteView?.editor ? { activeEditor: noteView.editor } : {}),
+    const activePath = noteView?.file?.path;
+    const getStaleReason = (): string | undefined => {
+      if (!this.visible || !this.tabs.includes(tab)) return '原审阅标签已关闭，请重新打开编辑提案。';
+      if (this.activeTab !== tab) return '当前标签已切换，原审阅已失效。请回到原标签后重新打开提案。';
+      if (tab.threadId !== reviewThreadId) return '当前会话已切换，原审阅已失效。请重新打开提案。';
+      if (this.isStaleTab(tab, reviewRevision, reviewSelectionRevision)) return '审阅上下文已更新，请重新打开编辑提案。';
+      if (this.note()?.file?.path !== activePath) return '当前笔记已切换，原审阅已失效。请重新打开提案。';
+      return undefined;
     };
+    const assertCurrent = () => {
+      const stale = getStaleReason();
+      if (stale) throw new Error(stale);
+    };
+    const deps = { activePath, activeEditor: noteView?.editor, assertCurrent };
     const prepared: PreparedEditProposal[] = [];
     const errors: string[] = [];
     for (const proposal of proposals) {
@@ -5190,9 +5201,8 @@ export default class ObsidianT3CodeView extends ItemView {
       } catch (error) {
         errors.push(error instanceof Error ? error.message : `无法准备 ${proposal.path}`);
       }
+      if (getStaleReason()) return;
     }
-    if (this.isStaleTab(tab, reviewRevision, reviewSelectionRevision)
-      || this.note()?.file?.path !== deps.activePath) return;
     if (prepared.length === 0) {
       this.setActionError(errors.join('；') || '没有可应用的编辑提案。');
       return;
@@ -5210,8 +5220,8 @@ export default class ObsidianT3CodeView extends ItemView {
             result: 'applied',
             undoable: proposal.kind === 'replace-selection',
           }),
-          tab.threadId
-            ? this.plugin.recordKnowledgeOutput(tab.threadId, proposal.path, 'note')
+          reviewThreadId
+            ? this.plugin.recordKnowledgeOutput(reviewThreadId, proposal.path, 'note')
             : Promise.resolve(),
         ]);
         if (audit.status === 'rejected' || output.status === 'rejected') {
@@ -5219,6 +5229,7 @@ export default class ObsidianT3CodeView extends ItemView {
         }
       },
       reject: proposal => {
+        if (getStaleReason()) return;
         void this.plugin.appendEditAudit({
           proposalId: proposal.id,
           path: proposal.path,
@@ -5229,6 +5240,7 @@ export default class ObsidianT3CodeView extends ItemView {
         }).catch(() => new Notice('编辑已拒绝，但审计记录未能保存。'));
       },
       fail: (proposal, error) => {
+        if (getStaleReason()) return;
         void this.plugin.appendEditAudit({
           proposalId: proposal.id,
           path: proposal.path,
@@ -5236,12 +5248,16 @@ export default class ObsidianT3CodeView extends ItemView {
           approvedAt: new Date().toISOString(),
           result: 'failed',
           undoable: false,
-        });
+        }).catch(() => new Notice('写入失败，审计记录未能保存。'));
         this.setActionError(error instanceof Error ? error.message : '编辑写入失败。');
       },
-      prepareAgain: proposal => prepareEditProposal(this.app, proposal, deps),
+      prepareAgain: async proposal => {
+        assertCurrent();
+        return prepareEditProposal(this.app, proposal, deps);
+      },
     }, {
       getBlockedReason: () => this.editWriteBlockedReason(),
+      getStaleReason,
     }).open();
   }
 
