@@ -34,15 +34,23 @@ export interface CliThread {
   runtimeMode?: string;
   interactionMode?: string;
   link?: string;
+  latestRunId?: string;
+  latestRunCompletedAt?: string;
+  unread?: boolean;
   settled?: boolean;
   settledAt?: string;
   pinned?: boolean;
   snoozed?: boolean;
+  snoozedUntil?: string;
   archived?: boolean;
   tags?: string[];
   parentThreadId?: string;
   relationshipToParent?: string;
   pendingRequestCount?: number;
+  /** A null shell summary explicitly clears requests. Older servers omit it. */
+  pendingRequestId?: string | null;
+  /** A legacy terminal summary closes only this request. */
+  closedRequestId?: string;
   createdAt?: string;
   updatedAt?: string;
 }

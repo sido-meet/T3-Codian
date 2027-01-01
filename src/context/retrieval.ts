@@ -8,6 +8,7 @@ export interface NoteMetadataIndex {
   headings: string[];
   blocks?: string[];
   properties: Record<string, string>;
+  propertyLinks?: Record<string, string[]>;
   links: string[];
   backlinks?: string[];
   references?: Array<{
@@ -37,16 +38,23 @@ export interface RelatedCandidate {
 }
 
 export function normalizeSearchTerm(value: string): string {
-  return value.trim().toLocaleLowerCase();
+  return value.trim().normalize('NFC').toLowerCase();
 }
 
-function searchablePropertyValues(properties: Record<string, string>): string[] {
-  return Object.entries(properties).flatMap(([key, value]) => [`${key}:${value}`, value]);
+function normalizeSearchValue(value: string): string {
+  return value.normalize('NFC').toLowerCase();
+}
+
+function searchEvidenceValue(value: string): string {
+  const compact = value.replace(/\s+/g, ' ').trim();
+  return compact.length > 120 ? `${compact.slice(0, 119)}…` : compact;
 }
 
 function sharedPropertyValue(record: NoteMetadataIndex, key: string): string | undefined {
+  const linked = record.propertyLinks?.[key];
+  if (linked?.length) return [...new Set(linked)].sort().join(', ');
   const entry = Object.entries(record.properties)
-    .find(([property]) => property.toLocaleLowerCase() === key);
+    .find(([property]) => normalizeSearchTerm(property) === key);
   const value = entry?.[1].trim();
   return value || undefined;
 }
@@ -100,18 +108,39 @@ export function scoreMention(
       reasons.push(`tag:#${tag.replace(/^#/, '')}`);
     }
   }
+  const seenHeadings = new Set<string>();
   for (const heading of record.headings) {
-    if (normalizeSearchTerm(heading).includes(query)) {
+    const normalizedHeading = normalizeSearchTerm(heading);
+    if (seenHeadings.has(normalizedHeading)) continue;
+    seenHeadings.add(normalizedHeading);
+    if (normalizedHeading === query) {
+      score += 45;
+      reasons.push(`heading:${heading}`);
+    } else if (normalizedHeading.includes(query)) {
       score += 30;
       reasons.push(`heading:${heading}`);
     }
   }
-  for (const value of searchablePropertyValues(record.properties)) {
-    if (normalizeSearchTerm(value).includes(query)) {
-      score += 20;
-      reasons.push('property');
-      break;
+  let propertyScore = 0;
+  let propertyReason = '';
+  for (const [key, value] of Object.entries(record.properties)) {
+    const normalizedKey = normalizeSearchTerm(key);
+    const normalizedValue = normalizeSearchTerm(value);
+    const normalizedPair = normalizeSearchTerm(`${key}:${value}`);
+    const exact = normalizedKey === query || normalizedValue === query || normalizedPair === query;
+    if (!exact
+      && !normalizedKey.includes(query)
+      && !normalizedValue.includes(query)
+      && !normalizedPair.includes(query)) continue;
+    const candidateScore = exact ? 45 : 20;
+    if (candidateScore > propertyScore) {
+      propertyScore = candidateScore;
+      propertyReason = `property:${key}:${searchEvidenceValue(value)}`;
     }
+  }
+  if (propertyScore > 0) {
+    score += propertyScore;
+    reasons.push(propertyReason);
   }
   if (body) {
     const normalizedBody = normalizeSearchTerm(body);
@@ -132,27 +161,23 @@ export function scoreMention(
 }
 
 function bodySnippet(body: string, query: string): string | undefined {
-  const normalized = body.toLocaleLowerCase();
+  const normalized = normalizeSearchValue(body);
   const index = normalized.indexOf(query);
   if (index < 0) return undefined;
-  let originalOffset = 0;
+  const normalizedEnd = index + query.length;
   let normalizedOffset = 0;
   let originalStart: number | undefined;
   let originalEnd: number | undefined;
-  const normalizedEnd = index + query.length;
-  for (const character of Array.from(body)) {
-    const lowered = character.toLocaleLowerCase();
-    const nextNormalizedOffset = normalizedOffset + lowered.length;
-    const nextOriginalOffset = originalOffset + character.length;
+  for (const part of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(body)) {
+    const nextNormalizedOffset = normalizedOffset + normalizeSearchValue(part.segment).length;
     if (originalStart === undefined && index < nextNormalizedOffset) {
-      originalStart = originalOffset;
+      originalStart = part.index;
     }
     if (originalStart !== undefined && normalizedEnd <= nextNormalizedOffset) {
-      originalEnd = nextOriginalOffset;
+      originalEnd = part.index + part.segment.length;
       break;
     }
     normalizedOffset = nextNormalizedOffset;
-    originalOffset = nextOriginalOffset;
   }
   if (originalStart === undefined) return undefined;
   const start = Math.max(0, originalStart - 40);
@@ -188,17 +213,23 @@ export function searchMentionIndex(
     if (!anchorQuery) return [];
     return records.flatMap((record): MentionMatch[] => {
       const values = anchorMode === 'section' ? record.headings : (record.blocks ?? []);
-      return values
-        .filter(value => normalizeSearchTerm(value).includes(anchorQuery))
-        .map(value => ({
+      const seen = new Set<string>();
+      return values.flatMap((value): MentionMatch[] => {
+        const normalizedValue = normalizeSearchTerm(value);
+        if (!normalizedValue.includes(anchorQuery)) return [];
+        const key = anchorMode === 'section' ? normalizedValue : value;
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{
           path: record.path,
           basename: record.basename,
-          score: normalizeSearchTerm(value) === anchorQuery ? 130 : 95,
+          score: normalizedValue === anchorQuery ? 130 : 95,
           reasons: [`${anchorMode}:${value}`],
           kind: anchorMode,
           anchor: value,
           snippet: `${record.basename} › ${value}`,
-        }));
+        }];
+      });
     })
       .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
       .slice(0, Math.max(0, limit));

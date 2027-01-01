@@ -1,5 +1,65 @@
 # Obsidian T3 Code 项目状态
 
+## 2027-01-01　PR #130 会话历史和审批复核
+
+- [第二轮台账](ux-audit/obsidian-iteration-2.md) 的 R2-001 至 R2-100 各对应一个独立通过的 Vitest 用例。以下复核归入原有场景。
+- 按每个请求的序号处理会话摘要和详情的乱序。显式空摘要撤销截至该序号的待处理请求，旧版 `resolved` 或 `cancelled` 摘要只撤销指定 ID。迟到快照和改名无法恢复已撤销的审批。同轮其他请求仍能提交。最后一个监听者离开即释放详情，重连后等待同步再允许提交。
+- 调整历史列表的刷新和焦点恢复。实测右键和 Shift+F10 都能打开原生菜单，另一会话更新后两次 Esc 依次返回原行和历史入口。插入历史回复时列出 17 条候选，关闭后仅保留 4 个已绑定会话的详情。
+- 根据本机 T3 Code 的 CodexAdapter 关联不同节点上的工具与审批。文件摘要缺少正文时，用户点击才调用 `orchestration.getTurnItem`，核对请求与文件版本后显示差异。单文件路径去重，保留行数、风险与额外授权范围。工具提示、可选正文和无障碍标题都经过脱敏。
+- Obsidian 1.16.2 专用库中，同一条 DeepSeek 会话先后发起两次新增笔记审批。第二次在下述构建上实测，300 像素宽时路径只出现一次，可直接点击预览和拒绝。鼠标拖选差异正文成功。两次拒绝均收到回执，待审批归零，两份测试文件均未创建。测试标签已关闭，恢复原先的 5 个标签和草稿。
+- DeepSeek 对撤销顺序与文件审批的独立复审均通过。全量 47 个测试文件、1,277 项通过，串行覆盖率 Statements 94.23%，Branches 88.11%。类型检查、常规 lint、生产构建和包体复核通过。`lint:obsidian` 有 1 条既有的设置搜索提示，位置为 `src/settings-tab.ts:9`。
+- `main.js` 为 293,043 B，超过 95% 预警线，距离 294,912 B 上限还有 1,869 B。SHA-256 为 `4A5DE9F3EF68974BBA04DEC18CC985B35620CABE1EEB78F7E455945867815154`。专用测试库 `.autonomous-dev/test-vault-round2` 已逐文件校验并重载。
+- 同一会话长期打开时，已撤销请求的 ID 集合会持续增长。线程移除或连接投影重置时回收。以后若缩短保留时间，需先验证迟到摘要无法恢复旧审批。
+
+## 2026-12-31　第二轮日常场景迭代（100 项已闭环，交付前硬化）
+
+- 从 `b6a960f` 开始，在 `feat/iteration-100-obsidian-ux` 上按[场景台账](ux-audit/obsidian-iteration-2.md)核对合成笔记的用户操作。首组复现 9 项，修复后侧栏与控制器 180 项通过。
+- 第二组补齐采纳和历史回复的 16 项，合计 25 项。侧栏、编辑和样式测试 238 项通过。Obsidian 1.16.2 专用测试库已实测来源失效、历史列表、键盘焦点、正文插入撤销和受保护区域拦截。
+- 基线仅余 22 B，首组首次构建 295,195 B 超出门禁。生产构建现复用静态成员名常量，原有私有名范围和门禁保持可验证。第二组构建由 295,873 B 降至 269,442 B，测试库安装哈希前缀 `D138D2EE3F7F188A`。
+- 会议资料、关系预检和技能草稿增加 13 项，累计 38 项。定向 208 项通过。测试库生产包 270,039 B，SHA-256 前缀 `26EF33155CFB5433`。实测移除显式项目引用后，原先自动回流的 47 字正文被排除，重复点选技能保留了 273 个字符。DeepSeek 四轮结果见台账。
+- 编辑与检索两组合计 25 项，累计 63 项。7 个套件共 356 项通过。实机第 5 轮 DeepSeek 的同一份回复，审阅卡片由 1 项恢复至 2 项。已验证中文和多词属性写入与 Setext 章节定位。实机另发现同篇笔记第二项审批失效、重开后重复插入的问题，继续复现。测试库生产包 276,742 B，SHA-256 前缀 `60D936BC761E1960`。
+- 第二轮场景台账已完成 R2-001 至 R2-100。Markdown、历史回复、会话恢复、设置和长对话运行投影均按用户操作先红后绿。100 项计数不包含纯重构、测试数量或包体变化。额外硬化了同一笔记的并发审批、重复插入、迟到审阅、审计失败和暂存草稿离线恢复入口，避免把同一用户问题重复计数。
+- 100 项闭环后又补了一项顺序审批硬化。若同一笔记有多张编辑卡，前一项成功写入后，后一项会在点击前要求刷新差异。创建新笔记并回链到刚被修改的来源时，也会先阻止过期写入。回归测试位于 `tests/edit-review-modal.test.ts`，先失败后通过。
+- 隔离 Obsidian 1.16.2 真机复核发现，标签或会话失效后旧审阅弹窗只禁用了触发失效的卡片，其他卡片仍显示可操作。现在 `EditReviewModal` 维护弹窗级控件和状态集合，任何 stale 原因出现时统一禁用所有接受、拒绝、刷新和展开路径。新增两张卡片回归测试，覆盖所有 proposal controls 一起失效。
+
+## 2026-12-30　控制器与 RPC 分层、插话和复制交互
+
+- **当前分支**　`feat/thread-management-ux`，工作树仍未提交、未推送、未创建 PR。开发遵循单 Vault RPC-only Bridge 定位，真机只使用 `.autonomous-dev/test-vault-round2`，未读写用户正式 Vault。
+- **已落地的边界**　`session-state` 管理标签、草稿、线程身份、快照与恢复。`context-controller` 管理当前文件、选区、Related、Context Pack revision 和失效原因。`thread-actions` 管理线程菜单、命令、回执确认和错误结果。`RpcBackend` 仍是兼容 facade，内部已拆为 `rpc-transport`、`rpc-subscriptions` 和 `rpc-thread-service`。
+- **日常交互**　忙碌线程支持默认自动投递、插话到当前运行、排队发送和打断并发送。发送点击时捕获目标 run，异步准备期间切换运行会保留草稿并拒绝错发。停止操作串行化，失败或服务端投影迟到时保留原运行和草稿，并提供可恢复的同步路径。用户消息和安全渲染后的助手正文都支持复制，流式选区会保护到释放后再应用最新正文。
+- **协议判断**　`steer_active`、`restart_active` 和 `queue_after_active` 只发送一次明确的 `dispatchMode`。`deliveryIntent: auto` 只用于默认策略，避免服务端把显式目标 run 覆盖为其他活动 run。停止命令按 capability 选择，`threadStop` 使用 `thread.stop`，`threadForceStop` 使用 `orchestration.forceStopThread`，没有明确停止能力时拒绝写入。带 run ID 的停止仍先校验同步 detail 与当前 run。
+- **包体**　最新生产包 `main.js` 为 **294,890 B**，硬门禁为 294,912 B，余量 22 B。拆模块本身不会自动降低包体，当前通过复用 DOM 工厂、合并弹层状态、RPC 内部私有字段压缩和持续 metafile 观测保持在门禁内。构建会在 95% 阈值发出 warning，暂不提高上限。
+- **自动验证**　全量 `npm test` 为 46 个文件、1,004 个测试通过。覆盖率为 Statements 92.75%、Branches 86.53%。`npm run typecheck`、通用 lint、生产构建、bundle 复核、secret scan 和 `git diff --check` 通过。`lint:obsidian` 无 error，仅保留 `src/settings-tab.ts:6` 的既有设置搜索 warning。
+- **隔离真机**　最终构建已部署并加载，`main.js` 与测试 Vault 的 SHA-256 均为 `FDFF8D5EBA0EE33CB9535263ACFFF77AEB798B0D457CE25C9485E2FC1C2C3B17`。使用 `commandcode/deepseek/deepseek-v4.1-flash` High 实测 DeepSeek 回复、用户消息复制、助手纯文本复制、忙碌投递菜单三项入口，以及一次真实插话。插话后的助手输出以“插话成功”收尾，插件重载后线程和消息恢复。测试 Obsidian 和 agent-browser 会话已关闭，正式 Obsidian 未操作。
+- **交付状态**　独立只读审查、覆盖率和最终门禁均已完成。当前仍未提交、未推送、未创建 PR。提交和推送可在用户已授权范围内继续，合并到 `main` 与正式发布仍由用户执行。
+
+- **审查后硬化**　独立审查发现并修复了停止操作缺少 detail 时绕过 stale-run guard、`threadForceStop` 被错误当作 `run.interrupt`、模型/运行模式/交互模式/标签写入缺少统一 freshness guard、实施计划缺少 `verify-bundle` script，以及 mock-server Ack 断言的事件循环窗口。线程写入现在在派发前校验当前项目、shell/detail 投影、同步状态和 transport epoch/attempt。隔离 Vault 的历史部署目录已清理，当前工作树无法独立复核此前的部署文件，因此该事实只保留为运行记录，不再作为仓库内可复核证据。
+- **包体硬化**　最后构建因停止命令的内部 reason 文本多出 8 B 未通过硬门禁。将同义原因压缩为 `Interrupted` 和 `Stopped` 后，构建降至 294,890 B 并通过校验，停止命令类型、能力分流和 freshness guard 均未改变。
+
+## 2026-12-30　代码设计与包体审计
+
+- **结论**　当前交付架构可运行，但 `ObsidianT3CodeView` 已成为 UI、线程编排、Context Pack、Obsidian 检索、快照恢复、审批和错误展示的职责聚合点。`RpcBackend` 也同时承担连接、鉴权、重连、订阅、归约和领域命令。
+- **包体证据**　当前生产包为 294,633 B，硬门禁为 294,912 B，余量 279 B。`ObsidianT3CodeView.ts`、`rpc-backend.ts` 和 `protocol-v2.ts` 的产物贡献分别约为 127,782 B、26,522 B 和 21,912 B。关闭私有属性压缩时为 320,336 B，当前构建策略对自定义压缩依赖过重。
+- **处理决定**　不提高硬门禁，不继续扩大压缩白名单，不删除 Context Inspector、写入审批或 freshness guard。下一阶段先增加 metafile 报告和软阈值，再按 `session-state`、`context-controller`、`thread-actions`、`rpc-transport`、`rpc-subscriptions` 和 `rpc-thread-service` 的顺序分阶段拆分。
+- **文档**　详见 [代码设计与包体审计](autonomous-dev/research/2026-12-30/design-and-bundle-audit.md) 和 [路线图方向三](ROADMAP.md)。本次未改变插件运行时行为，构建与验证脚本新增了体积观测和预警。
+- **治理实现**　`bundlePolicy` 新增 90%/95% 体积分类，构建输出前 10 个输入模块的 metafile 贡献，验证脚本在接近门禁时发出 warning。相关测试先失败后修复，bundle policy 14 项通过。
+- **验证**　`npm run typecheck` 通过，生产构建通过并输出 `main.js 294633 bytes`，全量测试 42 个文件、939 项通过。当前工作树仍包含线程管理功能的未提交代码和本轮审计改动。
+
+## 2026-12-30　T3 原生线程管理菜单实现
+
+- **分支**　当前工作在 `feat/thread-management-ux`，未在 `main` 上开发。
+- **协议核对**　从本机 T3 Code Nightly 安装包的 Orchestration v2 schema 确认 `thread.pin`、`thread.unpin`、`thread.snooze`、`thread.unsnooze`、`thread.settle`、`thread.unsettle`、`thread.mark-unread`、`thread.metadata.update` 和 `thread.tag.set` 的命令名称及 payload 字段。记录见 [线程动作协议核对](autonomous-dev/research/2026-12-30/t3-thread-command-compatibility.md)。
+- **实现**　会话行已增加右键入口，历史弹层和宽屏列表复用同一菜单模型。当前 P0 动作包含置顶、稍后处理、结算和标记未读。重命名、复制会话引用和标签已完成协议层核对，但因生产包只剩 8 字节余量暂不进入本阶段 UI。菜单不包含项目切换、工作树、交接、弹窗窗口、归档或删除。
+- **状态一致性**　所有线程状态变更先经过 RPC，再刷新服务端线程投影。发送中的会话行仍可打开管理菜单，动作失败时保留服务端投影并显示错误。
+- **验证**　线程菜单模型、RPC backend 和 sidebar UI 定向测试共 211 项通过，`npm run typecheck` 和生产构建通过，`main.js` 为 294,904 B。完整测试、Lint、密钥扫描和隔离 Vault 部署仍待最终门禁。
+
+## 2026-12-30　T3 原生线程管理交互调研与实施计划
+
+- **用户反馈**　上一轮体验审计过度参考其他产品，忽略了 T3 Code 原生线程右键菜单。当前轮把 T3 Code 线程管理作为交互基线，结合 T3-Codian 固定当前 Vault 的产品边界重新判断。
+- **调研**　核对了 T3 Code 官方线程侧栏文档、开源 Sidebar 实现和 orchestration RPC 命令，并在本机隔离 Obsidian 中走查当前 T3-Codian 的会话历史入口。当前插件能显示线程状态和标签，但线程行没有对象级右键管理菜单。
+- **设计结论**　第一阶段吸收置顶、稍后处理、结算和标记未读。项目切换、工作树、交接、弹出窗口不进入插件核心路径。重命名、复制和标签作为 P1 组织增强能力，归档、删除和标题重新生成仍需恢复入口或兼容性设计后再评估。
+- **计划**　ADR-0013 和线程管理交互实施计划已按包体门禁更新，当前进入全量门禁和隔离 Vault 真机回归。
+
 ## 2026-12-30　0.4.2 发布与核心原则沉淀
 
 - **发布**　PR #127 已合并到 `main`，合并提交为 `e072d91`。`0.4.2` tag 已推送，GitHub Release 已生成。

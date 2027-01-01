@@ -538,6 +538,135 @@ describe('Obsidian mention index', () => {
     expect(getRelatedNotes(app, 'A.md', 1, 10)).toEqual([]);
   });
 
+  it('indexes embedded notes and anchored embeds for outgoing mentions and Related evidence', () => {
+    const app = appFromMetadata({
+      'A.md': {
+        headings: [], blocks: {}, links: [], embeds: [{ link: 'B#^claim' }], frontmatter: {},
+      },
+      'B.md': {
+        headings: [],
+        blocks: { claim: { position: { start: { offset: 0 }, end: { offset: 1 } } } },
+        links: [],
+        frontmatter: {},
+      },
+    });
+
+    expect(searchVaultMentionsSync(app, 'link:B')).toMatchObject([
+      { path: 'A.md', reasons: ['link:b'] },
+    ]);
+    expect(getRelatedNotes(app, 'A.md', 1, 10)).toEqual([
+      expect.objectContaining({
+        path: 'B.md',
+        retrievalReason: expect.arrayContaining(['outgoing-link', 'block-ref:^claim']),
+      }),
+    ]);
+  });
+
+  it('does not use an excluded Related note as a two-hop bridge', async () => {
+    const app = appFromMetadata({
+      'A.md': { headings: [], blocks: {}, links: [{ link: 'C' }], frontmatter: {} },
+      'C.md': { headings: [], blocks: {}, links: [{ link: 'B' }], frontmatter: {} },
+      'B.md': { headings: [], blocks: {}, links: [], frontmatter: {} },
+    });
+
+    const sources = await relatedContextSources(app, 'A.md', 2, new Set(['C.md']));
+
+    expect(sources).toEqual([]);
+  });
+
+  it('filters link and backlink mentions to a requested heading or block anchor', () => {
+    const app = appFromMetadata({
+      'A.md': { headings: [], blocks: {}, links: [{ link: 'Target#Method' }], frontmatter: {} },
+      'B.md': { headings: [], blocks: {}, links: [{ link: 'Target#Other' }], frontmatter: {} },
+      'C.md': { headings: [], blocks: {}, links: [{ link: 'Target#^claim' }], frontmatter: {} },
+      'Target.md': {
+        headings: [{ heading: 'Method' }],
+        blocks: { claim: { position: { start: { offset: 0 }, end: { offset: 1 } } } },
+        links: [],
+        frontmatter: {},
+      },
+    }, {}, {
+      'A.md': { 'Target.md': 1 },
+      'B.md': { 'Target.md': 1 },
+      'C.md': { 'Target.md': 1 },
+    });
+
+    expect(searchVaultMentionsSync(app, 'link:Target#Method').map(item => item.path)).toEqual(['A.md']);
+    expect(searchVaultMentionsSync(app, 'backlink:Target#Method').map(item => item.path)).toEqual(['A.md']);
+    expect(searchVaultMentionsSync(app, 'backlink:Target#^claim').map(item => item.path)).toEqual(['C.md']);
+    expect(searchVaultMentionsSync(app, 'link:Target').map(item => item.path)).toEqual(['A.md', 'B.md', 'C.md']);
+  });
+
+  it('preserves hash characters inside a heading anchor used by Related evidence', () => {
+    const app = appFromMetadata({
+      'A.md': { headings: [], blocks: {}, links: [{ link: 'B#Issue #42' }], frontmatter: {} },
+      'B.md': { headings: [{ heading: 'Issue #42' }], blocks: {}, links: [], frontmatter: {} },
+    });
+
+    expect(getRelatedNotes(app, 'A.md', 1, 10)[0]?.retrievalReason)
+      .toContain('heading-ref:Issue #42');
+  });
+
+  it('matches canonically equivalent Unicode in indexed aliases, headings, Properties, tags, and bodies', async () => {
+    const composed = 'Café';
+    const decomposed = 'Cafe\u0301';
+    const app = appFromMetadata({
+      'Alias.md': { headings: [], blocks: {}, links: [], frontmatter: { aliases: [decomposed] } },
+      'Heading.md': { headings: [{ heading: decomposed }], blocks: {}, links: [], frontmatter: {} },
+      'Property.md': { headings: [], blocks: {}, links: [], frontmatter: { project: decomposed } },
+      'Related Start.md': { headings: [], blocks: {}, links: [], frontmatter: { project: composed } },
+      'Tag.md': {
+        headings: [], blocks: {}, links: [], tags: [{ tag: `#${decomposed}` }], frontmatter: {},
+      },
+      'Body.md': { headings: [], blocks: {}, links: [], frontmatter: {} },
+    }, { 'Body.md': `Context ${decomposed}` });
+
+    const syncPaths = searchVaultMentionsSync(app, composed, new Set(), 20).map(item => item.path);
+    expect(syncPaths).toEqual(expect.arrayContaining(['Alias.md', 'Heading.md', 'Property.md', 'Tag.md']));
+    const body = (await searchVaultMentions(app, composed, new Set(), 20)).find(item => item.path === 'Body.md');
+    expect(body?.snippet?.normalize('NFC')).toContain(composed);
+    expect(getRelatedNotes(app, 'Related Start.md', 1, 10).map(candidate => candidate.path))
+      .toContain('Property.md');
+  });
+
+  it('relates linked project Properties by resolved target instead of display alias', () => {
+    const app = appFromMetadata({
+      'A.md': {
+        headings: [],
+        blocks: {},
+        links: [],
+        frontmatter: { project: '[[Projects/Alpha|Alpha]]' },
+        frontmatterLinks: [{ key: 'project', link: 'Projects/Alpha|Alpha' }],
+      },
+      'B.md': {
+        headings: [],
+        blocks: {},
+        links: [],
+        frontmatter: { project: '[[Alpha]]' },
+        frontmatterLinks: [{ key: 'project', link: 'Alpha' }],
+      },
+      'C.md': {
+        headings: [],
+        blocks: {},
+        links: [],
+        frontmatter: { project: '[[Archive/Beta|Alpha]]' },
+        frontmatterLinks: [{ key: 'project', link: 'Archive/Beta|Alpha' }],
+      },
+      'Projects/Alpha.md': { headings: [], blocks: {}, links: [], frontmatter: {} },
+      'Archive/Beta.md': { headings: [], blocks: {}, links: [], frontmatter: {} },
+    });
+
+    const related = getRelatedNotes(app, 'A.md', 1, 10);
+
+    expect(related).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        path: 'B.md',
+        retrievalReason: ['shared-property:project'],
+      }),
+    ]));
+    expect(related.map(candidate => candidate.path)).not.toContain('C.md');
+  });
+
   it('keeps @ mention search p95 bounded on a 5,000-note vault', async () => {
     const count = 5000;
     const files = Array.from({ length: count }, (_, index) => ({

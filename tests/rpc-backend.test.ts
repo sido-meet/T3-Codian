@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { T3AuthManager } from '../src/t3/auth';
 import { T3BackendManager } from '../src/t3/backend-manager';
 import { RpcBackend, UncertainWriteError, type RpcBackendOptions, type RpcSocketLike } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
 import { LifecycleSupersededError } from '../src/t3/lifecycle';
+import { groupThreads, resolveTabBadgeStatus } from '../src/ui/sidebar-model';
 
 class MockRpcSocket extends EventTarget implements RpcSocketLike {
   sent: Array<Record<string, unknown>> = [];
@@ -41,6 +42,7 @@ class MockRpcSocket extends EventTarget implements RpcSocketLike {
 }
 
 function createHarness(options: {
+  delayOpen?: boolean;
   serverCapabilities?: Record<string, unknown>;
   socketResponder?: (socket: MockRpcSocket, req: Record<string, unknown>, connIndex: number) => void;
   boundedOverride?: () => Record<string, unknown>;
@@ -162,11 +164,13 @@ function createHarness(options: {
             socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: {} } });
           } else if (frame.tag === 'orchestration.dispatchCommand') {
             socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { sequence: 101 } } });
+          } else if (frame.tag === 'orchestration.forceStopThread') {
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { outcome: 'released', sharedWithThreadIds: [] } } });
           }
         });
       };
       sockets.push(socket);
-      socket.open();
+      if (!options.delayOpen) socket.open();
       return socket;
     },
     randomId: () => `uuid-${++ids}`,
@@ -178,6 +182,299 @@ function createHarness(options: {
 }
 
 describe('RpcBackend', () => {
+  it('cancels the opening socket immediately when disconnect precedes WebSocket open', async () => {
+    const { backend, sockets } = createHarness({ delayOpen: true });
+    const connecting = backend.connect('/repo', 'proj-1').catch(error => error);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    await backend.disconnect();
+    const wasClosed = sockets[0].closed;
+    if (!wasClosed) sockets[0].close();
+    expect(await connecting).toBeInstanceOf(LifecycleSupersededError);
+    expect(wasClosed).toBe(true);
+    expect(sockets[0].sent).toHaveLength(0);
+  });
+
+  it('uses an active run as a local guard and sends thread.stop when the server advertises threadStop', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadStop: true } });
+    await backend.connect('/repo', 'proj-1');
+    const thread = store.getSnapshot().threads[0];
+    store.setThreadDetail('th-1', {
+      thread, messages: [], turnItems: [], runtimeRequests: [], activeRunId: 'run-b',
+      contextUsage: { status: 'unknown' }, runIds: ['run-a', 'run-b'], lastSequence: 10, synchronized: true,
+    });
+    const input = { projectId: 'proj-1', threadId: 'th-1', messageId: 'm', commandId: 'c',
+      text: 'follow up', deliveryIntent: 'auto' as const, expectedRunId: 'run-a' };
+    await expect(backend.sendMessage(input)).rejects.toThrow('运行');
+    await expect(backend.stopThread('th-1', 'stop-old', 'run-a')).rejects.toThrow('运行');
+    await backend.sendMessage({ ...input, expectedRunId: 'run-b' });
+    await backend.stopThread('th-1', 'stop', 'run-b');
+    const commands = sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand').map(frame => frame.payload);
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).toMatchObject({ type: 'message.dispatch', deliveryIntent: 'auto' });
+    expect(commands[0]).not.toHaveProperty('expectedRunId');
+    expect(commands[1]).toMatchObject({ type: 'thread.stop', threadId: 'th-1' });
+    expect(commands[1]).not.toHaveProperty('runId');
+    await backend.disconnect();
+  });
+
+  it('rejects stop when the captured run has no synchronized current detail', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadStop: true } });
+    await backend.connect('/repo', 'proj-1');
+
+    await expect(backend.stopThread('th-1', 'missing-detail', 'run-a')).rejects.toThrow('同步');
+    store.setThreadDetail('th-1', {
+      thread: store.getSnapshot().threads[0], messages: [], turnItems: [], runtimeRequests: [],
+      activeRunId: 'run-a', contextUsage: { status: 'unknown' }, runIds: ['run-a'],
+      lastSequence: 10, synchronized: false,
+    });
+    await expect(backend.stopThread('th-1', 'unsynced', 'run-a')).rejects.toThrow('同步');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('uses forceStopThread only when threadForceStop is the advertised capability', async () => {
+    const harness = createHarness({ serverCapabilities: { threadForceStop: true } });
+    await harness.backend.connect('/repo', 'proj-1');
+    harness.store.setThreadDetail('th-1', {
+      thread: harness.store.getSnapshot().threads[0], messages: [], turnItems: [], runtimeRequests: [],
+      activeRunId: 'run-a', contextUsage: { status: 'unknown' }, runIds: ['run-a'],
+      lastSequence: 10, synchronized: true,
+    });
+
+    await harness.backend.stopThread('th-1', 'force-stop', 'run-a');
+    const forceStop = harness.sockets[0].sent.find(frame => frame.tag === 'orchestration.forceStopThread');
+    expect(forceStop?.payload).toEqual({ threadId: 'th-1', runId: 'run-a' });
+    expect(harness.sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await harness.backend.disconnect();
+  });
+
+  it('does not silently fall back to run.interrupt when no stop capability is advertised', async () => {
+    const harness = createHarness({ serverCapabilities: {} });
+    await harness.backend.connect('/repo', 'proj-1');
+    harness.store.setThreadDetail('th-1', {
+      thread: harness.store.getSnapshot().threads[0], messages: [], turnItems: [], runtimeRequests: [],
+      activeRunId: 'run-a', contextUsage: { status: 'unknown' }, runIds: ['run-a'],
+      lastSequence: 10, synchronized: true,
+    });
+
+    await expect(harness.backend.stopThread('th-1', 'unsupported-stop', 'run-a')).rejects.toThrow('停止能力');
+    expect(harness.sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await harness.backend.disconnect();
+  });
+
+  it('rejects sends against a stale project before issuing any command', async () => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('/repo', 'proj-1');
+    await expect(backend.sendMessage({
+      projectId: 'other', threadId: 'th-1', commandId: 'stale', messageId: 'msg', text: 'wrong',
+    })).rejects.toThrow('项目');
+    expect(sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    await backend.disconnect();
+  });
+
+  it('rejects direct thread writes when the shell project or thread projection is stale', async () => {
+    const { backend, sockets } = createHarness({
+      serverCapabilities: { threadStop: true, modelCatalogRefresh: true },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+
+    await expect(backend.setModelSelection('missing', 'missing-model', { instanceId: 'codex', model: 'gpt-5' }))
+      .rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'other-project', title: 'Moved', status: 'idle' },
+    });
+    await expect(backend.setModelSelection('th-1', 'stale-model', { instanceId: 'codex', model: 'gpt-5' }))
+      .rejects.toThrow('会话');
+    await expect(backend.setRuntimeMode('th-1', 'stale-runtime', 'approval-required')).rejects.toThrow('会话');
+    await expect(backend.setInteractionMode('th-1', 'stale-interaction', 'plan')).rejects.toThrow('会话');
+    await expect(backend.setThreadTag('th-1', 'stale-tag', '研究', true)).rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('keeps provider stream updates that arrive during a slow config request', async () => {
+    let respond!: () => void;
+    let calls = 0;
+    const { backend, store, sockets } = createHarness({
+      socketResponder: (socket, frame) => {
+        if (frame.tag !== 'server.getConfig') return;
+        respond = () => socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+        if (++calls === 1) respond();
+      },
+    });
+    await backend.connect('/repo', 'proj-1');
+    const request = sockets[0].sent.find(frame => frame.tag === 'subscribeServerConfig')!;
+    const reading = backend.getProviders();
+    sockets[0].receive({ _tag: 'Chunk', requestId: request.id, values: [{
+      providers: [{ instanceId: 'codex', displayName: 'New', status: 'ready', enabled: true, installed: true, models: [] }],
+    }] });
+    expect(store.getSnapshot().providers[0]?.instanceId).toBe('codex');
+    respond();
+    expect((await reading)[0]?.instanceId).toBe('codex');
+    expect(store.getSnapshot().providers[0]?.instanceId).toBe('codex');
+    await backend.disconnect();
+  });
+
+  it('refuses thread commands while the displayed project root is being rechecked', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', '');
+    const target = store.getSnapshot().threads[0];
+    sockets[0].shell({ kind: 'project.updated', sequence: 101, project: { id: 'proj-1', workspaceRoot: '/moved' } });
+    expect(backend.getConnectionIdentity()?.projectId).toBeUndefined();
+    expect(store.getSnapshot().threads).toContain(target);
+    await expect(backend.manageThread(target, 'pin', { type: 'pin' })).rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('protects a replacement run and project from stale menu commands', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadSettlement: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const target = store.getSnapshot().threads[0];
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'proj-1', latestRunId: 'new-run', status: 'completed' },
+    });
+    await expect(backend.manageThread(target, 'old', { type: 'settle' })).rejects.toThrow('会话');
+    const current = store.getSnapshot().threads[0];
+    await expect(backend.manageThread({ ...current, projectId: 'other' }, 'wrong', { type: 'settle' })).rejects.toThrow('会话');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it('preserves knowledge tags sent before the first shell update of a newly created thread', async () => {
+    const { backend, sockets } = createHarness();
+    await backend.connect('E:\\Repo', 'proj-1');
+    await backend.sendMessage({
+      commandId: 'create', messageId: 'm1', projectId: 'proj-1', text: 'question',
+      onThreadReady: threadId => backend.setThreadTag(threadId, 'tag', '研究', true),
+    });
+    const payloads = sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')
+      .map(frame => frame.payload as Record<string, unknown>);
+    expect(payloads[1]).toMatchObject({
+      type: 'thread.tag.set', threadId: payloads[0].threadId, tag: '研究', tagged: true,
+    });
+    await backend.disconnect();
+  });
+
+  it('dispatches lifecycle actions using the shell run and exact v2 fields even on unopened threads', async () => {
+    const completed = '2026-12-30T00:00:00.000Z';
+    const thread = { id: 'th-live', projectId: 'proj-1', latestRunId: 'run-latest', latestRunCompletedAt: completed };
+    const { backend, sockets, store } = createHarness({
+      serverCapabilities: { threadPinning: true, threadSnooze: true, threadSettlement: true, threadVisitedTracking: true },
+      shellHttp: () => ({ snapshotSequence: 100, threads: [thread], projects: [{ id: 'proj-1', workspaceRoot: 'E:\\Repo' }] }),
+      socketResponder(socket, frame) {
+        if (frame.tag === 'server.getConfig') {
+          socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { providers: [] } } });
+        } else if (frame.tag === 'orchestration.dispatchCommand') {
+          const sequence = 101 + socket.sent.length;
+          const command = frame.payload as { type: string; snoozedUntil?: string };
+          const projected = {
+            ...thread,
+            pinnedAt: command.type === 'thread.pin' ? completed : null,
+            settledAt: command.type === 'thread.settle' ? completed : null,
+            snoozedUntil: command.snoozedUntil ?? null,
+            lastVisitedAt: command.type === 'thread.mark-unread' ? '2026-12-29T10:00:00Z' : completed,
+          };
+          socket.shell({ kind: 'thread.updated', sequence, thread: projected });
+          socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { sequence } } });
+        }
+      },
+    });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const target = () => store.getSnapshot().threads[0];
+    const snoozedUntil = new Date(Date.now() + 3_600_000).toISOString();
+    await backend.manageThread(target(), 'c1', { type: 'pin' });
+    await backend.manageThread(target(), 'c2', { type: 'unpin' });
+    await backend.manageThread(target(), 'c3', { type: 'snooze', snoozedUntil });
+    await backend.manageThread(target(), 'c4', { type: 'unsnooze' });
+    await backend.manageThread(target(), 'c5', { type: 'settle' });
+    await backend.manageThread(target(), 'c6', { type: 'unsettle' });
+    await backend.manageThread(target(), 'c7', { type: 'mark-unread' });
+    await backend.manageThread(target(), 'c8', { type: 'visit' });
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand').map(frame => frame.payload)).toEqual([
+      { type: 'thread.pin', commandId: 'c1', threadId: 'th-live' },
+      { type: 'thread.unpin', commandId: 'c2', threadId: 'th-live' },
+      { type: 'thread.snooze', commandId: 'c3', threadId: 'th-live', snoozedUntil },
+      { type: 'thread.unsnooze', commandId: 'c4', threadId: 'th-live', reason: 'user' },
+      { type: 'thread.settle', commandId: 'c5', threadId: 'th-live', expectedLatestRunId: 'run-latest' },
+      { type: 'thread.unsettle', commandId: 'c6', threadId: 'th-live', reason: 'user' },
+      { type: 'thread.mark-unread', commandId: 'c7', threadId: 'th-live' },
+      { type: 'thread.visit', commandId: 'c8', threadId: 'th-live', visitedAt: completed },
+    ]);
+    await backend.disconnect();
+  });
+
+  it('publishes advertised lifecycle capabilities and validates command data before writing', async () => {
+    const { backend, sockets, store } = createHarness({
+      serverCapabilities: { threadPinning: true, threadSnooze: true, threadSettlement: false, threadVisitedTracking: true },
+    });
+    const caps = await backend.connect('E:\\Repo', 'proj-1');
+    expect(caps).toMatchObject({ threadPinning: true, threadSnooze: true, threadSettlement: false, threadVisitedTracking: true });
+    const target = store.getSnapshot().threads[0];
+    for (const snoozedUntil of ['', 'invalid', new Date(Date.now() - 5000).toISOString()]) {
+      await expect(backend.manageThread(target, 'later', { type: 'snooze', snoozedUntil })).rejects.toThrow('时间');
+    }
+    await expect(backend.manageThread(target, 'unsupported', { type: 'settle' })).rejects.toThrow('不支持');
+    await expect(backend.manageThread(target, 'unread', { type: 'mark-unread' })).rejects.toThrow('完成');
+    expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(0);
+    await backend.disconnect();
+  });
+
+  it.each(['project', 'transport'])('rejects a late menu receipt after %s replacement', async change => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const pending = backend.manageThread(store.getSnapshot().threads[0], 'pin', { type: 'pin' });
+    if (change === 'project') {
+      sockets[0].shell({ kind: 'project.updated', sequence: 101, project: { id: 'proj-1', workspaceRoot: '/replaced' } });
+    } else {
+      await backend.disconnect();
+    }
+    await expect(pending).rejects.toBeInstanceOf(LifecycleSupersededError);
+    await backend.disconnect();
+  });
+
+  it('does not confirm a receipt from a newer unrelated shell change', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const done = vi.fn();
+    const pin = backend.manageThread(store.getSnapshot().threads[0], 'pin', { type: 'pin' }).then(done);
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'proj-1', title: 'changed only' },
+    });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(done).not.toHaveBeenCalled();
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 102,
+      thread: { id: 'th-1', projectId: 'proj-1', pinnedAt: '2026-12-29T12:00:00Z' },
+    });
+    await pin;
+    expect(done).toHaveBeenCalledOnce();
+    await backend.disconnect();
+  });
+
+  it('waits for a shell projection after receipt and never fabricates the pinned state', async () => {
+    const { backend, sockets, store } = createHarness({ serverCapabilities: { threadPinning: true } });
+    await backend.connect('E:\\Repo', 'proj-1');
+    const done = vi.fn();
+    const pin = backend.manageThread(store.getSnapshot().threads[0], 'pin', { type: 'pin' }).then(done, done);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(store.getSnapshot().threads[0].pinned).toBe(false);
+    expect(done).not.toHaveBeenCalled();
+    sockets[0].shell({
+      kind: 'thread.updated', sequence: 101,
+      thread: { id: 'th-1', projectId: 'proj-1', pinnedAt: '2026-12-29T12:00:00Z' },
+    });
+    await pin;
+    expect(done).toHaveBeenCalledWith(undefined);
+    expect(store.getSnapshot().threads[0].pinned).toBe(true);
+    await backend.disconnect();
+  });
+
   it('preserves the discovered T3 runtime version in the connection identity', async () => {
     const { backend } = createHarness();
 
@@ -334,9 +631,10 @@ describe('RpcBackend', () => {
       },
     });
     await backend.connect('E:\\Repo', 'proj-1');
-    const first = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    const { transport } = backend as unknown as { transport: { attemptReconnect(attempt: number): Promise<void> } };
+    const first = transport.attemptReconnect(0);
     await vi.waitFor(() => expect(shellCalls).toBe(2));
-    const second = (backend as unknown as { attemptReconnect: (attempt: number) => Promise<void> }).attemptReconnect(0);
+    const second = transport.attemptReconnect(0);
     await vi.waitFor(() => expect(sockets).toHaveLength(3));
     await second;
     releaseFirstShell();
@@ -1151,6 +1449,591 @@ describe('RpcBackend', () => {
     expect(harness.runCli).toHaveBeenLastCalledWith('/usr/bin/t3', ['auth', 'session', 'revoke', '--base-dir', '/home/user/.t3', 'sess-1'], undefined, 5000);
   });
 
+  it('R2 clears the history inbox badge and rejects old approvals when a run rolls back', async () => {
+    const { backend, sockets, store } = createHarness();
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', vi.fn());
+    try {
+      sockets[0].thread({
+        kind: 'snapshot', snapshotSequence: 101, projection: {
+          thread: { id: 'th-1', projectId: 'proj-1' },
+          runs: [{ id: 'run', status: 'waiting' }],
+          nodes: [{ id: 'n', runId: 'run' }],
+          runtimeRequests: [{ id: 'req', nodeId: 'n', status: 'pending', kind: 'command' }],
+        },
+      }, { kind: 'synchronized' });
+      expect(store.getSnapshot().threads[0]?.pendingRequestCount).toBe(1);
+      sockets[0].thread({ kind: 'event', sequence: 102, event: {
+        type: 'run.updated', payload: { id: 'run', status: 'rolled_back' },
+      } });
+      expect(store.getSnapshot().activeThreadDetails.get('th-1')?.runtimeRequests).toEqual([]);
+      expect(store.getSnapshot().threads[0]?.pendingRequestCount).toBeUndefined();
+      await expect(backend.respondRuntimeRequest({
+        commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      expect(sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    } finally {
+      sub.unsubscribe();
+      await backend.disconnect();
+    }
+  });
+
+  describe('R2 approval badges in thread history', () => {
+    let harness: ReturnType<typeof createHarness>;
+    let manager: T3BackendManager;
+    let sub: { unsubscribe: () => void };
+    const snapshot = {
+      kind: 'snapshot', snapshotSequence: 101, projection: {
+        thread: { id: 'th-1', projectId: 'proj-1' },
+        runs: [{ id: 'run', status: 'waiting' }],
+        nodes: [{ id: 'n', runId: 'run' }],
+        runtimeRequests: [{ id: 'req', nodeId: 'n', status: 'pending', kind: 'command' }],
+      },
+    };
+    const rollback = { kind: 'event', sequence: 102, event: {
+      type: 'run.updated', payload: { id: 'run', status: 'rolled_back' },
+    } };
+    const staleShell = {
+      kind: 'thread.updated', sequence: 103,
+      thread: {
+        id: 'th-1', projectId: 'proj-1', title: 'Renamed', status: 'idle',
+        pendingRuntimeRequest: { id: 'req', kind: 'command', status: 'pending' },
+      },
+    };
+    const freshShell = {
+      kind: 'thread.updated', sequence: 104,
+      thread: {
+        id: 'th-1', projectId: 'proj-1', title: 'New request', status: 'waiting', latestRunId: 'new-run',
+        pendingRuntimeRequest: { id: 'new-req', kind: 'command' },
+      },
+    };
+    const cleared = {
+      kind: 'thread.updated', sequence: 103,
+      thread: { ...staleShell.thread, latestRunId: 'run', pendingRuntimeRequest: null },
+    };
+    const otherEvent = { kind: 'event', sequence: 104, event: {
+      type: 'message.updated', payload: { id: 'm', role: 'assistant', text: '继续' },
+    } };
+    const nextRequest = { kind: 'event', sequence: 105, event: {
+      type: 'runtime-request.updated', payload: { id: 'next', runId: 'run', kind: 'command', status: 'pending' },
+    } };
+    let completeBounded: (response: Response) => void;
+
+    beforeEach(async () => {
+      harness = createHarness({
+        serverCapabilities: { threadPinning: true },
+        onBounded: () => new Promise(resolve => { completeBounded = resolve; }),
+      });
+      const { backend, auth, store, sockets } = harness;
+      manager = new T3BackendManager({
+        getSettings: () => ({ cliPath: '/usr/bin/t3', provider: 'codex', model: 'gpt-5', modelPresets: '' }),
+        rpcBackend: backend, auth, store,
+      });
+      await manager.connect('E:\\Repo');
+      sub = await manager.openThread('th-1');
+      sockets[0].thread(snapshot, { kind: 'synchronized' });
+      expect(store.getSnapshot().threads[0]?.pendingRequestCount).toBe(1);
+    });
+
+    afterEach(async () => {
+      sub.unsubscribe();
+      await manager.dispose();
+    });
+
+    it.each(['live', 'snapshot', 'reconnect', 'reopen', 'http', 'http-with-replay'])(
+      'withdraws a pending card across %s when the shell explicitly clears it', async mode => {
+        const { sockets, store, backend } = harness;
+        const socket = sockets[0];
+        const delayed = { ...snapshot, snapshotSequence: 102 };
+        const seen: boolean[] = [];
+        if (mode.startsWith('http')) socket.thread({ kind: 'snapshot-required' });
+        if (mode === 'snapshot') {
+          socket.shell({ kind: 'snapshot', snapshot: {
+            snapshotSequence: 103, threads: [cleared.thread],
+            projects: [{ id: 'proj-1', workspaceRoot: 'E:\\Repo' }],
+          } });
+          await flushMicrotasks();
+        } else {
+          socket.shell(cleared);
+        }
+        if (mode === 'reconnect') await reconnect(backend, sockets);
+        if (mode === 'reopen') sub.unsubscribe();
+        const observer = await manager.openThread('th-1', event => {
+          if (event.type === 'thread.detail') seen.push(event.detail.runtimeRequests.some(r => r.status === 'pending'));
+        });
+        const current = sockets.at(-1)!;
+        if (mode.startsWith('http')) {
+          if (mode === 'http-with-replay') current.thread(otherEvent);
+          completeBounded(new Response(JSON.stringify(delayed)));
+          await vi.waitFor(() => expect(store.getSnapshot().activeThreadDetails.get('th-1')).toMatchObject({
+            synchronized: true, lastSequence: mode === 'http' ? 102 : 104,
+          }));
+        } else if (mode !== 'live') {
+          current.thread(delayed, { kind: 'synchronized' });
+        }
+        current.thread(otherEvent, { kind: 'event', sequence: 105, event: {
+          type: 'turn-item.updated', payload: { id: 'c', type: 'command_execution', input: 'echo done' },
+        } });
+        expect(store.getSnapshot().threads[0].pendingRequestCount).toBeUndefined();
+        const detail = store.getSnapshot().activeThreadDetails.get('th-1')!;
+        expect(detail.runtimeRequests.some(r => r.status === 'pending')).toBe(false);
+        expect(resolveTabBadgeStatus(detail.thread)).toBe('idle');
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen).not.toContain(true);
+        await expect(manager.respondRuntimeRequest({
+          threadId: 'th-1', requestId: 'req', decision: 'accept',
+        })).rejects.toThrow('审批');
+        expect(current.sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+        current.thread({ ...nextRequest, sequence: 106 });
+        expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+        await manager.respondRuntimeRequest({ threadId: 'th-1', requestId: 'next', decision: 'accept' });
+        expect(current.sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+        observer.unsubscribe();
+      },
+    );
+
+    it('only withdraws requests older than a delayed explicit clear on the same run', async () => {
+      const { sockets, store } = harness;
+      sockets[0].thread(otherEvent, nextRequest);
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(2);
+      sockets[0].shell(cleared);
+      const detail = store.getSnapshot().activeThreadDetails.get('th-1')!;
+      expect(detail.runtimeRequests.filter(r => r.status === 'pending').map(r => r.id)).toEqual(['next']);
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+      await manager.respondRuntimeRequest({ threadId: 'th-1', requestId: 'next', decision: 'accept' });
+    });
+
+    it.each(['before', 'after'])('keeps approval clearance independent of a title change %s delivery', timing => {
+      const { sockets, store } = harness;
+      const rename = { kind: 'event', sequence: 104, event: {
+        type: 'thread.metadata-updated', payload: { title: '新标题' },
+      } };
+      if (timing === 'before') sockets[0].thread(rename);
+      sockets[0].shell(cleared);
+      if (timing === 'after') sockets[0].thread(rename);
+      const state = store.getSnapshot();
+      const detail = state.activeThreadDetails.get('th-1')!;
+      expect(state.threads[0].title).toBe('新标题');
+      expect(state.threads[0].pendingRequestCount).toBeUndefined();
+      expect(detail.runtimeRequests).toEqual([]);
+      expect(resolveTabBadgeStatus(detail.thread)).toBe('idle');
+      expect(resolveTabBadgeStatus(state.threads[0])).toBe('idle');
+    });
+
+    it('does not treat an omitted legacy summary as an explicit clear', async () => {
+      const { sockets, store } = harness;
+      sockets[0].shell({ ...cleared, thread: { ...cleared.thread, pendingRuntimeRequest: undefined } });
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+      await manager.respondRuntimeRequest({ threadId: 'th-1', requestId: 'req', decision: 'accept' });
+    });
+
+    it.each(['resolved', 'cancelled'])('honors a %s legacy summary across a delayed snapshot without closing a sibling', async status => {
+      const { sockets, store } = harness;
+      const socket = sockets[0];
+      const requests = [...snapshot.projection.runtimeRequests, nextRequest.event.payload];
+      const delayed = { ...snapshot, snapshotSequence: 102, projection: { ...snapshot.projection, runtimeRequests: requests } };
+      socket.thread(delayed, { kind: 'synchronized' });
+      const pending = () => store.getSnapshot().activeThreadDetails.get('th-1')!.runtimeRequests
+        .filter(r => r.status === 'pending').map(r => r.id);
+      expect(pending()).toEqual(['req', 'next']);
+      socket.shell({ ...cleared, thread: {
+        ...cleared.thread, status: 'waiting', pendingRuntimeRequest: { id: 'req', kind: 'command', status },
+      } });
+      expect(pending()).toEqual(['next']);
+      socket.thread(delayed, { kind: 'synchronized' }, otherEvent);
+      expect(pending()).toEqual(['next']);
+      expect(store.getSnapshot().threads[0]).toMatchObject({ pendingRequestId: 'next', pendingRequestCount: 1 });
+      await expect(manager.respondRuntimeRequest({
+        threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      expect(socket.sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+      await manager.respondRuntimeRequest({ threadId: 'th-1', requestId: 'next', decision: 'decline' });
+      expect(socket.sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+    });
+
+    it.each(['resolved', 'cancelled'])('keeps the last %s approval out of a delayed HTTP resync', async status => {
+      const { sockets, store } = harness;
+      const socket = sockets[0];
+      socket.thread({ kind: 'snapshot-required' });
+      socket.shell({ ...cleared, thread: {
+        ...cleared.thread, pendingRuntimeRequest: { id: 'req', kind: 'command', status },
+      } });
+      await flushMicrotasks();
+      completeBounded(new Response(JSON.stringify({ ...snapshot, snapshotSequence: 102 })));
+      await vi.waitFor(() => expect(store.getSnapshot().activeThreadDetails.get('th-1')?.synchronized).toBe(true));
+      const current = store.getSnapshot();
+      expect(resolveTabBadgeStatus(current.threads[0])).toBe('idle');
+      expect(current.activeThreadDetails.get('th-1')!.runtimeRequests).toEqual([]);
+      socket.thread(nextRequest);
+      expect(store.getSnapshot().threads[0].pendingRequestId).toBe('next');
+    });
+
+    it('does not turn a withdrawn ID in a later rename back into a new approval badge', () => {
+      const { sockets, store } = harness;
+      sockets[0].shell(cleared);
+      sockets[0].shell({ ...staleShell, sequence: 104, thread: { ...staleShell.thread, latestRunId: 'run' } });
+      const [row] = store.getSnapshot().threads;
+      expect(row.title).toBe('Renamed');
+      expect(row.pendingRequestCount).toBeUndefined();
+      sockets[0].shell({ ...freshShell, sequence: 105, thread: { ...freshShell.thread, latestRunId: 'run' } });
+      expect(store.getSnapshot().threads[0].pendingRequestId).toBe('new-req');
+    });
+
+    it('resumes the running tab after a remote approval, including after an unrelated title edit', () => {
+      const { sockets, store } = harness;
+      sockets[0].shell({ ...cleared, thread: { ...cleared.thread, status: 'running' } });
+      const resumed = () => expect(store.getSnapshot().activeThreadDetails.get('th-1')).toMatchObject({
+        thread: { status: 'running', pendingRequestCount: undefined }, runtimeRequests: [], activeRunId: 'run',
+      });
+      resumed();
+      sockets[0].thread({ kind: 'event', sequence: 104, event: {
+        type: 'thread.metadata-updated', payload: { title: '继续运行' },
+      } });
+      resumed();
+    });
+
+    describe('file approval preview', () => {
+      const file = {
+        id: 'change', threadId: 'th-1', runId: 'run', type: 'file_change', fileName: '周会.md',
+        additions: 1, deletions: 1, status: 'running', updatedAt: '2027-01-01T00:00:00.000Z',
+        providerThreadId: 'session', providerTurnId: 'turn',
+        nativeItemRef: { driver: 'codex', nativeId: 'file-step', strength: 'strong' },
+      };
+      const diffStr = '-周四\n+周五';
+      const current = () => harness.store.getSnapshot().activeThreadDetails.get('th-1')!.runtimeRequests[0];
+      const reads = () => harness.sockets[0].sent.filter(frame => frame.tag === 'orchestration.getTurnItem');
+      function reply(item: unknown) {
+        harness.sockets[0].receive({
+          _tag: 'Exit', requestId: reads().at(-1)!.id, exit: { _tag: 'Success', value: { item } },
+        });
+      }
+
+      beforeEach(() => {
+        harness.sockets[0].thread({
+          kind: 'snapshot', snapshotSequence: 102, projection: {
+            ...snapshot.projection,
+            turnItems: [{
+              id: 'prompt', type: 'approval_request', requestId: 'req', nodeId: 'n', runId: 'run',
+              nativeItemRef: file.nativeItemRef, providerThreadId: 'session', providerTurnId: 'turn',
+            }],
+            visibleTurnItems: [{ visibility: 'local', item: file }],
+            runtimeRequests: [{ id: 'req', nodeId: 'n', kind: 'file-change', status: 'pending' }],
+          },
+        }, { kind: 'synchronized' });
+      });
+
+      it('reads just the selected file on demand and keeps its patch out of the projection', async () => {
+        expect(reads()).toHaveLength(0);
+        const preview = manager.loadApprovalDiff(current());
+        expect(reads()).toHaveLength(1);
+        expect(reads()[0].payload).toEqual({ threadId: 'th-1', itemId: 'change' });
+        harness.sockets[0].thread(otherEvent);
+        reply({ ...file, diffStr });
+        await expect(preview).resolves.toBe(diffStr);
+        expect(JSON.stringify(current())).not.toContain('+周五');
+        expect(harness.sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+      });
+
+      it('displays before and after text if the provider supplied no unified diff', async () => {
+        const preview = manager.loadApprovalDiff(current());
+        reply({ ...file, diffStr: ' ', oldStr: '周四', newStr: '周五' });
+        await expect(preview).resolves.toBe('修改前\n周四\n\n修改后\n周五');
+      });
+
+      it('marks truncated file output and redacts fetched credentials', async () => {
+        const preview = manager.loadApprovalDiff(current());
+        reply({ ...file, diffStr: '+?ticket=fixture-value\n' + '文'.repeat(4200) + '尾部' });
+        const text = await preview;
+        expect(text).toContain('?ticket=[REDACTED]');
+        expect(text).not.toContain('fixture-value');
+        expect(text).toContain('已截断');
+        expect(text).not.toContain('尾部');
+      });
+
+      it.each([
+        { id: 'other' }, { threadId: 'other' }, { type: 'command_execution' }, { updatedAt: 'changed' },
+        { fileName: '月会.md' }, { runId: 'other' }, { nativeItemRef: null }, { providerThreadId: 'other' },
+      ])('discards a response with a different file identity %j', async mismatch => {
+        const preview = manager.loadApprovalDiff(current());
+        reply({ ...file, diffStr, ...mismatch });
+        await expect(preview).resolves.toBeUndefined();
+      });
+
+      it.each(['new-version', 'rollback', 'cleared', 'unsubscribe', 'unsynchronized'])(
+        'ignores a late read after %s and blocks a second stale read', async change => {
+          const req = current();
+          const preview = manager.loadApprovalDiff(req);
+          const socket = harness.sockets[0];
+          if (change === 'new-version') socket.thread({ kind: 'event', sequence: 103, event: {
+            type: 'turn-item.updated', payload: { ...file, updatedAt: '2027-01-01T00:00:05.000Z' },
+          } });
+          if (change === 'rollback') socket.thread({ ...rollback, sequence: 103 });
+          if (change === 'cleared') socket.shell(cleared);
+          if (change === 'unsubscribe') sub.unsubscribe();
+          if (change === 'unsynchronized') socket.thread({ kind: 'snapshot-required' });
+          reply({ ...file, diffStr });
+          await expect(preview).resolves.toBeUndefined();
+          await expect(manager.loadApprovalDiff(req)).resolves.toBeUndefined();
+          expect(reads()).toHaveLength(1);
+        },
+      );
+
+      it('never reads a named target without a confirmed file or with an inline diff', async () => {
+        const original = current();
+        const socket = harness.sockets[0];
+        socket.thread({ kind: 'event', sequence: 103, event: {
+          type: 'runtime-request.updated', payload: { id: 'req', turnItemId: 'missing' },
+        } });
+        await expect(manager.loadApprovalDiff(current())).resolves.toBeUndefined();
+        await expect(manager.loadApprovalDiff(original)).resolves.toBeUndefined();
+        socket.thread(
+          { kind: 'event', sequence: 104, event: {
+            type: 'runtime-request.updated', payload: { id: 'req', turnItemId: file.id },
+          } },
+          { kind: 'event', sequence: 105, event: { type: 'turn-item.updated', payload: { id: file.id, diffStr } } },
+        );
+        expect(current().detail).toBe(diffStr);
+        await expect(manager.loadApprovalDiff(current())).resolves.toBeUndefined();
+        expect(reads()).toHaveLength(0);
+      });
+    });
+
+    it.each(['detail', 'shell'])('keeps the newer title and clears the old approval when %s arrives first', async first => {
+      const { sockets, store, backend } = harness;
+      const socket = sockets[0];
+      if (first === 'detail') socket.thread(rollback);
+      socket.shell(staleShell);
+      if (first === 'shell') socket.thread(rollback);
+
+      expect(store.getSnapshot().threads[0]).toMatchObject({ threadId: 'th-1', title: 'Renamed' });
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBeUndefined();
+      expect((await manager.refreshThreads())[0].pendingRequestCount).toBeUndefined();
+      expect(await backend.listThreads('proj-1')).toEqual(store.getSnapshot().threads);
+    });
+
+    it('removes a withdrawn waiting row from the action group without losing its new title', () => {
+      const { sockets, store } = harness;
+      sockets[0].thread(rollback);
+      sockets[0].shell({ ...staleShell, thread: { ...staleShell.thread, latestRunId: 'run', status: 'waiting' } });
+      const history = store.getSnapshot().threads;
+      expect(resolveTabBadgeStatus(history[0])).toBe('idle');
+      expect(groupThreads(history, 'inbox')[0].label).toBe('活跃会话');
+      expect(history[0].title).toBe('Renamed');
+    });
+
+    it('preserves a renamed and pinned row when provider usage changes after rollback', () => {
+      const { sockets, store } = harness;
+      sockets[0].thread(rollback);
+      sockets[0].shell({ ...staleShell, thread: { ...staleShell.thread, pinnedAt: '2026-12-31T01:00:00Z' } });
+      const row = store.getSnapshot().threads[0];
+      sockets[0].thread({ kind: 'event', sequence: 104, event: {
+        type: 'provider-thread.updated', payload: { id: 'pt', appThreadId: 'th-1', contextUsage: { usedTokens: 30 } },
+      } });
+      expect(store.getSnapshot().threads[0]).toBe(row);
+      expect(row).toMatchObject({ title: 'Renamed', pinned: true });
+    });
+
+    it('ignores approvals and metadata belonging to another thread in a replacement snapshot', async () => {
+      const { sockets, store } = harness;
+      sockets[0].thread({
+        ...snapshot, snapshotSequence: 102,
+        projection: { ...snapshot.projection, thread: { id: 'other', projectId: 'proj-1', title: 'Other' } },
+      }, { kind: 'synchronized' });
+      expect(store.getSnapshot().threads[0].threadId).toBe('th-1');
+      await expect(manager.respondRuntimeRequest({
+        threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      expect(sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    });
+
+    it('does not restore a cleared approval from the shell cache after reconnect', async () => {
+      const { backend, sockets, store } = harness;
+      sockets[0].thread(rollback);
+      sockets[0].shell(staleShell);
+      await reconnect(backend, sockets);
+      expect((await manager.refreshThreads())[0].pendingRequestCount).toBeUndefined();
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBeUndefined();
+    });
+
+    it('returns the live history when rollback arrives during a refresh', async () => {
+      const { sockets, store, backend } = harness;
+      const refresh = manager.refreshThreads();
+      sockets[0].thread(rollback);
+      sockets[0].shell(staleShell);
+      const updated = store.getSnapshot().threads[0];
+      expect((await refresh)[0]).toBe(updated);
+      expect(store.getSnapshot().threads[0]).toBe(updated);
+      expect((await backend.listThreads('proj-1'))[0]).toBe(updated);
+      expect(updated.pendingRequestCount).toBeUndefined();
+    });
+
+    it('keeps a pin action usable when the same row is republished during a menu click', async () => {
+      const { sockets, store, backend } = harness;
+      sockets[0].thread(rollback);
+      sockets[0].shell(staleShell);
+      const target = store.getSnapshot().threads[0];
+      sockets[0].shell({ ...staleShell, sequence: 104 });
+      const pin = backend.manageThread(target, 'pin', { type: 'pin' });
+      sockets[0].shell({
+        kind: 'thread.updated', sequence: 105, thread: { ...staleShell.thread, pinnedAt: '2026-12-31T01:00:00Z' },
+      });
+      await expect(pin).resolves.toBeUndefined();
+      await expect(backend.manageThread(target, 'stale', { type: 'pin' })).rejects.toThrow('会话已变化');
+      expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+    });
+
+    it('keeps a fresh shell approval through unsynchronized replay and waits to allow actions', async () => {
+      const { backend, sockets, store } = harness;
+      sockets[0].thread(rollback);
+      await reconnect(backend, sockets);
+      expect(store.getSnapshot().activeThreadDetails.get('th-1')).toMatchObject({
+        synchronized: false, thread: { pendingRequestCount: undefined },
+      });
+      sockets[1].shell(freshShell);
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+      sockets[1].thread({ kind: 'event', sequence: 105, event: {
+        type: 'message.updated', payload: { id: 'm', role: 'assistant', text: 'catching up' },
+      } });
+      expect(store.getSnapshot().threads[0]).toMatchObject({ title: 'New request', latestRunId: 'new-run', pendingRequestCount: 1 });
+      sockets[1].thread(
+        { kind: 'event', sequence: 106, event: { type: 'run.created', payload: { id: 'new-run', status: 'waiting' } } },
+        { kind: 'event', sequence: 107, event: {
+          type: 'runtime-request.updated', payload: { id: 'new-req', runId: 'new-run', status: 'pending', kind: 'command' },
+        } },
+      );
+      await expect(manager.respondRuntimeRequest({
+        threadId: 'th-1', requestId: 'new-req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      sockets[1].thread({ kind: 'event', sequence: 108, event: {
+        type: 'runtime-request.updated', payload: { id: 'new-req', status: 'resolved' },
+      } });
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+      sockets[1].thread({ kind: 'synchronized' });
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBeUndefined();
+      expect(sockets[1].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    });
+
+    it('shows a new run waiting for input while the previous rollback detail is still open', () => {
+      const { sockets, store } = harness;
+      sockets[0].thread(rollback);
+      sockets[0].shell(freshShell);
+      expect(store.getSnapshot().threads[0]).toMatchObject({ latestRunId: 'new-run', pendingRequestCount: 1 });
+      sockets[0].thread({ kind: 'event', sequence: 105, event: {
+        type: 'message.updated', payload: { id: 'm', role: 'assistant', text: 'late' },
+      } });
+      expect(store.getSnapshot().threads[0]).toMatchObject({ title: 'New request', latestRunId: 'new-run', pendingRequestCount: 1 });
+    });
+
+    it('shows a distinct follow-up request before its detail arrives for the same run', () => {
+      const { sockets, store } = harness;
+      sockets[0].thread({ kind: 'event', sequence: 102, event: {
+        type: 'runtime-request.updated', payload: { id: 'req', status: 'resolved' },
+      } });
+      sockets[0].shell(staleShell);
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBeUndefined();
+      sockets[0].shell({ ...freshShell, thread: { ...freshShell.thread, latestRunId: 'run' } });
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+    });
+
+    it('does not invalidate an open pin menu when another thread changes', async () => {
+      const { sockets, store, backend } = harness;
+      const target = store.getSnapshot().threads[0];
+      sockets[0].shell({
+        kind: 'thread.updated', sequence: 102, thread: { id: 'other', projectId: 'proj-1', title: 'Other' },
+      });
+      const pin = backend.manageThread(target, 'pin', { type: 'pin' });
+      sockets[0].shell({
+        kind: 'thread.updated', sequence: 103, thread: { ...staleShell.thread, pinnedAt: '2026-12-31T01:00:00Z' },
+      });
+      await expect(pin).resolves.toBeUndefined();
+      expect(store.getSnapshot().threads[0].pinned).toBe(true);
+    });
+
+    it('hands history back to the shell only after the last listener leaves', async () => {
+      const { sockets, store } = harness;
+      const second = await manager.openThread('th-1');
+      sockets[0].thread(rollback);
+      second.unsubscribe();
+      sockets[0].shell(staleShell);
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBeUndefined();
+      sub.unsubscribe();
+      sockets[0].shell({ ...freshShell, thread: { ...freshShell.thread, latestRunId: undefined } });
+      expect(store.getSnapshot().threads[0].pendingRequestCount).toBe(1);
+      expect(store.getSnapshot().activeThreadDetails.has('th-1')).toBe(false);
+    });
+
+    it('ignores the rest of a snapshot frame when a temporary history reader unsubscribes', async () => {
+      const { sockets, store } = harness;
+      sub.unsubscribe();
+      const reader = await manager.openThread('th-1', event => {
+        if (event.type === 'thread.detail') reader.unsubscribe();
+      });
+      sockets[0].thread(snapshot, { kind: 'synchronized' });
+      expect(store.getSnapshot().activeThreadDetails.has('th-1')).toBe(false);
+      await expect(manager.respondRuntimeRequest({
+        threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+    });
+
+    it('rejects approval of cached requests after the final unsubscribe', async () => {
+      sub.unsubscribe();
+      await expect(manager.respondRuntimeRequest({
+        threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      expect(harness.sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+    });
+
+    it.each(['Success', 'Failure'])('retires a pending approval if the server ends its stream with %s', async tag => {
+      const { sockets, store } = harness;
+      const errors: string[] = [];
+      const second = await manager.openThread('th-1', event => {
+        if (event.type === 'error') errors.push(event.message);
+      });
+      const stream = sockets[0].sent.find(frame => frame.tag === 'orchestration.subscribeThread')!;
+      sockets[0].receive({ _tag: 'Exit', requestId: stream.id, exit: { _tag: tag } });
+      await flushMicrotasks();
+      expect(store.getSnapshot().activeThreadDetails.get('th-1')?.synchronized).toBe(false);
+      expect(errors).toHaveLength(1);
+      await expect(manager.respondRuntimeRequest({
+        threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+      expect(sockets[0].sent.some(frame => frame.tag === 'orchestration.dispatchCommand')).toBe(false);
+      second.unsubscribe();
+      const retry = await manager.openThread('th-1');
+      expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.subscribeThread')).toHaveLength(2);
+      sockets[0].thread({ kind: 'synchronized' });
+      await manager.respondRuntimeRequest({ threadId: 'th-1', requestId: 'req', decision: 'accept' });
+      expect(sockets[0].sent.filter(frame => frame.tag === 'orchestration.dispatchCommand')).toHaveLength(1);
+      retry.unsubscribe();
+    });
+  });
+
+  it('ignores a delayed HTTP snapshot after the server has ended its thread stream', async () => {
+    let complete!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { complete = resolve; });
+    const { backend, sockets, store } = createHarness({ onBounded: () => pending });
+    await backend.connect('/vault', 'proj-1');
+    const sub = await backend.openThread('th-1', () => undefined);
+    const stream = sockets[0].sent.find(frame => frame.tag === 'orchestration.subscribeThread')!;
+    sockets[0].thread({ kind: 'snapshot-required' });
+    sockets[0].receive({ _tag: 'Exit', requestId: stream.id, exit: { _tag: 'Success' } });
+    await flushMicrotasks();
+    complete(new Response(JSON.stringify({ snapshotSequence: 120, projection: {
+      thread: { id: 'th-1', projectId: 'proj-1' },
+      runtimeRequests: [{ id: 'req', status: 'pending', kind: 'command' }],
+    } })));
+    await flushMicrotasks();
+    try {
+      expect(store.getSnapshot().activeThreadDetails.has('th-1')).toBe(false);
+      await expect(backend.respondRuntimeRequest({
+        commandId: 'approve', threadId: 'th-1', requestId: 'req', decision: 'accept',
+      })).rejects.toThrow('审批');
+    } finally {
+      sub.unsubscribe();
+      await backend.disconnect();
+    }
+  });
+
   it('does not treat the first resumed delta as a synchronization marker', async () => {
     const { backend, sockets, store } = createHarness();
     await backend.connect('/vault', 'proj-1');
@@ -1615,6 +2498,7 @@ describe('RpcBackend', () => {
 
   it('dispatches deterministic thread.create + message.dispatch, throws UncertainWriteError on transport drop, and enforces stop/feedback guards', async () => {
     const dispatchedCommands: Array<Record<string, unknown>> = [];
+    const forceStopCalls: Array<Record<string, unknown>> = [];
     let failDispatch = false;
 
     const harness = createHarness({
@@ -1633,6 +2517,11 @@ describe('RpcBackend', () => {
               return;
             }
             socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { sequence: 201 } } });
+            return;
+          }
+          if (frame.tag === 'orchestration.forceStopThread') {
+            forceStopCalls.push(frame.payload as Record<string, unknown>);
+            socket.receive({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value: { outcome: 'released', sharedWithThreadIds: [] } } });
           }
         });
       },
@@ -1673,13 +2562,14 @@ describe('RpcBackend', () => {
       ['cmd-1', 'msg-1', firstThreadId],
     ]);
 
-    // When threadStop is false, falls back to run.interrupt with holdQueue: true
-    await harness.backend.stopThread(firstThreadId, 'cmd-stop', 'run-active');
-    expect(dispatchedCommands[dispatchedCommands.length - 1]).toMatchObject({
-      type: 'run.interrupt',
-      runId: 'run-active',
-      holdQueue: true,
+    // When threadStop is false and threadForceStop is true, use the dedicated force-stop RPC.
+    harness.store.setThreadDetail(firstThreadId, {
+      thread: { threadId: firstThreadId, projectId: 'proj-1', title: 'Prompt-only title', status: 'running' },
+      messages: [], turnItems: [], runtimeRequests: [], activeRunId: 'run-active',
+      contextUsage: { status: 'unknown' }, runIds: ['run-active'], lastSequence: 201, synchronized: true,
     });
+    await harness.backend.stopThread(firstThreadId, 'cmd-stop', 'run-active');
+    expect(forceStopCalls).toEqual([{ threadId: firstThreadId, runId: 'run-active' }]);
 
     // Strict feedback guard: omit feedback when supportsFeedback is false or decision !== 'decline'
     harness.store.setThreadDetail('th-1', {
@@ -2313,7 +3203,10 @@ describe('RpcBackend', () => {
               _tag: 'Chunk',
               requestId: frame.id,
               values: [
-                { kind: 'snapshot', snapshotSequence: 300, projection: { thread: { id: 'th-rej', status: 'idle' }, messages: [{ id: 'm1', role: 'assistant', text: 'Recovered ok', streaming: false }] } },
+                { kind: 'snapshot', snapshotSequence: 300, projection: {
+                  thread: { id: (frame.payload as { threadId: string }).threadId, status: 'idle' },
+                  messages: [{ id: 'm1', role: 'assistant', text: 'Recovered ok', streaming: false }],
+                } },
                 { kind: 'synchronized' },
               ],
             });
@@ -2356,6 +3249,7 @@ describe('RpcBackend', () => {
     const sub3Events: Array<{ type: string }> = [];
     await harness.backend.openThread('th-clean', ev => sub3Events.push({ type: ev.type }));
     await flushMicrotasks();
+    expect(sub3Events.some(e => e.type === 'thread.detail')).toBe(true);
     harness.sockets[0]!.close();
     await flushMicrotasks();
     expect(sub3Events.some(e => e.type === 'error')).toBe(false);

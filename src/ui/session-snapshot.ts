@@ -1,6 +1,7 @@
 import type { ModelSelection } from '../t3/cli';
 import { isContextMode, normalizeVaultPath, type ContextMode } from '../context/context-pack';
 
+export const NEW_SESSION_KEY = '__new__';
 export const SESSION_SNAPSHOT_VERSION = 1 as const;
 export const MAX_SNAPSHOT_TABS = 8;
 export const MAX_SNAPSHOT_DRAFT_CHARS = 200_000;
@@ -42,6 +43,25 @@ export interface PersistedTabSnapshot {
   selection?: ModelSelection;
   extraOptions?: Record<string, string | boolean>;
   selectionExplicit?: boolean;
+  draftHint?: PersistedDraftHint;
+  stashedDrafts?: Record<string, PersistedStashedDraft>;
+}
+
+export interface PersistedDraftHint {
+  key: string;
+  title: string;
+}
+
+export interface PersistedStashedDraft {
+  draft: string;
+  notes: Array<{ path: string }>;
+  anchoredRefs?: Array<{ path: string; kind: 'section' | 'block'; anchor: string }>;
+  includeCurrentNote?: boolean;
+  contextMode?: ContextMode;
+  relationDepth?: 1 | 2;
+  excludedContextPaths?: string[];
+  knowledgeBinding?: PersistedTabSnapshot['knowledgeBinding'];
+  contextOrigin?: 'global-default' | 'restored' | 'manual';
 }
 
 export interface SessionSnapshot {
@@ -131,14 +151,97 @@ function sanitizeAnchoredRefs(raw: unknown): PersistedTabSnapshot['anchoredRefs'
   return rows.length > 0 ? rows : undefined;
 }
 
+function sanitizeDraft(value: unknown, limit: number): string {
+  if (typeof value !== 'string') return '';
+  if (!Number.isFinite(limit) || value.length <= limit) return value;
+  return Array.from(value).slice(0, Math.max(0, limit)).join('');
+}
+
+function sanitizeHintTitle(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const title = raw.trim();
+  if (!title || Array.from(title).length > 240) return undefined;
+  if ([...title].some(ch => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+  })) return undefined;
+  return title;
+}
+
+function sanitizeKnowledgeBinding(raw: unknown): PersistedTabSnapshot['knowledgeBinding'] {
+  if (!isRecord(raw)) return undefined;
+  const bindingMode = raw.mode;
+  const bindingNotePath = normalizeVaultPath(raw.notePath);
+  const bindingProjectEntryPath = normalizeVaultPath(raw.projectEntryPath);
+  if (bindingMode !== 'pinned' && bindingMode !== 'follow' && bindingMode !== 'none') return undefined;
+  const projectId = sanitizeBoundedIdentity(raw.projectId);
+  return {
+    mode: bindingMode,
+    ...(bindingNotePath ? { notePath: bindingNotePath } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(bindingProjectEntryPath ? { projectEntryPath: bindingProjectEntryPath } : {}),
+  };
+}
+
+function sanitizeStashedDrafts(
+  rawStashes: unknown,
+  maxDraftChars: number,
+): Record<string, PersistedStashedDraft> {
+  if (!isRecord(rawStashes)) return {};
+  const entries: Array<[string, PersistedStashedDraft]> = [];
+  for (const [key, value] of Object.entries(rawStashes)) {
+    if (!isRecord(value) || FORBIDDEN_KEYS.has(key) || (key !== NEW_SESSION_KEY && !ID_PATTERN.test(key))) continue;
+    const rawNotes: unknown = value.notes;
+    const notes = sanitizeNotePaths(Array.isArray(rawNotes)
+      ? (rawNotes as unknown[]).map(note => isRecord(note) && typeof note.path === 'string' ? note.path : note)
+      : rawNotes);
+    const refs = sanitizeAnchoredRefs(value.anchoredRefs);
+    const includeCurrentNote = typeof value.includeCurrentNote === 'boolean'
+      ? value.includeCurrentNote
+      : undefined;
+    const contextMode = isContextMode(value.contextMode) ? value.contextMode : undefined;
+    const relationDepth = value.relationDepth === 1 || value.relationDepth === 2 ? value.relationDepth : undefined;
+    const excludedContextPaths = sanitizeNotePaths(value.excludedContextPaths);
+    const knowledgeBinding = sanitizeKnowledgeBinding(value.knowledgeBinding);
+    const contextOrigin = value.contextOrigin === 'global-default'
+      || value.contextOrigin === 'restored'
+      || value.contextOrigin === 'manual'
+      ? value.contextOrigin
+      : undefined;
+    entries.push([key, {
+      draft: sanitizeDraft(value.draft, maxDraftChars),
+      notes: notes.map(path => ({ path })),
+      ...(refs ? { anchoredRefs: refs } : {}),
+      ...(includeCurrentNote !== undefined ? { includeCurrentNote } : {}),
+      ...(contextMode ? { contextMode } : {}),
+      ...(relationDepth ? { relationDepth } : {}),
+      ...(excludedContextPaths.length > 0 ? { excludedContextPaths } : {}),
+      ...(knowledgeBinding ? { knowledgeBinding } : {}),
+      ...(contextOrigin ? { contextOrigin } : {}),
+    }]);
+  }
+  // Object and Map insertion order both track recency when a parked draft is re-stashed.
+  const stashedDrafts: Record<string, PersistedStashedDraft> = {};
+  for (const [key, draft] of entries.slice(-MAX_SNAPSHOT_TABS)) stashedDrafts[key] = draft;
+  return stashedDrafts;
+}
+
+function sanitizeDraftHint(
+  raw: unknown,
+  stashedDrafts: Record<string, PersistedStashedDraft>,
+): PersistedDraftHint | undefined {
+  if (!isRecord(raw)) return undefined;
+  const key = typeof raw.key === 'string' ? raw.key : '';
+  const title = sanitizeHintTitle(raw.title);
+  if (!title || !key || (key !== NEW_SESSION_KEY && !ID_PATTERN.test(key))
+    || !Object.hasOwn(stashedDrafts, key)) return undefined;
+  return { key, title };
+}
+
 function sanitizeTab(raw: unknown, maxDraftChars: number): PersistedTabSnapshot | undefined {
   if (!isRecord(raw)) return undefined;
   const threadId = cleanString(raw.threadId, ID_PATTERN);
-  const draft = typeof raw.draft === 'string'
-    ? (Number.isFinite(maxDraftChars)
-      ? Array.from(raw.draft).slice(0, Math.max(0, Math.floor(maxDraftChars))).join('')
-      : raw.draft)
-    : '';
+  const draft = sanitizeDraft(raw.draft, maxDraftChars);
   const selection = sanitizeSelection(raw.selection);
   const extraOptions = sanitizeExtraOptions(raw.extraOptions);
   const excludedContextPaths = sanitizeNotePaths(raw.excludedContextPaths);
@@ -146,29 +249,18 @@ function sanitizeTab(raw: unknown, maxDraftChars: number): PersistedTabSnapshot 
   const includeCurrentNote = typeof raw.includeCurrentNote === 'boolean'
     ? raw.includeCurrentNote
     : contextMode ? contextMode === 'active' || contextMode === 'related' : undefined;
-  const bindingRaw = isRecord(raw.knowledgeBinding) ? raw.knowledgeBinding : undefined;
-  const bindingMode = bindingRaw?.mode;
   const anchoredRefs = sanitizeAnchoredRefs(raw.anchoredRefs);
-  const bindingNotePath = normalizeVaultPath(bindingRaw?.notePath);
-  const bindingProjectEntryPath = normalizeVaultPath(bindingRaw?.projectEntryPath);
-  const knowledgeBinding: PersistedTabSnapshot['knowledgeBinding'] = bindingRaw
-    && (bindingMode === 'pinned' || bindingMode === 'follow' || bindingMode === 'none')
-    ? {
-        mode: bindingMode,
-        ...(bindingNotePath ? { notePath: bindingNotePath } : {}),
-        ...(() => {
-          const projectId = sanitizeBoundedIdentity(bindingRaw.projectId);
-          return projectId ? { projectId } : {};
-        })(),
-        ...(bindingProjectEntryPath ? { projectEntryPath: bindingProjectEntryPath } : {}),
-      }
-    : undefined;
+  const stashedDrafts = sanitizeStashedDrafts(raw.stashedDrafts, maxDraftChars);
+  const draftHint = sanitizeDraftHint(raw.draftHint, stashedDrafts);
+  const knowledgeBinding = sanitizeKnowledgeBinding(raw.knowledgeBinding);
   const tab: PersistedTabSnapshot = {
     ...(threadId ? { threadId } : {}),
     draft,
     notePaths: sanitizeNotePaths(raw.notePaths),
     ...(excludedContextPaths.length > 0 ? { excludedContextPaths } : {}),
     ...(anchoredRefs ? { anchoredRefs } : {}),
+    ...(Object.keys(stashedDrafts).length > 0 ? { stashedDrafts } : {}),
+    ...(draftHint ? { draftHint } : {}),
     ...(includeCurrentNote !== undefined ? { includeCurrentNote } : {}),
     ...(contextMode ? { contextMode } : {}),
     ...(raw.relationDepth === 1 || raw.relationDepth === 2 ? { relationDepth: raw.relationDepth } : {}),

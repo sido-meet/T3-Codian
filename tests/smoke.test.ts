@@ -280,3 +280,50 @@ it('flushes view snapshots under the previous project before applying backend se
   expect(Object.keys(saved.sessionSnapshots as object)).toContain('/vault::old-proj');
   expect(saved.serverUrl).toBe('http://127.0.0.1:3774');
 });
+
+it('keeps a queued settings change when pairing adopts a server origin', async () => {
+  const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+  await plugin.onload();
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+  const saveSpy = vi.spyOn(plugin, 'saveData').mockImplementation(async () => { await saveGate; });
+
+  const pendingSettings = plugin.updateSettings({ model: 'concurrent-model' });
+  const pendingAdopt = plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+  releaseSave();
+  await Promise.all([pendingSettings, pendingAdopt]);
+
+  expect(plugin.settings.model).toBe('concurrent-model');
+  expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+  expect(saveSpy).toHaveBeenCalled();
+});
+
+it('flushes the open view snapshot under the previous server before adopting a paired origin', async () => {
+  const plugin = new ObsidianT3CodePlugin(new App(), manifest);
+  await plugin.onload();
+  const saveSpy = vi.spyOn(plugin, 'saveData').mockResolvedValue(undefined);
+  const view = getRegisteredViews(plugin)[0]!.factory({}) as unknown as {
+    captureSessionSnapshot: () => unknown;
+  };
+  const oldSnapshot = {
+    version: 1,
+    key: '/vault::https://old.example.test/proj',
+    updatedAt: 1,
+    activeIndex: 0,
+    tabs: [{ draft: 'latest local draft', notePaths: [] }],
+  };
+  const capture = vi.fn(() => oldSnapshot);
+  view.captureSessionSnapshot = capture;
+  const workspace = plugin.app.workspace as unknown as { getLeavesOfType: (type: string) => unknown[] };
+  workspace.getLeavesOfType = () => [{ view }];
+
+  await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(plugin.getSessionSnapshot('/vault::https://old.example.test/proj')?.tabs[0]?.draft).toBe('latest local draft');
+  const saved = saveSpy.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+  expect(Object.keys(saved.sessionSnapshots as object)).toContain('/vault::https://old.example.test/proj');
+
+  await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+  expect(capture).toHaveBeenCalledTimes(1);
+});

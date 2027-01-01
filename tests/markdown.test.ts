@@ -3,6 +3,7 @@ import { App, Component, MarkdownRenderer } from 'obsidian';
 import {
   MAX_RICH_MARKDOWN_CHARS,
   hardenRenderedMarkdown,
+  renderedPlainText,
   renderSafeMarkdown,
   sanitizeMarkdownForInsertion,
   sanitizeUntrustedMarkdown,
@@ -76,6 +77,24 @@ class MiniDoc {
 }
 
 describe('safe native markdown sanitization & rendering', () => {
+  it('copies rendered heading, list and link labels while excluding renderer controls', () => {
+    const body = new MiniDoc().createElement('div');
+    const button = body.appendChild(body.ownerDocument.createElement('button'));
+    const control = button as unknown as HTMLButtonElement;
+    control.hidden = false;
+    Object.defineProperty(body, 'innerText', {
+      get: () => ['标题', '', '项目', '说明', '', 'const value = 1;', ...(control.hidden ? [] : ['Copy code'])].join('\n'),
+    });
+    expect(renderedPlainText(body as unknown as HTMLElement)).toBe('标题\n\n项目\n说明\n\nconst value = 1;');
+    expect(control.hidden).toBe(false);
+  });
+
+  it('preserves code literals, underscores, Windows paths, and balanced URLs in a plain fallback', () => {
+    const body = new MiniDoc().createElement('div');
+    body.textContent = '    user_id = a * b\n\n~/work_dir/C:\\temp\\file.ts\nhttps://example.com/A_(B)\n';
+    expect(renderedPlainText(body as unknown as HTMLElement)).toBe(body.textContent);
+  });
+
   it('rewrites executable/plugin fences to text while keeping passive code fences, math, and unclosed fences', () => {
     const input = [
       '# Heading',
@@ -163,6 +182,45 @@ describe('safe native markdown sanitization & rendering', () => {
     expect(goodLink.getAttribute('rel')).toBe('noopener noreferrer');
     expect(badLink.getAttribute('href')).toBeNull();
     expect(badLink.classList.contains('is-blocked-link')).toBe(true);
+  });
+
+  it('keeps renderer-generated internal and footnote links usable while blocking unsafe internal hrefs', () => {
+    const doc = new MiniDoc();
+    const root = doc.createElement('div');
+    const wiki = doc.createElement('a');
+    wiki.className = 'internal-link';
+    wiki.setAttribute('href', 'Projects/Plan#Summary');
+    const wikiSpace = doc.createElement('a');
+    wikiSpace.className = 'internal-link';
+    wikiSpace.setAttribute('href', 'Projects/My Plan#Summary');
+    const footnote = doc.createElement('a');
+    footnote.setAttribute('href', '#fn-1');
+    const backref = doc.createElement('a');
+    backref.className = 'footnote-backref';
+    backref.setAttribute('href', '#fnref-1');
+    const badInternal = doc.createElement('a');
+    badInternal.className = 'internal-link';
+    badInternal.setAttribute('href', 'javascript:alert(1)');
+    const protocolRelative = doc.createElement('a');
+    protocolRelative.className = 'internal-link';
+    protocolRelative.setAttribute('href', '//evil.example/x');
+    root.appendChild(wiki);
+    root.appendChild(wikiSpace);
+    root.appendChild(footnote);
+    root.appendChild(backref);
+    root.appendChild(badInternal);
+    root.appendChild(protocolRelative);
+
+    hardenRenderedMarkdown(root as unknown as HTMLElement);
+
+    expect(wiki.getAttribute('href')).toBe('Projects/Plan#Summary');
+    expect(wiki.getAttribute('target')).toBeNull();
+    expect(wikiSpace.getAttribute('href')).toBe('Projects/My Plan#Summary');
+    expect(footnote.getAttribute('href')).toBe('#fn-1');
+    expect(backref.getAttribute('href')).toBe('#fnref-1');
+    expect(badInternal.getAttribute('href')).toBeNull();
+    expect(badInternal.classList.contains('is-blocked-link')).toBe(true);
+    expect(protocolRelative.getAttribute('href')).toBeNull();
   });
 
   it('renders via MarkdownRenderer safely and falls back to inert plain text on oversize or renderer failure', async () => {
@@ -307,6 +365,25 @@ describe('safe markdown insertion sanitization (BL-007 / SEC-1)', () => {
       inertFallback: false,
     });
     expectIdempotent(benign);
+  });
+
+  it('preserves safe https and mailto autolinks instead of escaping them', () => {
+    const raw = 'See <https://example.com/a?b=1> and <mailto:help@example.com>.';
+    expect(insert(raw)).toEqual({ text: raw, neutralizedCount: 0, inertFallback: false });
+    expect(sanitizeUntrustedMarkdown(raw)).toEqual({ markdown: raw, inertFallback: false });
+
+    const unsafe = insert('Bad <javascript:alert(1)> and <https://example.com/a b>.');
+    expect(unsafe.text).not.toContain('<javascript:');
+    expect(unsafe.text).not.toContain('<https://example.com/a b>');
+    expect(unsafe.neutralizedCount).toBe(2);
+  });
+
+  it('normalizes uppercase passive code fence languages without false neutralization', () => {
+    const raw = '```JSON\n{"ok":true}\n```';
+    const expected = '```json\n{"ok":true}\n```';
+    expect(insert(raw)).toEqual({ text: expected, neutralizedCount: 0, inertFallback: false });
+    expect(sanitizeUntrustedMarkdown(raw)).toEqual({ markdown: expected, inertFallback: false });
+    expectIdempotent(raw);
   });
 
   it('neutralizes wiki embeds and all image forms with exact markers and counts', () => {
@@ -507,7 +584,7 @@ describe('safe markdown insertion sanitization (BL-007 / SEC-1)', () => {
       ['```ts\nconst a = 1;\n```', '```ts\nconst a = 1;\n```', 0],
       ['```text\nconst a = 1;\n```', '```text\nconst a = 1;\n```', 0],
       ['```ts  \nconst a = 1;\n```', '```ts\nconst a = 1;\n```', 0],
-      ['```TS\nx\n```', '```text\nx\n```', 1],
+      ['```TS\nx\n```', '```ts\nx\n```', 0],
       ['```ts title="x"\nx\n```', '```text\nx\n```', 1],
       ['~~~mermaid\ngraph TD\n~~~', '~~~text\ngraph TD\n~~~', 1],
       ['```ts\nconst x = 1;', '```ts\nconst x = 1;\n```', 1],
@@ -563,6 +640,57 @@ describe('safe markdown insertion sanitization (BL-007 / SEC-1)', () => {
     expectIdempotent(list);
     expectIdempotent(benign);
     expectIdempotent(escapedFence);
+  });
+
+  it('treats sibling list items and blockquotes outside a list-opened fence as prose', () => {
+    const raw = [
+      '- ```ts',
+      '- <details open ontoggle="alert(1)">x</details>',
+      '> <a href="obsidian://open?vault=x">open</a>',
+      '  ```',
+    ].join('\n');
+    const out = expectIdempotent(raw);
+    expect(out.neutralizedCount).toBeGreaterThanOrEqual(4);
+    expect(out.text).toContain('&lt;details');
+    expect(out.text).toContain('&lt;a href="obsidian://open?vault=x">');
+    expect(out.text).not.toContain('<details');
+    expect(out.text).not.toContain('<a href');
+    const rendered = sanitizeUntrustedMarkdown(raw).markdown;
+    expect(rendered).not.toContain('<details');
+    expect(rendered).not.toContain('<a href');
+  });
+
+  it('stops inline code spans at Markdown block boundaries so later embeds are neutralized', () => {
+    const raw = [
+      '`open',
+      '- ![[Secret]]',
+      '> ![alt](https://evil.example/x.png)',
+      '# <script>alert(1)</script>',
+      '`',
+    ].join('\n');
+    const out = expectIdempotent(raw);
+    expect(out.text).toContain('(blocked embed: Secret)');
+    expect(out.text).not.toContain('![[Secret]]');
+    expect(out.text).not.toContain('![alt]');
+    expect(out.text).toContain('&lt;script>');
+    const rendered = sanitizeUntrustedMarkdown(raw).markdown;
+    expect(rendered).not.toContain('![[Secret]]');
+    expect(rendered).not.toContain('<script>');
+  });
+
+  it('preserves safe inline link titles', () => {
+    const raw = 'See [docs](https://example.com/guide "Read the guide") and [note](https://example.com/x \'Title\').';
+    expect(insert(raw)).toEqual({ text: raw, neutralizedCount: 0, inertFallback: false });
+    expect(sanitizeUntrustedMarkdown(raw)).toEqual({ markdown: raw, inertFallback: false });
+    expectIdempotent(raw);
+  });
+
+  it('accepts safe angle-wrapped link destinations containing spaces', () => {
+    const raw = 'See [file](<https://example.com/my file.pdf>) and [ref]\n\n[ref]: <https://example.com/other file.pdf>';
+    const expected = 'See [file](https://example.com/my%20file.pdf) and [ref]\n\n[ref]: https://example.com/other%20file.pdf';
+    expect(insert(raw)).toEqual({ text: expected, neutralizedCount: 0, inertFallback: false });
+    expect(sanitizeUntrustedMarkdown(raw)).toEqual({ markdown: expected, inertFallback: false });
+    expectIdempotent(raw);
   });
 
   it('tightens inline math so currency text does not shield embeds, images, or HTML', () => {

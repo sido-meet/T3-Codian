@@ -19,9 +19,10 @@ export interface HistoryReplyItem {
 /** Collapses whitespace into a compact single-line excerpt for list rows. */
 export function buildReplyExcerpt(text: string, maxChars = MAX_EXCERPT_CHARS): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  if (flat.length <= maxChars) return flat;
+  const chars = Array.from(flat);
+  if (chars.length <= maxChars) return flat;
   const limit = Math.max(0, maxChars - 1);
-  return `${flat.slice(0, limit).trimEnd()}…`;
+  return `${chars.slice(0, limit).join('').trimEnd()}…`;
 }
 
 function threadTimestamp(thread: CliThread): number {
@@ -49,11 +50,23 @@ export function collectHistoryReplies(
       if (items.length >= MAX_HISTORY_REPLIES) return items;
       const message = messages[i];
       if (message.role !== 'assistant') continue;
-      if (message.streaming) continue;
-      const text = message.text;
-      if (!text.trim()) continue;
+      const parts: string[] = [];
+      let id = '';
+      let streaming = false;
+      while (i >= 0 && messages[i].role === 'assistant') {
+        const part = messages[i];
+        if (part.streaming) streaming = true;
+        if (part.text.trim()) {
+          parts.unshift(part.text);
+          if (!id) id = part.id;
+        }
+        i--;
+      }
+      i++;
+      if (streaming || parts.length === 0) continue;
+      const text = parts.join('\n\n');
       items.push({
-        id: `${thread.threadId}:${message.id}`,
+        id: `${thread.threadId}:${id}`,
         threadId: thread.threadId,
         threadTitle: thread.title || thread.threadId,
         ...(thread.providerInstanceId ? { provider: thread.providerInstanceId } : {}),
@@ -61,7 +74,7 @@ export function collectHistoryReplies(
         ...(thread.updatedAt ? { updatedAt: thread.updatedAt } : {}),
         text,
         excerpt: buildReplyExcerpt(text),
-        charCount: text.length,
+        charCount: Array.from(text).length,
       });
     }
   }
@@ -70,11 +83,12 @@ export function collectHistoryReplies(
 
 /** Case-insensitive multi-token filter across reply body, thread title, provider and model. */
 export function filterHistoryReplies(items: readonly HistoryReplyItem[], query: string): HistoryReplyItem[] {
-  const normalized = query.trim().toLowerCase();
+  const normalize = (value: string): string => value.normalize('NFKC').toLowerCase();
+  const normalized = normalize(query.trim());
   if (!normalized) return [...items];
   const tokens = normalized.split(/\s+/);
   return items.filter(item => {
-    const haystack = [item.threadTitle, item.text, item.provider ?? '', item.model ?? ''].join(' ').toLowerCase();
+    const haystack = normalize([item.threadTitle, item.text, item.provider ?? '', item.model ?? ''].join(' '));
     return tokens.every(token => haystack.includes(token));
   });
 }

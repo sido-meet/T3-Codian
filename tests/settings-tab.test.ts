@@ -93,4 +93,141 @@ describe('SettingsTab RPC-only bridge', () => {
     expect(pairSpy).not.toHaveBeenCalled();
     expect(MockNotice.messages.at(-1)).toContain('HTTPS');
   });
+
+  it('keeps the adopted remote origin in the form after a failed pairing so saving cannot revert it', async () => {
+    const { plugin, tab } = setupTab();
+    vi.spyOn(plugin, 'pairWithCode').mockImplementation(async () => {
+      await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+      throw new Error('配对码无效或已过期。');
+    });
+    tab.display();
+    const urlSetting = MockSetting.records.find(record => record.name.includes('T3 服务地址'))!;
+    const pairingSetting = MockSetting.records.find(record => record.name.includes('配对码'))!;
+    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
+    pairingSetting.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443/pair#token=one-time');
+    await pairingSetting.buttons[0]!.triggerClick();
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(urlSetting.textInputs[0]!.value).toBe('https://host.tailnet.ts.net:8443');
+    expect(MockNotice.messages.at(-1)).toContain('配对码无效');
+
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+  });
+
+  it('keeps unrelated unsaved settings edits when pairing succeeds', async () => {
+    const { plugin, tab } = setupTab();
+    vi.spyOn(plugin, 'pairWithCode').mockImplementation(async () => {
+      await plugin.adoptPairedServer('https://host.tailnet.ts.net:8443');
+      return { mode: 'rpc' };
+    });
+    tab.display();
+    const modelSetting = MockSetting.records.find(record => record.name === '默认模型')!;
+    const pairingSetting = MockSetting.records.find(record => record.name.includes('配对码'))!;
+    modelSetting.textInputs[0]!.triggerChange('minimax-cn/MiniMax-M3.1-Flash');
+    pairingSetting.textInputs[0]!.triggerChange('https://host.tailnet.ts.net:8443/pair#token=one-time');
+    await pairingSetting.buttons[0]!.triggerClick();
+
+    const modelFields = MockSetting.records.filter(record => record.name === '默认模型');
+    expect(modelFields).toHaveLength(1);
+    expect(modelFields[0]!.textInputs[0]!.value).toBe('minimax-cn/MiniMax-M3.1-Flash');
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(MockNotice.messages.at(-1)).toBe('配对成功，已保存远程服务地址并连接 T3 Code。');
+  });
+
+  it('pairs a one-time code against the server address entered in the form', async () => {
+    const { plugin, tab } = setupTab();
+    let pairedOrigin = '';
+    vi.spyOn(plugin, 'pairWithCode').mockImplementation(async () => {
+      pairedOrigin = plugin.settings.serverUrl;
+      return { mode: 'rpc' };
+    });
+    tab.display();
+    const urlSetting = MockSetting.records.find(record => record.name.includes('T3 服务地址'))!;
+    const pairingSetting = MockSetting.records.find(record => record.name.includes('配对码'))!;
+    urlSetting.textInputs[0]!.triggerChange(' https://host.tailnet.ts.net:8443/ ');
+    pairingSetting.textInputs[0]!.triggerChange('12charpaircode');
+    await pairingSetting.buttons[0]!.triggerClick();
+
+    expect(pairedOrigin).toBe('https://host.tailnet.ts.net:8443');
+    expect(plugin.settings.serverUrl).toBe('https://host.tailnet.ts.net:8443');
+    expect(urlSetting.textInputs[0]!.value).toBe('https://host.tailnet.ts.net:8443');
+  });
+
+  it('rejects an empty or malformed default provider and model with a clear notice', async () => {
+    const { plugin, tab, saveDataSpy } = setupTab();
+    tab.display();
+    const providerSetting = MockSetting.records.find(record => record.name.includes('Provider'))!;
+    const modelSetting = MockSetting.records.find(record => record.name === '默认模型')!;
+    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
+
+    modelSetting.textInputs[0]!.triggerChange('   ');
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(saveDataSpy).not.toHaveBeenCalled();
+    expect(MockNotice.messages.at(-1)).toContain('默认模型');
+
+    modelSetting.textInputs[0]!.triggerChange('bad model');
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(saveDataSpy).not.toHaveBeenCalled();
+    expect(MockNotice.messages.at(-1)).toContain('默认模型');
+
+    providerSetting.textInputs[0]!.triggerChange('');
+    modelSetting.textInputs[0]!.triggerChange('gpt-5.4');
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(saveDataSpy).not.toHaveBeenCalled();
+    expect(MockNotice.messages.at(-1)).toContain('Provider');
+    expect(plugin.settings.model).toBe('gpt-6-astra');
+  });
+
+  it('rejects malformed local model preset lines with their line numbers', async () => {
+    const { plugin, tab, saveDataSpy } = setupTab({
+      modelPresets: 'codex | gpt-5.4\nbroken line\nclaude | sonnet | bad option',
+    });
+    tab.display();
+    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
+    await saveSetting.buttons[0]!.triggerClick();
+    expect(saveDataSpy).not.toHaveBeenCalled();
+    expect(plugin.settings.modelPresets).toBe('codex | gpt-5.4\nbroken line\nclaude | sonnet | bad option');
+    expect(MockNotice.messages.at(-1)).toContain('第 2、3 行');
+  });
+
+  it('saves provider-owned model identifiers that contain an at-sign', async () => {
+    const { plugin, tab, saveDataSpy } = setupTab({
+      modelPresets: 'codex | vendor/model@2026.12',
+    });
+    tab.display();
+    const modelSetting = MockSetting.records.find(record => record.name === '默认模型')!;
+    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
+    modelSetting.textInputs[0]!.triggerChange('vendor/model@2026.12');
+    await saveSetting.buttons[0]!.triggerClick();
+
+    expect(saveDataSpy).toHaveBeenCalledTimes(1);
+    expect(plugin.settings.model).toBe('vendor/model@2026.12');
+    expect(MockNotice.messages.at(-1)).toBe('T3-Codian 设置已保存。');
+  });
+
+  it('shows the normalized values that were actually saved in the form', async () => {
+    const { plugin, tab } = setupTab();
+    tab.display();
+    const urlSetting = MockSetting.records.find(record => record.name.includes('T3 服务地址'))!;
+    const cliSetting = MockSetting.records.find(record => record.name === 'T3 CLI 路径')!;
+    const providerSetting = MockSetting.records.find(record => record.name.includes('Provider'))!;
+    const modelSetting = MockSetting.records.find(record => record.name === '默认模型')!;
+    const saveSetting = MockSetting.records.find(record => record.buttons.some(button => button.text === '保存设置'))!;
+    urlSetting.textInputs[0]!.triggerChange('  https://host.tailnet.ts.net:8443/ ');
+    cliSetting.textInputs[0]!.triggerChange('  /opt/t3  ');
+    providerSetting.textInputs[0]!.triggerChange('  codex  ');
+    modelSetting.textInputs[0]!.triggerChange('  gpt-5.4  ');
+    await saveSetting.buttons[0]!.triggerClick();
+
+    expect(plugin.settings).toMatchObject({
+      serverUrl: 'https://host.tailnet.ts.net:8443',
+      cliPath: '/opt/t3',
+      provider: 'codex',
+      model: 'gpt-5.4',
+    });
+    expect(urlSetting.textInputs[0]!.value).toBe('https://host.tailnet.ts.net:8443');
+    expect(cliSetting.textInputs[0]!.value).toBe('/opt/t3');
+    expect(providerSetting.textInputs[0]!.value).toBe('codex');
+    expect(modelSetting.textInputs[0]!.value).toBe('gpt-5.4');
+  });
 });

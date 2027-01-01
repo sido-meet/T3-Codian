@@ -28,6 +28,7 @@ function createRaceHarness(remote = false) {
     getProviders: vi.fn(async () => []),
     listThreads: vi.fn(async () => [{ threadId: 'current', title: 'Current', status: 'idle' }]),
     sendMessage: vi.fn<RpcBackend['sendMessage']>().mockResolvedValue({ threadId: 'th' }),
+    manageThread: vi.fn<RpcBackend['manageThread']>().mockResolvedValue(undefined),
     inspectPendingWrite: vi.fn<RpcBackend['inspectPendingWrite']>(),
     getPendingThreadIdForCommand: vi.fn(() => 'th'),
   };
@@ -43,6 +44,54 @@ function createRaceHarness(remote = false) {
 }
 
 describe('T3BackendManager', () => {
+  it.each([
+    { dispatchMode: { type: 'start_immediately' }, deliveryIntent: 'auto' },
+    { dispatchMode: { type: 'steer_active', targetRunId: 'run' } },
+    { dispatchMode: { type: 'restart_active', targetRunId: 'run' } },
+    { dispatchMode: { type: 'queue_after_active' }, explicitQueue: true },
+  ] as const)('keeps delivery intent and run identity on uncertain retry for $dispatchMode.type', async delivery => {
+    const { manager, rpc } = createRaceHarness();
+    await manager.connect('/repo');
+    const input = { projectId: 'p', threadId: 'th', commandId: 'cmd', messageId: 'm', text: 'follow up',
+      expectedRunId: 'run', ...delivery };
+    rpc.sendMessage.mockRejectedValueOnce(new UncertainWriteError('lost'));
+    await expect(manager.sendMessage(input)).rejects.toThrow('lost');
+    rpc.inspectPendingWrite.mockResolvedValueOnce('thread-only');
+    await manager.retryPendingDispatch('cmd');
+    expect(rpc.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining(input));
+    await manager.dispose();
+  });
+
+  it('never recreates a missing existing thread while retrying a follow-up', async () => {
+    const { manager, rpc, store } = createRaceHarness();
+    await manager.connect('/repo');
+    rpc.sendMessage.mockRejectedValueOnce(new UncertainWriteError('lost'));
+    await expect(manager.sendMessage({
+      projectId: 'p', threadId: 'th', commandId: 'cmd', text: 'steer', expectedRunId: 'run',
+    })).rejects.toThrow('lost');
+    rpc.inspectPendingWrite.mockResolvedValueOnce('missing');
+    await expect(manager.retryPendingDispatch('cmd')).rejects.toThrow('会话');
+    expect(rpc.sendMessage).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().pendingDispatches.has('cmd')).toBe(false);
+    await manager.dispose();
+  });
+
+  it('reuses the command identity only for the same uncertain thread action and run', async () => {
+    const { manager, rpc } = createRaceHarness();
+    await manager.connect('/repo');
+    const thread = { projectId: 'p', threadId: 'th', status: 'idle', title: 'one', latestRunId: 'r1', pinned: false };
+    rpc.manageThread.mockRejectedValueOnce(new UncertainWriteError('lost'));
+    await expect(manager.manageThread(thread, { type: 'pin' })).rejects.toThrow('lost');
+    await manager.manageThread({ ...thread }, { type: 'pin' });
+    const command = rpc.manageThread.mock.calls[0][1];
+    expect(rpc.manageThread.mock.calls[1][1]).toBe(command);
+    rpc.manageThread.mockRejectedValueOnce(new UncertainWriteError('lost'));
+    await expect(manager.manageThread(thread, { type: 'settle' })).rejects.toThrow('lost');
+    await manager.manageThread({ ...thread, latestRunId: 'r2' }, { type: 'settle' });
+    expect(rpc.manageThread.mock.calls[3][1]).not.toBe(rpc.manageThread.mock.calls[2][1]);
+    await manager.dispose();
+  });
+
   it('never publishes a connected state when initial hydration fails', async () => {
     const { manager, rpc, store } = createRaceHarness();
     const phases: string[] = [];
@@ -51,6 +100,23 @@ describe('T3BackendManager', () => {
     await expect(manager.connect('/repo')).rejects.toThrow('config unavailable');
     expect(phases).not.toContain('connected-rpc');
     expect(store.getSnapshot().connectionPhase).toBe('disconnected');
+  });
+
+  it('R2 retains a live approval received while startup is waiting for provider configuration', async () => {
+    const { manager, rpc, store } = createRaceHarness();
+    let finish!: () => void;
+    rpc.getProviders.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+    const connecting = manager.connect('/repo');
+    await vi.waitFor(() => expect(rpc.listThreads).toHaveBeenCalledOnce());
+    const incoming = { threadId: 'current', title: '周会', status: 'waiting', pendingRequestCount: 1 };
+    store.setThreads([incoming]);
+    finish();
+    await connecting;
+    try {
+      expect(store.getSnapshot().threads[0]).toBe(incoming);
+    } finally {
+      await manager.dispose();
+    }
   });
 
   it('does not issue a thread refresh before the RPC connection is ready', async () => {

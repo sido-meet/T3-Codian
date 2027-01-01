@@ -4,6 +4,33 @@
 // the Issue #68-#77 UI interaction polish without adding dependencies. It
 // remains a hard build failure.
 export const MAX_BUNDLE_BYTES = 288 * 1024;
+export const BUNDLE_WARN_BYTES = Math.floor(MAX_BUNDLE_BYTES * 0.9);
+export const BUNDLE_ALERT_BYTES = Math.floor(MAX_BUNDLE_BYTES * 0.95);
+
+/**
+ * @param {number} sizeBytes
+ * @returns {'normal' | 'warn' | 'alert' | 'fail'}
+ */
+export function classifyBundleSize(sizeBytes) {
+  if (sizeBytes >= MAX_BUNDLE_BYTES) return 'fail';
+  if (sizeBytes >= BUNDLE_ALERT_BYTES) return 'alert';
+  if (sizeBytes >= BUNDLE_WARN_BYTES) return 'warn';
+  return 'normal';
+}
+
+/**
+ * Return the largest inputs for the main output in stable size order.
+ * @param {{ outputs?: Record<string, { inputs?: Record<string, { bytesInOutput?: number }> }> }} metafile
+ * @param {string} outputName
+ * @returns {Array<{ path: string, bytes: number }>}
+ */
+export function summarizeBundleInputs(metafile, outputName = 'main.js') {
+  const output = Object.entries(metafile.outputs ?? {})
+    .find(([path]) => path.endsWith(outputName))?.[1];
+  return Object.entries(output?.inputs ?? {})
+    .map(([path, input]) => ({ path, bytes: input.bytesInOutput ?? 0 }))
+    .sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
+}
 
 /**
  * Pure compliance policy for the built plugin bundle.

@@ -143,6 +143,68 @@ describe('protocol-v2 normalizers', () => {
     expect(parseV2Thread({})).toBeUndefined();
   });
 
+  it('keeps the latest run separate from an active run and derives unread from the server visit watermark', () => {
+    const shell = {
+      id: 'th-read', projectId: 'p', status: 'completed',
+      latestRunId: 'finished', activeRunId: null,
+      latestRunCompletedAt: '2026-12-30T02:00:00.000Z',
+      lastVisitedAt: '2026-12-30T01:59:59.999Z',
+    };
+    expect(parseV2Thread(shell)).toMatchObject({
+      latestRunId: 'finished', latestRunCompletedAt: shell.latestRunCompletedAt, unread: true,
+    });
+    for (const lastVisitedAt of [null, undefined, 'invalid', shell.latestRunCompletedAt, '2026-12-30T02:01:00Z']) {
+      expect(parseV2Thread({ ...shell, lastVisitedAt })?.unread).toBeFalsy();
+    }
+    for (const status of ['cancelled', 'interrupted']) {
+      expect(parseV2Thread({ ...shell, status })?.unread).toBeFalsy();
+    }
+    expect(parseV2Thread({ id: 'empty', latestRunCompletedAt: 'invalid' })?.latestRunCompletedAt).toBeUndefined();
+  });
+
+  it('does not keep expired snoozes or a stale settledAt active after reopening', () => {
+    const shell = { id: 'th-sleep', snoozedAt: '2025-01-01', settledOverride: 'active', settledAt: '2025-01-01' };
+    const future = new Date(Date.now() + 60_000).toISOString();
+    expect(parseV2Thread({ ...shell, snoozedUntil: future })).toMatchObject({
+      snoozed: true, snoozedUntil: future, settled: false,
+    });
+    for (const snoozedUntil of ['invalid', null, undefined, new Date(Date.now() - 60_000).toISOString()]) {
+      expect(parseV2Thread({ ...shell, snoozedUntil })?.snoozed).toBe(false);
+    }
+  });
+
+  it('keeps legacy snoozedAt projections visible as snoozed', () => {
+    const legacyDeadline = new Date(Date.now() + 60_000).toISOString();
+
+    expect(parseV2Thread({ id: 'legacy-snooze', snoozedAt: legacyDeadline })).toMatchObject({
+      snoozed: true,
+      snoozedUntil: legacyDeadline,
+    });
+  });
+
+  it('clears a previously projected snooze deadline when the server sends null', () => {
+    const deadline = new Date(Date.now() + 60_000).toISOString();
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 1,
+      projection: { thread: { id: 'th-clear-snooze', snoozedUntil: deadline, status: 'idle' }, messages: [] },
+    }, 'th-clear-snooze');
+
+    const updated = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 2,
+      event: {
+        id: 'clear-snooze',
+        type: 'thread.metadata-updated',
+        payload: { id: 'th-clear-snooze', snoozedUntil: null },
+      },
+    }, 'th-clear-snooze');
+
+    expect(updated.detail?.thread.snoozed).toBe(false);
+    expect(updated.detail?.thread.snoozedUntil).toBeUndefined();
+  });
+
   it('parses olderSettled cursor/counts, settledAt timestamps, and older-settled pages (#36)', () => {
     const parsed = parseShellSnapshot({
       snapshotSequence: 7,
@@ -744,6 +806,27 @@ describe('protocol-v2 normalizers', () => {
       maxTokens: 950000,
       source: 'providerTurn',
     });
+  });
+
+  it('keeps a late event from an older run from replacing the active run', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot', snapshotSequence: 1,
+      projection: { thread: { id: 'th-runs', status: 'idle' }, runs: [{ id: 'run-a', status: 'completed' }], messages: [], turnItems: [], runtimeRequests: [] },
+    }, 'th-runs');
+    reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: 2, event: { id: 'run-b-start', type: 'run.updated', payload: { id: 'run-b', status: 'running' } },
+    }, 'th-runs');
+    reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: 3, event: { id: 'run-a-stop', type: 'run.updated', payload: { id: 'run-a', status: 'interrupted' } },
+    }, 'th-runs');
+    reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: 4, event: { id: 'run-a-late', type: 'run.updated', payload: { id: 'run-a', status: 'running' } },
+    }, 'th-runs');
+
+    expect(acc.detail?.activeRunId).toBe('run-b');
+    expect(acc.detail?.latestRunId).toBe('run-b');
+    expect(acc.detail?.thread.status).toBe('running');
   });
 
   it('streams progressive assistant_message turn-item.updated deltas into messages and hydrates mid-turn snapshots', () => {
@@ -2025,6 +2108,91 @@ describe('live context usage projection', () => {
     };
   }
 
+  const undone = {
+    id: 'turn-undo', providerThreadId: 'pt-a', runAttemptId: 'attempt-2',
+    tokenUsage: { usedTokens: 970, updatedAt: '2026-12-29T09:02:00Z' },
+    turnTokenUsage: { inputTokens: 900, cachedInputTokens: 810, outputTokens: 70 },
+  };
+  const rewind = {
+    thread,
+    runs: [{ id: 'run-1', status: 'completed' }, { id: 'run-2', status: 'rolled_back' }],
+    attempts: [{ id: 'attempt-1', runId: 'run-1' }, { id: 'attempt-2', runId: 'run-2' }],
+    providerTurns: [{ ...firstTurn, runAttemptId: 'attempt-1' }, undone],
+    providerThreads: [{ id: 'pt-a', contextUsage: { usedTokens: 970 } }],
+  };
+
+  it('R2 rewind keeps prior usage and totals on the same provider thread', () => {
+    const { detail } = parseThreadSnapshot({ projection: rewind });
+    expect(detail.contextUsage).toMatchObject({
+      source: 'providerTurn', usedTokens: 120,
+      usageBreakdown: { latestTurn: { inputTokens: 100 }, session: { turns: 1, inputTokens: 100 } },
+    });
+    expect(detail.contextUsage.usageBreakdown?.session?.cachedInputTokens).toBeUndefined();
+  });
+
+  it('R2 rewind excludes delayed turn readings and accepts the next real turn', () => {
+    const send = stream({ ...rewind, runs: [{ id: 'run-2', status: 'running' }] });
+    expect(send('run.updated', { id: 'run-2', status: 'rolled_back' })?.usedTokens).toBe(120);
+    expect(send('provider-turn.updated', {
+      id: undone.id, providerThreadId: 'pt-a', tokenUsage: { usedTokens: 999, updatedAt: '2026-12-29T09:03:00Z' },
+    })?.usedTokens).toBe(120);
+    expect(send('provider-thread.updated', rewind.providerThreads[0]!)?.usedTokens).toBe(120);
+    const next = send('provider-turn.updated', {
+      id: 'turn-3', providerThreadId: 'pt-a', runAttemptId: 'attempt-3',
+      tokenUsage: { usedTokens: 130, updatedAt: '2026-12-29T09:04:00Z' },
+      turnTokenUsage: { inputTokens: 30, outputTokens: 10 },
+    });
+    expect(next).toMatchObject({ usedTokens: 130, usageBreakdown: { session: { inputTokens: 130, turns: 2 } } });
+  });
+
+  it('R2 rewind uses live run-attempt events when retries share a run', () => {
+    const send = stream({ ...rewind, runs: [], attempts: [] });
+    send('run.created', { id: 'run-2', status: 'running' });
+    send('run-attempt.created', { id: 'attempt-2', runId: 'run-2' });
+    send('run-attempt.updated', { id: 'attempt-2', status: 'superseded' });
+    expect(send('run.updated', { id: 'run-2', activeAttemptId: 'retry', status: 'rolled_back' })?.usedTokens).toBe(120);
+  });
+
+  it('R2 rewind skips an obsolete thread reading and recovers from the last retained compaction', () => {
+    const snapshot = {
+      ...rewind, providerTurns: [undone], attempts: [],
+      runs: [{ id: 'run-2', activeAttemptId: 'attempt-2', status: 'rolled_back' }],
+      turnItems: [{ id: 'compact', type: 'compaction', runId: 'run-1', afterTokenCount: 42 }],
+    };
+    expect(extractContextUsage(snapshot)).toMatchObject({ source: 'compaction', usedTokens: 42 });
+    expect(extractContextUsage({ ...snapshot, providerTurns: [firstTurn] })).toMatchObject({ usedTokens: 120 });
+  });
+
+  it('R2 rewind follows a late node association for a provider turn without an attempt id', () => {
+    const send = stream({ ...rewind, providerTurns: [firstTurn, { ...undone, nodeId: 'node', runAttemptId: null }] });
+    expect(send('node.updated', { id: 'node', runId: 'run-2' })?.usedTokens).toBe(120);
+  });
+
+  it('R2 rewind accepts a thread reading owned by the next run on the same provider', () => {
+    const send = stream({ ...rewind, providerTurns: [undone] });
+    expect(send('provider-thread.updated', { id: 'pt-a', contextUsage: { usedTokens: 970 } })?.status).toBe('unknown');
+    send('run.created', { id: 'run-3', ordinal: 3, status: 'running', providerThreadId: 'pt-a' });
+    expect(send('provider-thread.updated', { id: 'pt-a', lastRunOrdinal: 3, contextUsage: { usedTokens: 25 } })).toMatchObject({
+      source: 'providerThread', usedTokens: 25,
+    });
+  });
+
+  it('R2 rewind ignores a provider summary copied forward when the checkpoint resets lastRunOrdinal', () => {
+    const send = stream({
+      ...rewind,
+      runs: [
+        { id: 'run-1', providerThreadId: 'pt-a', ordinal: 1, status: 'completed' },
+        { id: 'run-2', providerThreadId: 'pt-a', ordinal: 2, status: 'completed' },
+      ],
+      providerTurns: [undone],
+      turnItems: [{ id: 'kept', runId: 'run-1', type: 'compaction', afterTokenCount: 42 }],
+    });
+    send('provider-thread.updated', { id: 'pt-a', lastRunOrdinal: 1 });
+    expect(send('run.updated', { id: 'run-2', status: 'rolled_back' })).toMatchObject({
+      source: 'compaction', usedTokens: 42,
+    });
+  });
+
   it('reprojects the active usage on thread.provider-switched without waiting for another turn', () => {
     const send = stream({ thread, providerTurns: [firstTurn, otherTurn] });
     const next = send('thread.provider-switched', { ...thread, activeProviderThreadId: 'pt-b' });
@@ -2156,5 +2324,927 @@ describe('live context usage projection', () => {
       status: 'available', usedTokens: 90, source: 'contextTransfer',
     });
     expect(send('context-transfer.updated', { ...transfer, status: 'failed' })).toStrictEqual({ status: 'unknown' });
+  });
+});
+
+describe('long conversation projection regressions', () => {
+  const baseThread = {
+    id: 'th-long',
+    projectId: 'p1',
+    title: '长对话',
+    modelSelection: { instanceId: 'codex', model: 'gpt-5' },
+    runtimeMode: 'approval-required',
+    interactionMode: 'default',
+    lastVisitedAt: '2026-12-30T01:00:00.000Z',
+    settledOverride: null,
+    settledAt: null,
+    archivedAt: null,
+  };
+
+  it('counts a real pending runtime request summary that has no status field', () => {
+    const snapshot = parseShellSnapshot({
+      snapshotSequence: 3,
+      projects: [],
+      threads: [
+        {
+          id: 'th-pending',
+          title: '等待审批',
+          status: 'waiting',
+          pendingRuntimeRequest: {
+            id: 'req-real',
+            kind: 'command',
+            createdAt: '2026-12-30T02:00:00.000Z',
+            blocking: true,
+          },
+        },
+        {
+          id: 'th-resolved',
+          title: '已处理',
+          status: 'completed',
+          pendingRuntimeRequest: { id: 'req-old', kind: 'command', status: 'resolved' },
+        },
+        {
+          id: 'th-cancelled',
+          title: '已取消',
+          status: 'cancelled',
+          pendingRuntimeRequest: { id: 'req-old-2', kind: 'command', status: 'cancelled' },
+        },
+      ],
+    });
+
+    expect(snapshot.threads.find(thread => thread.threadId === 'th-pending')?.pendingRequestCount).toBe(1);
+    expect(snapshot.threads.find(thread => thread.threadId === 'th-resolved')?.pendingRequestCount).toBeUndefined();
+    expect(snapshot.threads.find(thread => thread.threadId === 'th-cancelled')?.pendingRequestCount).toBeUndefined();
+  });
+
+  it('hydrates shell status, latest run completion, and unread state from a bounded projection snapshot', () => {
+    const running = parseThreadSnapshot({
+      snapshotSequence: 5,
+      projection: {
+        thread: { ...baseThread, id: 'th-running' },
+        runs: [
+          { id: 'run-1', status: 'completed', ordinal: 1, userMessageId: 'u1', completedAt: '2026-12-30T02:00:00.000Z' },
+          { id: 'run-2', status: 'running', ordinal: 2, userMessageId: 'u2', startedAt: '2026-12-30T03:00:00.000Z' },
+        ],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+      },
+    });
+    expect(running.detail.thread).toMatchObject({
+      status: 'running',
+      latestRunId: 'run-2',
+    });
+    expect(running.detail.thread.latestRunCompletedAt).toBeUndefined();
+    expect(running.detail.activeRunId).toBe('run-2');
+
+    const completed = parseThreadSnapshot({
+      snapshotSequence: 6,
+      projection: {
+        thread: { ...baseThread, id: 'th-completed' },
+        runs: [
+          { id: 'run-1', status: 'completed', ordinal: 1, userMessageId: 'u1', completedAt: '2026-12-30T02:00:00.000Z' },
+          { id: 'run-2', status: 'completed', ordinal: 2, userMessageId: 'u2', completedAt: '2026-12-30T03:00:00.000Z' },
+        ],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+      },
+    });
+    expect(completed.detail.thread).toMatchObject({
+      status: 'completed',
+      latestRunId: 'run-2',
+      latestRunCompletedAt: '2026-12-30T03:00:00.000Z',
+      unread: true,
+    });
+  });
+
+  it('selects the latest unheld and highest-ordinal active run when hydrating a snapshot', () => {
+    const held = parseThreadSnapshot({
+      snapshotSequence: 7,
+      projection: {
+        thread: { ...baseThread, id: 'th-held' },
+        runs: [
+          { id: 'run-done', status: 'completed', ordinal: 1, completedAt: '2026-12-30T02:00:00.000Z' },
+          { id: 'run-held', status: 'queued', ordinal: 2, queueHeld: true, userMessageId: 'u2' },
+        ],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+      },
+    });
+    expect(held.detail.activeRunId).toBeUndefined();
+    expect(held.detail.latestRunId).toBe('run-done');
+    expect(held.detail.thread.status).toBe('completed');
+
+    const overlapping = parseThreadSnapshot({
+      snapshotSequence: 8,
+      projection: {
+        thread: { ...baseThread, id: 'th-overlap' },
+        runs: [
+          { id: 'run-a', status: 'running', ordinal: 5 },
+          { id: 'run-b', status: 'starting', ordinal: 6 },
+          { id: 'run-c', status: 'queued', ordinal: 7 },
+        ],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+      },
+    });
+    expect(overlapping.detail.activeRunId).toBe('run-b');
+    expect(overlapping.detail.latestRunId).toBe('run-c');
+    expect(overlapping.detail.thread.status).toBe('queued');
+  });
+
+  it('keeps the running run active while a queued run is created and does not clear it on earlier completion', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 10,
+      projection: {
+        thread: { ...baseThread, id: 'th-queue' },
+        runs: [{ id: 'run-1', status: 'running', ordinal: 1, userMessageId: 'u1' }],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+      },
+    }, 'th-queue');
+
+    reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 11,
+      event: {
+        id: 'ev-queue',
+        type: 'run.created',
+        payload: { id: 'run-2', status: 'queued', ordinal: 2, userMessageId: 'u2' },
+      },
+    }, 'th-queue');
+    expect(acc.detail?.activeRunId).toBe('run-1');
+    expect(acc.detail?.latestRunId).toBe('run-2');
+    expect(acc.detail?.thread.status).toBe('queued');
+
+    reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 12,
+      event: {
+        id: 'ev-finish',
+        type: 'run.updated',
+        payload: { id: 'run-1', status: 'completed', ordinal: 1, userMessageId: 'u1', completedAt: '2026-12-30T03:00:00.000Z' },
+      },
+    }, 'th-queue');
+    expect(acc.detail?.activeRunId).toBeUndefined();
+    expect(acc.detail?.latestRunId).toBe('run-2');
+    expect(acc.detail?.thread.status).toBe('queued');
+  });
+
+  it('keeps derived running status and latest run when a thread metadata event arrives', () => {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 20,
+      projection: {
+        thread: { ...baseThread, id: 'th-rename' },
+        runs: [{ id: 'run-live', status: 'running', ordinal: 4, userMessageId: 'u-live' }],
+        messages: [],
+        turnItems: [],
+        runtimeRequests: [],
+      },
+    }, 'th-rename');
+    expect(acc.detail?.thread.status).toBe('running');
+
+    const renamed = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 21,
+      event: {
+        id: 'ev-rename',
+        type: 'thread.metadata-updated',
+        payload: { ...baseThread, id: 'th-rename', title: '重命名后的会话' },
+      },
+    }, 'th-rename');
+    expect(renamed.detail?.thread).toMatchObject({
+      title: '重命名后的会话',
+      status: 'running',
+      latestRunId: 'run-live',
+    });
+    expect(renamed.detail?.activeRunId).toBe('run-live');
+    expect(renamed.detail?.latestRunId).toBe('run-live');
+  });
+
+  it('hides undone messages and uses the previous compaction after a run rolls back', () => {
+    const projection = {
+      thread: { ...baseThread, id: 'th-rewind' },
+      runs: [
+        { id: 'run-1', status: 'completed', ordinal: 1, userMessageId: 'u1', completedAt: '2026-12-30T02:00:00.000Z' },
+        { id: 'run-2', status: 'running', ordinal: 2, userMessageId: 'u2' },
+      ],
+      messages: [
+        { id: 'u1', runId: 'run-1', role: 'user', text: '第一问', streaming: false },
+        { id: 'a1', runId: 'run-1', role: 'assistant', text: '第一答', streaming: false },
+        { id: 'u2', runId: 'run-2', role: 'user', text: '第二问', streaming: false },
+        { id: 'a2', runId: 'run-2', role: 'assistant', text: '第二答', streaming: true },
+      ],
+      turnItems: [
+        { id: 'c1', runId: 'run-1', ordinal: 1, type: 'compaction', status: 'completed', afterTokenCount: 40 },
+        { id: 'c2', runId: 'run-2', ordinal: 2, type: 'compaction', status: 'completed', afterTokenCount: 90 },
+        { id: 'cmd-2', runId: 'run-2', ordinal: 3, type: 'command_execution', status: 'running', input: 'echo undone' },
+      ],
+      runtimeRequests: [],
+    };
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    const initial = reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 30,
+      projection,
+    }, 'th-rewind');
+    expect(initial.detail?.contextUsage).toEqual({ status: 'available', usedTokens: 90, source: 'compaction' });
+
+    const rolledBack = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 31,
+      event: {
+        id: 'ev-rollback',
+        type: 'run.updated',
+        payload: { ...projection.runs[1], status: 'rolled_back', completedAt: '2026-12-30T03:00:00.000Z' },
+      },
+    }, 'th-rewind');
+    expect(rolledBack.detail?.messages.map(message => message.id)).toEqual(['u1', 'a1']);
+    expect(rolledBack.detail?.turnItems.map(item => item.id)).toEqual(['c1']);
+    expect(rolledBack.detail?.contextUsage).toEqual({ status: 'available', usedTokens: 40, source: 'compaction' });
+
+    const resynced = parseThreadSnapshot({
+      snapshotSequence: 32,
+      projection: {
+        ...projection,
+        runs: [projection.runs[0], { ...projection.runs[1], status: 'rolled_back', completedAt: '2026-12-30T03:00:00.000Z' }],
+      },
+    });
+    expect(resynced.detail.messages.map(message => message.id)).toEqual(['u1', 'a1']);
+    expect(resynced.detail.contextUsage).toEqual({ status: 'available', usedTokens: 40, source: 'compaction' });
+  });
+
+  const approval = { id: 'approval', nodeId: 'n2', kind: 'command', status: 'pending' };
+  const question = { id: 'question', nodeId: 'q2', kind: 'user_input', status: 'pending' };
+  const pendingProjection = {
+    thread: baseThread,
+    runs: [{ id: 'r2', status: 'waiting', rootNodeId: 'root' }],
+    nodes: [{ id: 'n2', runId: 'r2' }, { id: 'q2', runId: 'r2' }],
+    runtimeRequests: [approval, question],
+  };
+
+  function requestStream(projection: Record<string, unknown>) {
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, { kind: 'snapshot', snapshotSequence: 0, projection }, baseThread.id);
+    let sequence = 0;
+    return (type: string, payload: Record<string, unknown>) => reduceThreadStreamItem(acc, {
+      kind: 'event', sequence: ++sequence, event: { id: String(sequence), type, payload },
+    }, baseThread.id).detail!;
+  }
+
+  it('R2 rewind removes pending approvals and input badges from snapshots and live updates', () => {
+    const rolledBack = { id: 'r2', status: 'rolled_back' };
+    const send = requestStream(pendingProjection);
+    expect(send('thread.metadata-updated', { title: '审批中' }).thread.pendingRequestCount).toBe(2);
+    for (const detail of [
+      send('run.updated', rolledBack),
+      send('runtime-request.updated', { id: approval.id, status: 'pending' }),
+      send('thread.metadata-updated', { title: '已撤回' }),
+      parseThreadSnapshot({ ...pendingProjection, runs: [rolledBack] }).detail,
+    ]) {
+      expect(detail.runtimeRequests).toEqual([]);
+      expect(detail.thread.pendingRequestCount).toBeUndefined();
+    }
+  });
+
+  it('R2 rewind keeps unrelated approvals visible when node events arrive first', () => {
+    const send = requestStream({
+      ...pendingProjection,
+      runtimeRequests: [...pendingProjection.runtimeRequests, { ...approval, id: 'keep', nodeId: 'n1' }],
+    });
+    const partial = send('node.updated', { id: 'n2', status: 'rolled_back' });
+    expect(partial.runtimeRequests.map(req => req.id)).toEqual(['keep']);
+    expect(partial.thread.pendingRequestCount).toBe(2);
+    const final = send('run.updated', { id: 'r2', status: 'rolled_back' });
+    expect(final.runtimeRequests.map(req => req.id)).toEqual(['keep']);
+    expect(final.thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 rewind resolves bounded requests through a root or provider turn and retains unlinked legacy cards', () => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      runs: [{ id: 'r2', status: 'rolled_back', rootNodeId: 'root', activeAttemptId: 'a2' }],
+      providerTurns: [{ id: 'turn-2', runAttemptId: 'a2' }],
+      runtimeRequests: [
+        { ...approval, nodeId: 'root' },
+        { ...question, providerTurnId: 'turn-2' },
+        { ...approval, id: 'keep', nodeId: 'unlinked' },
+      ],
+    });
+    expect(detail.runtimeRequests.map(req => req.id)).toEqual(['keep']);
+    expect(detail.thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 rewind keeps the pending summary in a legacy snapshot without a request list', () => {
+    const thread = { ...baseThread, pendingRuntimeRequest: { id: 'pending', kind: 'command' } };
+    const send = requestStream({ thread });
+    expect(parseThreadSnapshot({ thread }).detail.thread.pendingRequestCount).toBe(1);
+    expect(send('thread.metadata-updated', { title: '新标题' }).thread.pendingRequestCount).toBe(1);
+    expect(send('runtime-request.updated', { id: 'pending', status: 'resolved' }).thread.pendingRequestCount).toBeUndefined();
+  });
+
+  it('R2 clears a legacy pending summary when the snapshot has a rolled-back run but no request list', () => {
+    const thread = { ...baseThread, pendingRuntimeRequest: { id: 'pending', kind: 'command' } };
+    const projection = { thread, runs: [{ id: 'r2', status: 'rolled_back' }] };
+    const parsed = parseThreadSnapshot(projection);
+    expect(parsed.detail.thread.pendingRequestCount).toBeUndefined();
+    expect(parsed.rawProjection.thread).not.toHaveProperty('pendingRuntimeRequest');
+    expect(thread.pendingRuntimeRequest.id).toBe('pending');
+
+    const send = requestStream(projection);
+    expect(send('thread.metadata-updated', { title: '已撤回' }).thread.pendingRequestCount).toBeUndefined();
+    send('run.created', { id: 'retry', status: 'running' });
+    expect(send('thread.metadata-updated', { title: '重试' }).thread.pendingRequestCount).toBeUndefined();
+  });
+
+  it('R2 preserves a legacy pending summary when only an older run rolled back', () => {
+    const thread = { ...baseThread, pendingRuntimeRequest: { id: 'pending', kind: 'command' } };
+    const projection = {
+      thread,
+      runs: [
+        { id: 'old', status: 'rolled_back', ordinal: 1 },
+        { id: 'new', status: 'waiting', ordinal: 2 },
+      ],
+    };
+
+    expect(parseThreadSnapshot(projection).detail.thread.pendingRequestCount).toBe(1);
+
+    const send = requestStream(projection);
+    expect(send('thread.metadata-updated', { title: '等待新审批' }).thread.pendingRequestCount).toBe(1);
+  });
+
+  it.each(['running', 'waiting'])('R2 keeps a legacy approval on the %s run if a later queued run is rolled back', status => {
+    const projection = {
+      thread: { ...baseThread, pendingRuntimeRequest: { id: 'active', kind: 'command' } },
+      runs: [
+        { id: 'active', status, ordinal: 1 },
+        { id: 'later', status: 'queued', ordinal: 2 },
+      ],
+    };
+    const send = requestStream(projection);
+    const rollback = send('run.updated', { id: 'later', status: 'rolled_back' });
+    expect(rollback.activeRunId).toBe(status === 'running' ? 'active' : undefined);
+    expect(rollback.thread.pendingRequestCount).toBe(1);
+    expect(send('thread.metadata-updated', { title: '正在审批' }).thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 honors an explicit legacy request owner when another run is active', () => {
+    const send = requestStream({
+      thread: { ...baseThread, pendingRuntimeRequest: { id: 'pending', runId: 'old' } },
+      runs: [{ id: 'old', status: 'waiting' }, { id: 'new', status: 'running' }],
+    });
+    expect(send('run.updated', { id: 'old', status: 'rolled_back' }).thread.pendingRequestCount).toBeUndefined();
+    expect(send('thread.updated', {
+      pendingRuntimeRequest: { id: 'new-req', runId: 'new' },
+    }).thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 does not revive a withdrawn legacy summary when the next run is renamed', () => {
+    const send = requestStream({
+      thread: { ...baseThread, pendingRuntimeRequest: { id: 'old-req', kind: 'command' } },
+      runs: [{ id: 'old', status: 'waiting', ordinal: 1 }],
+    });
+    expect(send('run.updated', { id: 'old', status: 'rolled_back' }).thread.pendingRequestCount).toBeUndefined();
+    send('run.created', { id: 'new', ordinal: 2, status: 'running' });
+    expect(send('thread.metadata-updated', { title: '重试' }).thread.pendingRequestCount).toBeUndefined();
+    expect(send('thread.updated', {
+      pendingRuntimeRequest: { id: 'new-req', kind: 'command' },
+    }).thread.pendingRequestCount).toBe(1);
+  });
+
+  it('R2 rewind drops a legacy approval when an attempt and provider turn arrive after rollback', () => {
+    const send = requestStream({
+      thread: baseThread, runs: [{ id: 'r2', status: 'rolled_back' }],
+      runtimeRequests: [{ ...approval, providerTurnId: 'turn-2' }],
+    });
+    expect(send('run-attempt.updated', { id: 'a2', runId: 'r2' }).runtimeRequests).toHaveLength(1);
+    const detail = send('provider-turn.updated', { id: 'turn-2', runAttemptId: 'a2', providerThreadId: 'pt' });
+    expect(detail.runtimeRequests).toEqual([]);
+    expect(detail.thread.pendingRequestCount).toBeUndefined();
+  });
+
+  it('R2 rewind uses approval and input item owners in a bounded timeline missing the node table', () => {
+    const projection = {
+      thread: baseThread, runs: [{ id: 'r2', status: 'rolled_back' }],
+      runtimeRequests: [approval, question],
+      turnItems: [{ id: 't', type: 'approval_request', requestId: approval.id, runId: 'r2' }],
+      visibleTurnItems: [{ visibility: 'local', item: {
+        id: 'v', type: 'user_input_request', requestId: question.id, runId: 'r2',
+      } }],
+    };
+    const snapshot = parseThreadSnapshot(projection).detail;
+    expect(snapshot.runtimeRequests).toEqual([]);
+    expect(snapshot.thread.pendingRequestCount).toBeUndefined();
+    const send = requestStream({ ...projection, turnItems: [] });
+    expect(send('turn-item.updated', projection.turnItems[0]!).runtimeRequests).toEqual([]);
+  });
+
+  it('R2 rewind retains a live approval when two providers reuse a native turn id', () => {
+    const snapshot = parseThreadSnapshot({
+      thread: baseThread, runs: [{ id: 'old', status: 'rolled_back' }, { id: 'new', status: 'waiting' }],
+      nodes: [{ id: 'live-node', runId: 'new' }],
+      attempts: [{ id: 'old-a', runId: 'old' }, { id: 'new-a', runId: 'new' }],
+      providerTurns: [
+        { id: 'shared', providerThreadId: 'old-pt', runAttemptId: 'old-a' },
+        { id: 'shared', providerThreadId: 'new-pt', runAttemptId: 'new-a' },
+      ],
+      runtimeRequests: [{ ...approval, providerTurnId: 'shared', nodeId: 'live-node' }],
+    }).detail;
+    expect(snapshot.runtimeRequests.map(row => row.id)).toEqual([approval.id]);
+    expect(snapshot.thread.pendingRequestCount).toBe(1);
+  });
+
+  it('classifies a hyphenated file-change approval as a high-risk write operation', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 40,
+      projection: {
+        thread: { ...baseThread, id: 'th-file-risk' },
+        runs: [{ id: 'run-file', status: 'running', ordinal: 1 }],
+        messages: [],
+        turnItems: [
+          {
+            id: 'fc-1', runId: 'run-file', providerTurnId: 'pt-1', ordinal: 1,
+            type: 'file_change', status: 'running', fileName: 'notes/plan.md',
+          },
+          {
+            id: 'appr-1', runId: 'run-file', providerTurnId: 'pt-1', ordinal: 2,
+            type: 'approval_request', status: 'waiting', requestId: 'req-file',
+            requestKind: 'file-change', prompt: 'Allow this change?',
+          },
+        ],
+        runtimeRequests: [{
+          id: 'req-file', nodeId: 'node-1', providerTurnId: 'pt-1',
+          kind: 'file-change', status: 'pending',
+          responseCapability: { type: 'live', supportsFeedback: false },
+          createdAt: '2026-12-30T04:00:00.000Z',
+        }],
+      },
+    }, 'th-file-risk');
+    expect(snapshot.detail.runtimeRequests[0]).toMatchObject({
+      id: 'req-file',
+      operation: 'write',
+      risk: 'high',
+    });
+  });
+
+  it('projects the changed file and diff into a file-change step and pending approval', () => {
+    const diff = '@@ -1 +1,2 @@\n-old\n+new\n+more';
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 41,
+      projection: {
+        thread: { ...baseThread, id: 'th-file-detail' },
+        runs: [{ id: 'run-file', status: 'running', ordinal: 1 }],
+        messages: [],
+        turnItems: [
+          {
+            id: 'fc-1', runId: 'run-file', providerTurnId: 'pt-1', ordinal: 1,
+            type: 'file_change', status: 'running', fileName: 'notes/plan.md',
+            additions: 2, deletions: 1, diffStr: diff,
+          },
+          {
+            id: 'appr-1', runId: 'run-file', providerTurnId: 'pt-1', ordinal: 2,
+            type: 'approval_request', status: 'waiting', requestId: 'req-file',
+            requestKind: 'file-change', prompt: '允许修改文件？',
+          },
+        ],
+        runtimeRequests: [{
+          id: 'req-file', nodeId: 'node-1', providerTurnId: 'pt-1',
+          kind: 'file-change', status: 'pending',
+          responseCapability: { type: 'live', supportsFeedback: false },
+          createdAt: '2026-12-30T04:00:00.000Z',
+        }],
+      },
+    }, 'th-file-detail');
+
+    const changeStep = snapshot.detail.turnItems.find(item => item.id === 'fc-1');
+    expect(changeStep).toMatchObject({ title: 'notes/plan.md' });
+    expect(changeStep?.detail).toContain('+2');
+    expect(changeStep?.body).toContain('@@ -1 +1,2 @@');
+    const approval = snapshot.detail.runtimeRequests[0];
+    expect(approval).toMatchObject({
+      id: 'req-file',
+      title: '允许修改文件？',
+      turnItemId: 'fc-1',
+      operation: 'write',
+      risk: 'high',
+    });
+    expect(`${approval?.command ?? ''}\n${approval?.detail ?? ''}`).toContain('notes/plan.md');
+    expect(`${approval?.command ?? ''}\n${approval?.detail ?? ''}`).toContain('@@ -1 +1,2 @@');
+  });
+
+  it.each(['full', 'partial', 'bounded'])('R2 updates the diff of a pending file approval on a %s item update', mode => {
+    const file = {
+      id: 'change', type: 'file_change', fileName: '周会.md', diffStr: '-周四\n+周五',
+      providerTurnId: 'pt', runId: 'run', ordinal: 1,
+    };
+    const prompt = { id: 'prompt', type: 'approval_request', requestId: 'req', providerTurnId: 'pt', runId: 'run' };
+    const send = requestStream({
+      thread: baseThread,
+      runs: [{ id: 'run', status: 'waiting' }],
+      turnItems: mode === 'bounded' ? [prompt] : [file, prompt],
+      visibleTurnItems: mode === 'bounded' ? [{ visibility: 'local', item: file }] : [],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    const before = send('thread.metadata-updated', { title: '校对日期' });
+    expect(before.runtimeRequests[0].detail).toBe(file.diffStr);
+    const diffStr = '-周四\n+下周一';
+    const result = send('turn-item.updated', { ...(mode === 'full' ? file : { id: file.id }), diffStr });
+    expect(result.turnItems.find(item => item.id === file.id)?.body).toBe(diffStr);
+    expect(result.runtimeRequests[0]).toMatchObject({ id: 'req', command: file.fileName, detail: diffStr, risk: 'high' });
+    expect(before.runtimeRequests[0].detail).toBe(file.diffStr);
+    expect(send('turn-item.updated', { id: file.id, status: 'completed' }).runtimeRequests[0].detail).toBe(diffStr);
+  });
+
+  it('tracks a projected file change separately from the approval prompt and its wire revision', () => {
+    const file = {
+      id: 'change', type: 'file_change', fileName: '周会.md', status: 'running', providerTurnId: 'pt',
+      additions: 1, deletions: 1, updatedAt: '2027-01-01T00:00:00.000Z',
+    };
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [{ id: 'confirm', type: 'approval_request', requestId: 'req', providerTurnId: 'pt', prompt: '允许修改？' }],
+      visibleTurnItems: [{ visibility: 'local', item: file }],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    const before = send('thread.metadata-updated', { title: '确认日期' }).runtimeRequests[0];
+    expect(before).toMatchObject({
+      command: '周会.md · +1 · -1', detail: '允许修改？',
+      filePreview: { id: 'change', title: file.fileName, updatedAt: file.updatedAt },
+    });
+    const inline = send('turn-item.updated', { id: file.id, diffStr: '-周四\n+周五' }).runtimeRequests[0];
+    expect(inline.filePreview).toBeUndefined();
+    expect(inline.detail).toBe('-周四\n+周五');
+    const updatedAt = '2027-01-01T00:00:05.000Z';
+    const next = send('turn-item.updated', { ...file, updatedAt }).runtimeRequests[0];
+    expect(next.filePreview?.updatedAt).toBe(updatedAt);
+    expect(next.detail).toBe('允许修改？');
+    expect(before.filePreview?.updatedAt).toBe(file.updatedAt);
+  });
+
+  it('never exposes a file preview for a step from a different thread in a bounded snapshot', () => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [{
+        id: 'step', threadId: 'different', type: 'file_change', fileName: '别的会话.md',
+        providerTurnId: 'pt', updatedAt: '2027-01-01T00:00:00.000Z',
+      }],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+    expect(detail.runtimeRequests[0].filePreview).toBeUndefined();
+  });
+
+  it.each([['add', '新增'], ['delete', '删除']])('names a single %s operation before the file diff is read', (operation, label) => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [{
+        id: 'change', type: 'file_change', fileName: '旧计划.md', updatedAt: '2027-01-01T00:00:00.000Z',
+        changes: [{ operation, path: '旧计划.md' }], deletions: 3,
+      }],
+      runtimeRequests: [{ id: 'req', turnItemId: 'change', kind: 'file-change', status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBe(`${label} 旧计划.md · -3`);
+  });
+
+  it('shows all paths and warns that a multi-file Codex preview may only cover the first one', () => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [{
+        id: 'step', type: 'file_change', fileName: '旧周会.md', updatedAt: '2027-01-01T00:00:00.000Z',
+        changes: [
+          { operation: 'update', oldPath: '旧周会.md', path: '新周会.md' },
+          { operation: 'delete', path: '旧计划.md' },
+          { operation: 'add', path: '总结.md' },
+        ],
+      }],
+      runtimeRequests: [{ id: 'req', turnItemId: 'step', kind: 'file-change', status: 'pending' }],
+    });
+    const { command } = detail.runtimeRequests[0];
+    expect(command).toContain('旧周会.md → 新周会.md');
+    expect(command).toContain('删除 旧计划.md');
+    expect(command).toContain('新增 总结.md');
+    expect(command).toContain('3 个文件');
+    expect(command).toContain('首个文件');
+  });
+
+  it.each(['file-change', 'command'])('waits for the matching Codex approval item before guessing a %s from a sibling', kind => {
+    const common = { runId: 'run', providerTurnId: 'turn' };
+    const nativeItemRef = { driver: 'codex', nativeId: 'requested', strength: 'strong' };
+    const tool = kind === 'command'
+      ? { type: 'command_execution', input: 'echo unrelated' }
+      : { type: 'file_change', fileName: '其他文件.md' };
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [{ ...common, ...tool, id: 'other', nativeItemRef: { ...nativeItemRef, nativeId: 'other' } }],
+      runtimeRequests: [{
+        id: 'req', kind, providerTurnId: 'turn', status: 'pending',
+        nativeRequestRef: { ...nativeItemRef, nativeId: kind === 'command' ? 'approval-id' : 'requested' },
+      }],
+    });
+    const before = send('thread.metadata-updated', { title: '确认请求' }).runtimeRequests[0];
+    expect(before.command).toBeUndefined();
+    expect(before.filePreview).toBeUndefined();
+    send('turn-item.updated', { ...common, ...tool, id: 'related', nativeItemRef });
+    const confirmed = send('turn-item.updated', {
+      ...common, id: 'prompt', type: 'approval_request', requestId: 'req', nativeItemRef,
+    }).runtimeRequests[0];
+    expect(confirmed.turnItemId).toBe('related');
+  });
+
+  it('does not guess a file from two same-turn candidates without a target', () => {
+    const file = { type: 'file_change', providerTurnId: 'pt', updatedAt: '2027-01-01T00:00:00.000Z' };
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [
+        { ...file, id: 'a', fileName: '季度计划.md', ordinal: 1 },
+        { ...file, id: 'b', fileName: '周会.md', ordinal: 2 },
+        { id: 'approve', requestId: 'req', type: 'approval_request', ordinal: 3 },
+      ],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+    expect(detail.runtimeRequests[0].filePreview).toBeUndefined();
+  });
+
+  it('R2 keeps a file approval attached to its diff when a command shares the provider turn', () => {
+    const send = requestStream({
+      thread: baseThread,
+      runs: [{ id: 'run', status: 'waiting' }],
+      turnItems: [
+        { id: 'other', type: 'command_execution', providerTurnId: 'pt', input: 'echo unrelated', ordinal: 1 },
+        { id: 'change', type: 'file_change', providerTurnId: 'pt', fileName: '周会.md', diffStr: '+周五', ordinal: 2 },
+        { id: 'confirm', type: 'approval_request', providerTurnId: 'pt', requestId: 'req', ordinal: 3 },
+      ],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    const result = send('thread.metadata-updated', { title: '审批文件变更' });
+    expect(result.runtimeRequests[0]).toMatchObject({ command: '周会.md', turnItemId: 'change', detail: '+周五' });
+  });
+
+  it('R2 follows a named file change when another note is edited in the same turn', () => {
+    const file = { id: 'first', type: 'file_change', providerTurnId: 'pt', fileName: '周会.md', diffStr: '+周五' };
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [file, { ...file, id: 'second', fileName: '月会.md', diffStr: '+周六', ordinal: 2 }],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending', turnItemId: 'first' }],
+    });
+    expect(send('turn-item.updated', { ...file, diffStr: '+周日' }).runtimeRequests[0]).toMatchObject({
+      command: '周会.md', turnItemId: 'first', detail: '+周日',
+    });
+  });
+
+  it('waits for the named change instead of presenting a different note while the item is missing', () => {
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [{ id: 'other', type: 'file_change', providerTurnId: 'pt', fileName: '月会.md', diffStr: '+周日' }],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending', turnItemId: 'expected' }],
+    });
+    const waiting = send('thread.metadata-updated', { title: '核对周会' }).runtimeRequests[0];
+    expect(waiting.command).toBeUndefined();
+    expect(waiting.detail).toBeUndefined();
+    const arrived = send('turn-item.updated', {
+      id: 'expected', type: 'file_change', providerTurnId: 'pt', fileName: '周会.md', diffStr: '+周五',
+    });
+    expect(arrived.runtimeRequests[0]).toMatchObject({ command: '周会.md', turnItemId: 'expected', detail: '+周五' });
+  });
+
+  it.each(['file-change', 'command'])('pairs separate Codex tool and approval nodes for %s by native item', kind => {
+    const nativeItemRef = { driver: 'codex', nativeId: 'tool-1', strength: 'strong' };
+    const common = { runId: 'run', providerThreadId: 'session', providerTurnId: 'pt', nativeItemRef };
+    const tool = kind === 'file-change'
+      ? { type: 'file_change', fileName: '周会.md', diffStr: '+周五' }
+      : { type: 'command_execution', input: 'cat agenda.md' };
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [
+        { ...common, ...tool, id: 'tool', nodeId: 'tool-node', ordinal: 1 },
+        { ...common, ...tool, id: 'sibling', nodeId: 'other', ordinal: 2, nativeItemRef: { ...nativeItemRef, nativeId: 'tool-2' } },
+        { ...common, id: 'prompt', nodeId: 'request-node', type: 'approval_request', requestId: 'req', ordinal: 3 },
+      ],
+      runtimeRequests: [{ id: 'req', nodeId: 'request-node', providerTurnId: 'pt', kind, status: 'pending' }],
+    });
+    const result = send('thread.metadata-updated', { title: '核对操作' }).runtimeRequests[0];
+    expect(result).toMatchObject({ turnItemId: 'tool', command: kind === 'file-change' ? '周会.md' : 'cat agenda.md' });
+    if (kind === 'file-change') {
+      expect(send('turn-item.updated', { id: 'tool', diffStr: '+周六' }).runtimeRequests[0].detail).toBe('+周六');
+    }
+  });
+
+  it.each([
+    { providerThreadId: 'other-session' },
+    { nativeItemRef: { driver: 'other', nativeId: 'tool', strength: 'strong' } },
+    { nativeItemRef: { driver: 'codex', nativeId: 'other', strength: 'strong' } },
+  ])('ignores a conflicting tool reference in the same turn %j', conflict => {
+    const common = {
+      providerThreadId: 'session', providerTurnId: 'pt', nativeItemRef: { driver: 'codex', nativeId: 'tool', strength: 'strong' },
+    };
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [
+        { ...common, ...conflict, id: 'other', type: 'file_change', fileName: '月会.md', diffStr: '+周六' },
+        { ...common, id: 'prompt', type: 'approval_request', requestId: 'req' },
+      ],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+    expect(detail.runtimeRequests[0].detail).toBeUndefined();
+  });
+
+  it.each(['missing', 'weak', 'duplicate', 'missing-session', 'missing-turn', 'missing-run'])(
+    'requires one unambiguous Codex tool when its reference is %s', mismatch => {
+      const nativeItemRef = { driver: 'codex', nativeId: 'target', strength: 'strong' };
+      const owner = { runId: 'run', providerThreadId: 'session', providerTurnId: 'pt', nativeItemRef };
+      const tool = {
+        ...owner, id: 'cmd', type: 'command_execution', input: 'echo unrelated',
+        ...(mismatch === 'missing' ? { nativeItemRef: undefined } : {}),
+        ...(mismatch === 'weak' ? { nativeItemRef: { ...nativeItemRef, strength: 'weak' } } : {}),
+        ...(mismatch === 'missing-session' ? { providerThreadId: null } : {}),
+        ...(mismatch === 'missing-turn' ? { providerTurnId: null } : {}),
+        ...(mismatch === 'missing-run' ? { runId: null } : {}),
+      };
+      const { detail } = parseThreadSnapshot({
+        thread: baseThread,
+        turnItems: [
+          tool, ...(mismatch === 'duplicate' ? [{ ...tool, id: 'second', input: 'echo second' }] : []),
+          { ...owner, id: 'prompt', type: 'approval_request', requestId: 'req' },
+        ],
+        runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'command', status: 'pending' }],
+      });
+      expect(detail.runtimeRequests[0].command).toBeUndefined();
+      expect(detail.runtimeRequests[0].turnItemId).toBe('prompt');
+    },
+  );
+
+  it('drops a previously matched file as soon as a second tool claims the same strong reference', () => {
+    const nativeItemRef = { driver: 'codex', nativeId: 'change', strength: 'strong' };
+    const file = { id: 'one', type: 'file_change', nativeItemRef, fileName: '周会.md', diffStr: '+周五' };
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [file, { id: 'prompt', type: 'approval_request', requestId: 'req', nativeItemRef }],
+      runtimeRequests: [{ id: 'req', kind: 'file-change', status: 'pending' }],
+    });
+    expect(send('thread.metadata-updated', { title: '核对' }).runtimeRequests[0].detail).toBe('+周五');
+    const ambiguous = send('turn-item.updated', { ...file, id: 'two', fileName: '月会.md' }).runtimeRequests[0];
+    expect(ambiguous.command).toBeUndefined();
+    expect(ambiguous.detail).toBeUndefined();
+    expect(ambiguous.turnItemId).toBe('prompt');
+  });
+
+  it('ignores a matching native item if the approval and request disagree about their provider turn', () => {
+    const nativeItemRef = { driver: 'codex', nativeId: 'change', strength: 'strong' };
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [
+        { id: 'one', type: 'file_change', providerTurnId: 'pt', nativeItemRef, fileName: '周会.md' },
+        { id: 'prompt', type: 'approval_request', providerTurnId: 'other', requestId: 'req', nativeItemRef },
+      ],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+  });
+
+  it('does not show a file from a previous run before the new approval item arrives', () => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [{ id: 'old', runId: 'older', providerTurnId: 'pt', type: 'file_change', fileName: '旧计划.md' }],
+      runtimeRequests: [{ id: 'req', runId: 'new', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+  });
+
+  it.each(['file-read', 'permission', 'mcp-elicitation'])('keeps %s separate from earlier commands', kind => {
+    const { detail } = parseThreadSnapshot({
+      thread: baseThread,
+      turnItems: [
+        { id: 'cmd', providerTurnId: 'pt', type: 'command_execution', input: 'echo previous' },
+        { id: 'prompt', providerTurnId: 'pt', type: 'approval_request', requestId: 'req', prompt: '访问周会.md' },
+      ],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind, status: 'pending' }],
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+    expect(detail.runtimeRequests[0].detail).toBe('访问周会.md');
+  });
+
+  it('R2 does not attach another note diff to a command approval in the same turn', () => {
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [
+        { id: 'cmd', type: 'command_execution', providerTurnId: 'pt', input: 'echo test', ordinal: 1 },
+        { id: 'file', type: 'file_change', providerTurnId: 'pt', fileName: '周会.md', diffStr: '+周五', ordinal: 2 },
+      ],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'command', status: 'pending' }],
+    });
+    const result = send('thread.metadata-updated', { title: '运行命令' });
+    expect(result.runtimeRequests[0].command).toBe('echo test');
+    expect(result.runtimeRequests[0].detail).toBeUndefined();
+  });
+
+  it('R2 keeps the original file when a second change follows an approval in the same turn', () => {
+    const file = { id: 'first', type: 'file_change', providerTurnId: 'pt', fileName: '周会.md', diffStr: '+周五', ordinal: 1 };
+    const send = requestStream({
+      thread: baseThread,
+      turnItems: [file, { id: 'approve', type: 'approval_request', providerTurnId: 'pt', requestId: 'req', ordinal: 2 }],
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    const updated = send('turn-item.updated', { ...file, id: 'second', fileName: '月会.md', diffStr: '+周六', ordinal: 3 });
+    expect(updated.runtimeRequests[0]).toMatchObject({ command: '周会.md', turnItemId: 'first', detail: '+周五' });
+    expect(send('thread.metadata-updated', { title: '继续审批' }).runtimeRequests[0].turnItemId).toBe('first');
+  });
+
+  it('R2 ignores a lone active change from another provider turn when the request has an owner', () => {
+    const send = requestStream({
+      thread: baseThread,
+      runtimeRequests: [{ id: 'req', providerTurnId: 'pt', kind: 'file-change', status: 'pending' }],
+    });
+    const detail = send('turn-item.updated', {
+      id: 'other', type: 'file_change', providerTurnId: 'different', status: 'running', fileName: '月会.md', diffStr: '+周六',
+    });
+    expect(detail.runtimeRequests[0].command).toBeUndefined();
+    expect(detail.runtimeRequests[0].detail).toBeUndefined();
+  });
+
+  it('does not expose pending user-input or non-resumable requests as actionable approvals', () => {
+    const rawRequests = [
+      {
+        id: 'req-question', nodeId: 'node-q', providerTurnId: null,
+        kind: 'user_input', status: 'pending',
+        responseCapability: { type: 'live', supportsFeedback: false },
+        createdAt: '2026-12-30T04:00:00.000Z',
+      },
+      {
+        id: 'req-imported', nodeId: 'node-i', providerTurnId: null,
+        kind: 'command', status: 'pending',
+        responseCapability: { type: 'not_resumable', reason: 'Imported history' },
+        createdAt: '2026-12-30T04:00:01.000Z',
+      },
+    ];
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 42,
+      projection: {
+        thread: { ...baseThread, id: 'th-non-actionable' },
+        runs: [{ id: 'run-wait', status: 'waiting', ordinal: 1 }],
+        messages: [],
+        turnItems: [
+          { id: 'ui-1', runId: 'run-wait', ordinal: 1, type: 'user_input_request', status: 'waiting', requestId: 'req-question' },
+        ],
+        runtimeRequests: rawRequests,
+      },
+    }, 'th-non-actionable');
+    expect(snapshot.detail.runtimeRequests).toEqual([]);
+    expect(snapshot.detail.thread.pendingRequestCount).toBe(1);
+
+    const acc: ThreadStreamAccumulator = { rawProjection: {}, seenEventIds: new Set() };
+    reduceThreadStreamItem(acc, {
+      kind: 'snapshot',
+      snapshotSequence: 43,
+      projection: { thread: { ...baseThread, id: 'th-non-actionable-live' }, runs: [], messages: [], turnItems: [], runtimeRequests: [] },
+    }, 'th-non-actionable-live');
+    const question = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 44,
+      event: { id: 'ev-question', type: 'runtime-request.updated', payload: rawRequests[0] },
+    }, 'th-non-actionable-live');
+    const imported = reduceThreadStreamItem(acc, {
+      kind: 'event',
+      sequence: 45,
+      event: { id: 'ev-imported', type: 'runtime-request.updated', payload: rawRequests[1] },
+    }, 'th-non-actionable-live');
+    expect(question.detail?.runtimeRequests).toEqual([]);
+    expect(imported.detail?.runtimeRequests).toEqual([]);
+    expect(imported.detail?.thread.pendingRequestCount).toBe(1);
+  });
+
+  it('projects provider failure and system notice text into expandable turn item details', () => {
+    const snapshot = parseThreadSnapshot({
+      snapshotSequence: 46,
+      projection: {
+        thread: { ...baseThread, id: 'th-diagnostics' },
+        runs: [{ id: 'run-failed', status: 'failed', ordinal: 1 }],
+        messages: [],
+        turnItems: [
+          {
+            id: 'err-1', runId: 'run-failed', ordinal: 1, type: 'error', status: 'failed',
+            failure: { class: 'provider', message: 'Rate limit exceeded', code: 'rate_limit' },
+          },
+          {
+            id: 'notice-1', runId: 'run-failed', ordinal: 2, type: 'system_notice', status: 'completed',
+            message: '上下文已压缩',
+          },
+        ],
+        runtimeRequests: [],
+      },
+    }, 'th-diagnostics');
+    const error = snapshot.detail.turnItems.find(item => item.id === 'err-1');
+    const notice = snapshot.detail.turnItems.find(item => item.id === 'notice-1');
+    expect(error?.detail).toContain('Rate limit exceeded');
+    expect(notice?.detail).toContain('上下文已压缩');
   });
 });

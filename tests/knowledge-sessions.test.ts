@@ -271,4 +271,38 @@ describe('knowledge session metadata', () => {
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ threadId: 'th-1', outputs: [{ path: 'Output.md' }] });
   });
+
+  it('recognizes project frontmatter keys regardless of casing', () => {
+    expect(projectEntryProjectId({ Project: 'project-1' })).toBe('project-1');
+    expect(projectEntryProjectId({ T3_Project: 'top', PROJECT_ID: 'fallback' })).toBe('top');
+    expect(projectEntryProjectId({
+      T3_Project: 'bad\nvalue',
+      Project_Id: 'project-2',
+      project: 'project-3',
+    })).toBe('project-2');
+  });
+
+  it('keeps the original task title when a follow-up re-links the same knowledge session', () => {
+    let links = upsertKnowledgeSession([], {
+      threadId: 'th-1',
+      notePath: 'Notes/A.md',
+      bindingMode: 'pinned',
+      taskTitle: 'Review chapter',
+    });
+    links = upsertKnowledgeSession(links, {
+      threadId: 'th-1',
+      notePath: 'Notes/A.md',
+      bindingMode: 'pinned',
+      taskTitle: 'Shorten section two',
+      lastVisitedAt: '2026-12-31T01:00:00.000Z',
+    });
+
+    expect(links[0]).toMatchObject({
+      taskTitle: 'Review chapter',
+      lastVisitedAt: '2026-12-31T01:00:00.000Z',
+    });
+
+    links = upsertKnowledgeSession(links, { threadId: 'th-1', taskTitle: 'Renamed explicitly' });
+    expect(links[0]?.taskTitle).toBe('Renamed explicitly');
+  });
 });
