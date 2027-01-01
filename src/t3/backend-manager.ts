@@ -9,6 +9,7 @@ import {
   type OlderSettledPage,
   type ProviderDescriptor,
   type RemoteProjectDescriptor,
+  type RuntimeRequestItem,
   type SendMessageInput,
   type ThreadAction,
   threadActionConfirmed,
@@ -112,13 +113,14 @@ export class T3BackendManager {
       : undefined;
     // A remote workspace root lives on another machine; never use it for local Skills paths.
     this.resolvedServerRoot = remote ? undefined : serverRoot || this.vaultPath;
+    const initialThreads = this.store.getSnapshot().threads;
     const [providers, threads] = await Promise.all([
       this.rpcBackend.getProviders(false),
       this.rpcBackend.listThreads(''),
     ]);
     this.assertCurrentGeneration(generation);
     this.store.setProviders(providers);
-    this.store.setThreads(threads);
+    this.publishThreadList(initialThreads, threads);
     const identity = this.rpcBackend.getConnectionIdentity?.();
     this.store.setConnection(
       'connected-rpc',
@@ -191,17 +193,23 @@ export class T3BackendManager {
     return providers;
   }
 
+  private publishThreadList(initial: CliThread[], result: CliThread[]): CliThread[] {
+    // The live stream may publish a newer row while a list read is in flight.
+    const current = this.store.getSnapshot().threads;
+    if (current !== initial) return current;
+    this.store.setThreads(result);
+    return result;
+  }
+
   async refreshThreads(isCurrent?: () => boolean): Promise<CliThread[]> {
     const generation = this.connectionGeneration;
-    if (this.store.getSnapshot().connectionPhase !== 'connected-rpc' || (isCurrent && !isCurrent())) {
-      return this.store.getSnapshot().threads;
-    }
+    const initial = this.store.getSnapshot();
+    if (initial.connectionPhase !== 'connected-rpc' || (isCurrent && !isCurrent())) return initial.threads;
     const threads = await this.rpcBackend.listThreads('');
     this.assertCurrentGeneration(generation);
-    if (this.store.getSnapshot().connectionPhase === 'connected-rpc' && (!isCurrent || isCurrent())) {
-      this.store.setThreads(threads);
-    }
-    return threads;
+    const current = this.store.getSnapshot();
+    if (current.connectionPhase !== 'connected-rpc' || (isCurrent && !isCurrent())) return current.threads;
+    return this.publishThreadList(initial.threads, threads);
   }
 
   getRemoteProjects(): RemoteProjectDescriptor[] {
@@ -216,9 +224,10 @@ export class T3BackendManager {
     const generation = this.connectionGeneration;
     await this.rpcBackend.selectRemoteProject(projectId);
     this.assertCurrentGeneration(generation);
+    const initial = this.store.getSnapshot().threads;
     const threads = await this.rpcBackend.listThreads(projectId);
     this.assertCurrentGeneration(generation);
-    this.store.setThreads(threads);
+    this.publishThreadList(initial, threads);
   }
 
   async loadOlderThreads(input: { before: string; threadId?: string; limit?: number }): Promise<OlderSettledPage> {
@@ -429,6 +438,10 @@ export class T3BackendManager {
       throw new Error('当前连接不支持同步 T3 会话标签；本地笔记绑定仍可用。');
     }
     await this.rpcBackend.setThreadTag(threadId, this.randomId(), tag, tagged);
+  }
+
+  loadApprovalDiff(request: RuntimeRequestItem) {
+    return this.rpcBackend.loadApprovalDiff(request);
   }
 
   async respondRuntimeRequest(input: Omit<ApprovalResponseInput, 'commandId'> & { commandId?: string }): Promise<void> {

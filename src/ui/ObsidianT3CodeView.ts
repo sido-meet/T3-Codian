@@ -237,6 +237,7 @@ export default class ObsidianT3CodeView extends ItemView {
   private wideSearchVisible = false;
   private lastTabBadgesSig?: string;
   private lastSessionListSig?: string;
+  private lastApprovalSig?: string;
   private readonly threadActions = createThreadActionsController({
     capabilities: () => this.storeState.capabilities,
     manage: (thread, action) => this.ensureManager().manageThread(thread, action),
@@ -675,6 +676,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
   private syncTabFromDetail(tab: SidebarTab, detail: ThreadDetail): void {
     const wasBusy = tab.busy;
+    const previousItems = tab.turnItems;
     this.syncTabThreadMetadata(tab, detail.thread);
     tab.messages = detail.messages;
     tab.turnItems = detail.turnItems;
@@ -693,7 +695,7 @@ export default class ObsidianT3CodeView extends ItemView {
     }
     if (tab === this.activeTab && this.visible) {
       this.renderMessages(tab.messages);
-      this.renderTurnItems(tab.turnItems);
+      this.renderTurnItems(tab.turnItems, previousItems);
       this.renderApprovalCards(tab);
     }
   }
@@ -1448,29 +1450,35 @@ export default class ObsidianT3CodeView extends ItemView {
       if (!inside && !this.contextWarning.contains(target)) this.closePopovers(false);
     });
     this.registerDomEvent(doc, 'keydown', event => {
-      if (!this.visible || event.isComposing || event.defaultPrevented) return;
-      if (event.key === 'Escape') {
-        if (this.threadMenu) return;
-        if (this.replyPaletteOpen) {
+      if (!this.visible || event.isComposing || event.key !== 'Escape') return;
+      if (this.threadMenu) {
+        // The original target may be a detached native menu item after
+        // Obsidian has already returned focus to the sidebar.
+        if (root.contains(event.target as Node | null) || root.contains(doc.activeElement)) {
           event.preventDefault();
           event.stopPropagation();
-          this.closeReplyPalette(true);
-          return;
         }
-        if (this.contextModeMenuOpen) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.contextModeMenuOpen = false;
-          this.renderContextInspector();
-          this.contextInspectorEl.querySelector<HTMLElement>('.t3c-context-mode-btn')?.focus();
-          return;
-        }
-        if (!this.openPopover || (this.openPopover === 'tabs' && !isPlainNavigationKey(event))) return;
-        event.preventDefault();
-        event.stopPropagation();
-        this.closePopovers(true);
         return;
       }
+      if (event.defaultPrevented) return;
+      if (this.replyPaletteOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeReplyPalette(true);
+        return;
+      }
+      if (this.contextModeMenuOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.contextModeMenuOpen = false;
+        this.renderContextInspector();
+        this.contextInspectorEl.querySelector<HTMLElement>('.t3c-context-mode-btn')?.focus();
+        return;
+      }
+      if (!this.openPopover || (this.openPopover === 'tabs' && !isPlainNavigationKey(event))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.closePopovers(true);
     });
     this.resizerEl.onpointerdown = event => this.startResize(event);
     this.resizerEl.onkeydown = event => this.handleResizeKey(event);
@@ -2292,6 +2300,9 @@ export default class ObsidianT3CodeView extends ItemView {
       && older !== undefined
       && (remainingOlder > 0 || olderLoading || Boolean(this.olderError));
     const renderInto = (container: HTMLElement) => {
+      const focused = container.ownerDocument.activeElement;
+      const focusedId = container.contains(focused) ? focused?.parentElement?.getAttribute('data-thread-id') : undefined;
+      let restoreFocus: HTMLButtonElement | undefined;
       container.empty();
       if (!this.threadsLoaded) {
         container.createEl('p', { cls: 't3c-empty-msg', text: '正在读取会话…' });
@@ -2318,6 +2329,7 @@ export default class ObsidianT3CodeView extends ItemView {
         div(container, 't3c-group-label', group.label);
         for (const thread of group.threads) {
           const row = div(container, 't3c-session-entry');
+          row.setAttribute('data-thread-id', thread.threadId);
           const btn = this.button(row, '', () => {
             if (activeTab.submitting || activeTab.checking) {
               new Notice('会话正在处理，暂时不能切换。');
@@ -2327,6 +2339,9 @@ export default class ObsidianT3CodeView extends ItemView {
           });
           const more = this.iconButton(row, 'ellipsis', `管理会话：${thread.title}`, () => this.openThreadActionMenu(thread, more));
           more.hidden = !this.threadActions.items(thread).length;
+          if (thread.threadId === focusedId) {
+            restoreFocus = more.hidden || focused?.classList.contains('t3c-session-row') ? btn : more;
+          }
           more.setAttribute('aria-haspopup', 'menu');
           btn.oncontextmenu = event => {
             event.preventDefault();
@@ -2395,6 +2410,7 @@ export default class ObsidianT3CodeView extends ItemView {
         loadBtn.addClass('t3c-load-older-btn');
         loadBtn.disabled = olderLoading;
       }
+      restoreFocus?.focus({ preventScroll: true });
     };
     if (this.openPopover === 'history') renderInto(this.historyListEl);
     renderInto(this.wideListEl);
@@ -2472,7 +2488,12 @@ export default class ObsidianT3CodeView extends ItemView {
     this.threadMenu?.hide();
     const menu = new Menu();
     this.threadMenu = menu;
-    menu.onHide(() => { if (this.threadMenu === menu) this.threadMenu = undefined; });
+    menu.onHide(() => {
+      // Obsidian hides its menu before the same Escape reaches the document.
+      window.setTimeout(() => {
+        if (this.threadMenu === menu) this.threadMenu = undefined;
+      }, 0);
+    });
     return menu;
   }
 
@@ -4415,79 +4436,114 @@ export default class ObsidianT3CodeView extends ItemView {
     }
   }
 
-  private renderTurnItems(items: TurnItemSummary[]): void {
+  private renderTurnItems(items: TurnItemSummary[], previous?: TurnItemSummary[]): void {
+    if (items === previous) return;
+    const steps = (all: TurnItemSummary[]) => all
+      .filter(i => i.type !== 'compaction' && i.type !== 'user_message' && i.type !== 'assistant_message').slice(-8);
+    const visible = steps(items);
+    // Keep the selected text and scroll position while only the reply streams.
+    if (previous) {
+      const before = steps(previous);
+      if (before.length === visible.length && before.every((item, index) => item === visible[index])) return;
+    }
+    const follow = !previous || this.turnItemsEl.scrollTop + this.turnItemsEl.clientHeight >= this.turnItemsEl.scrollHeight - 1;
     this.turnItemsEl.empty();
-    const visible = items.filter(i => i.type !== 'compaction' && i.type !== 'user_message' && i.type !== 'assistant_message').slice(-8);
     this.turnItemsEl.hidden = visible.length === 0;
     for (const item of visible) {
       const title = item.title ?? item.type;
-      const label = item.status ? `${title} · ${item.status}` : title;
-      const expanded = this.expandedTurnItems.has(item.id);
+      const label = redactSensitiveText(item.status ? `${title} · ${item.status}` : title);
+      const description = item.detail && redactSensitiveText(item.detail);
       const wrap = div(this.turnItemsEl, 't3c-turn-item');
       const pill = wrap.createEl('button', {
         cls: 't3c-turn-pill',
-        attr: {
-          type: 'button',
-          'data-item-id': item.id,
-          'aria-expanded': String(expanded),
-          'aria-label': `${label}，${expanded ? '收起' : '展开'}详情`,
-          title: item.detail ?? label,
-        },
+        attr: { type: 'button', 'data-item-id': item.id, title: description || label },
       });
       span(pill, 't3c-turn-pill-label', label);
       setIcon(span(pill, 't3c-turn-pill-chev'), 'chevron-down');
       const detail = div(wrap, 't3c-turn-detail');
-      detail.hidden = !expanded;
-      if (expanded) {
-        if (item.detail) detail.createEl('code', { cls: 't3c-turn-detail-cmd', text: item.detail });
-        if (item.body) detail.createEl('pre', { cls: 't3c-turn-detail-body', text: item.body });
-        if (!item.detail && !item.body) {
+      const renderDetail = () => {
+        const expanded = this.expandedTurnItems.has(item.id);
+        pill.setAttribute('aria-expanded', String(expanded));
+        pill.setAttribute('aria-label', `${label}，${expanded ? '收起' : '展开'}详情`);
+        detail.hidden = !expanded;
+        if (!expanded || detail.firstChild) return;
+        if (description) detail.createEl('code', { cls: 't3c-turn-detail-cmd', text: description });
+        if (item.body) detail.createEl('pre', { cls: 't3c-turn-detail-body', text: redactSensitiveText(item.body) });
+        if (!description && !item.body) {
           detail.createEl('p', { cls: 't3c-muted-note', text: '该步骤没有更多详情。' });
         }
-      }
+      };
+      renderDetail();
       pill.onclick = () => {
-        const hadFocus = this.rootEl.ownerDocument.activeElement === pill;
+        if (!this.turnItemsEl.contains(pill)) return;
         if (this.expandedTurnItems.has(item.id)) this.expandedTurnItems.delete(item.id);
         else this.expandedTurnItems.add(item.id);
-        this.renderTurnItems(items);
-        if (hadFocus) {
-          const next = Array.from(this.turnItemsEl.querySelectorAll<HTMLElement>('.t3c-turn-pill')).find(button => button.getAttribute('data-item-id') === item.id);
-          next?.focus();
-        }
+        renderDetail();
       };
     }
+    if (follow) this.turnItemsEl.scrollTop = this.turnItemsEl.scrollHeight;
+  }
+
+  private renderApprovalDiff(card: HTMLElement, req: RuntimeRequestItem, isCurrent: () => boolean): void {
+    const toggle = card.createEl('button', {
+      cls: 't3c-approval-diff-toggle', type: 'button', text: '查看文件差异', attr: { 'aria-expanded': 'false' },
+    });
+    const preview = card.createEl('pre', {
+      cls: 't3c-approval-cmd t3c-approval-diff',
+      attr: { tabindex: '0', 'aria-live': 'polite', 'aria-label': '文件差异' },
+    });
+    preview.hidden = true;
+    let loaded = false;
+    let loading = false;
+    toggle.onclick = async () => {
+      if (loading || !isCurrent()) return;
+      if (!loaded) {
+        loading = true;
+        toggle.setAttribute('aria-disabled', 'true');
+        toggle.textContent = '正在读取差异…';
+        const body = await this.ensureManager().loadApprovalDiff(req).catch(() => undefined);
+        if (!isCurrent()) return;
+        loading = false;
+        toggle.setAttribute('aria-disabled', 'false');
+        loaded = Boolean(body);
+        preview.textContent = body ?? '暂时无法读取差异，请在 T3 Code 核对改动后再批准。';
+        preview.hidden = false;
+      } else {
+        preview.hidden = !preview.hidden;
+      }
+      toggle.setAttribute('aria-expanded', String(!preview.hidden));
+      toggle.textContent = !loaded ? '重试读取差异' : preview.hidden ? '查看文件差异' : '收起文件差异';
+      if (!preview.hidden) preview.scrollIntoView({ block: 'nearest' });
+    };
   }
 
   private renderApprovalCards(tab: SidebarTab): void {
     const caps = this.storeState.capabilities;
-    const synchronized = tab.threadId
-      ? this.storeState.activeThreadDetails.get(tab.threadId)?.synchronized === true
-      : false;
+    const detail = tab.threadId ? this.storeState.activeThreadDetails.get(tab.threadId) : undefined;
     const pending = caps.supportsApprovals && this.storeState.connectionPhase === 'connected-rpc'
-      && synchronized && tab.threadId
+      && detail?.synchronized && detail.thread.threadId === tab.threadId
       ? tab.runtimeRequests.filter(req => req.status === 'pending')
       : [];
-    const sig = pending.map(r => [
-      r.id, r.status, r.command ?? '', r.title ?? '', r.toolName ?? '',
-      r.cwd ?? '', r.operation ?? '', r.risk ?? '', String(r.supportsFeedback),
-    ].join('\u0000')).join('|');
     if (pending.length === 0) {
-      this.approvalAreaEl.removeAttribute('data-sig');
+      this.lastApprovalSig = undefined;
       this.approvalAreaEl.empty();
       this.approvalAreaEl.hidden = true;
       return;
     }
-    this.approvalAreaEl.hidden = false;
-    if (this.approvalAreaEl.getAttribute('data-sig') === sig) return;
-    this.approvalAreaEl.empty();
-    this.approvalAreaEl.setAttribute('data-sig', sig);
-
     const rev = this.backendRevision;
     const selectionRevision = tab.selectionRevision;
+    // The same request can receive a new diff. Keep the signature off the DOM
+    // since it also includes unredacted commands and file contents.
+    const sig = JSON.stringify([tab.id, rev, selectionRevision, pending]);
+    if (this.lastApprovalSig === sig && this.approvalAreaEl.firstChild) return;
+    this.lastApprovalSig = sig;
+    this.approvalAreaEl.hidden = false;
+    this.approvalAreaEl.empty();
+
     for (const req of pending) {
       const riskLabel = approvalRiskLabel(req.risk);
       const riskDescriptionId = approvalRiskDescriptionId(req.id);
-      const title = req.title ?? '需要运行审批';
+      const title = redactSensitiveText(req.title ?? '需要运行审批');
       const card = this.approvalAreaEl.createDiv({
         cls: 't3c-approval-card',
         attr: {
@@ -4510,15 +4566,21 @@ export default class ObsidianT3CodeView extends ItemView {
         text: `${riskLabel}：${approvalRiskNote(req.operation)}`,
       });
       if (req.command) {
-        card.createEl('code', { cls: 't3c-approval-cmd', text: redactSensitiveText(req.command) });
-      } else if (req.detail) {
+        if (req.command !== req.title) {
+          card.createEl('code', { cls: 't3c-approval-cmd', text: redactSensitiveText(req.command) });
+        }
+      } else if (req.detail && req.detail !== req.title) {
         card.createEl('code', { cls: 't3c-approval-cmd', text: redactSensitiveText(req.detail) });
       } else {
-        card.createEl('p', { cls: 't3c-muted-note', text: '运行时未提供命令或结构化参数；请在 T3 Code 中核对后再批准。' });
+        card.createEl('p', { cls: 't3c-muted-note', text: '缺少操作详情，请在 T3 Code 核对后再批准。' });
       }
-      if (req.detail) {
+      if (req.command && req.detail && req.detail !== req.command && req.detail !== req.title) {
         card.createEl('p', { cls: 't3c-muted-note', text: redactSensitiveText(req.detail) });
       }
+
+      const isCurrent = () => !this.isStaleTab(tab, rev, selectionRevision)
+        && this.activeTab === tab && this.approvalAreaEl.contains(card);
+      if (req.filePreview) this.renderApprovalDiff(card, req, isCurrent);
 
       let feedbackInput: HTMLInputElement | undefined;
       if (req.supportsFeedback) {
@@ -4534,6 +4596,7 @@ export default class ObsidianT3CodeView extends ItemView {
 
       const actions = div(card, 't3c-approval-actions');
       const respond = async (decision: 'accept' | 'acceptForSession' | 'decline') => {
+        if (!isCurrent()) return;
         const responseKey = `${req.threadId}:${req.id}`;
         if (this.pendingApprovalResponses.has(responseKey)) return;
         const liveDetail = this.storeState.activeThreadDetails.get(tab.threadId ?? '');
@@ -4544,7 +4607,6 @@ export default class ObsidianT3CodeView extends ItemView {
           || liveDetail.thread.threadId !== req.threadId
           || !liveRequest
           || liveRequest.status !== 'pending'
-          || this.isStaleTab(tab, rev, selectionRevision)
         ) {
           this.approvalAreaEl.empty();
           this.approvalAreaEl.hidden = true;
@@ -4565,13 +4627,13 @@ export default class ObsidianT3CodeView extends ItemView {
           if (this.isStaleTab(tab, rev, selectionRevision)) return;
           tab.pendingFeedback.delete(req.id);
         } catch (error) {
-          if (!this.isStaleTab(tab, rev, selectionRevision)) {
+          if (!this.isStaleTab(tab, rev, selectionRevision) && this.activeTab === tab) {
             this.setActionError(redactSensitiveText(error instanceof Error ? error.message : '审批响应失败。'));
           }
         } finally {
           this.pendingApprovalResponses.delete(responseKey);
-          if (!this.isStaleTab(tab, rev, selectionRevision) && this.visible) {
-            this.approvalAreaEl.removeAttribute('data-sig');
+          if (!this.isStaleTab(tab, rev, selectionRevision) && this.activeTab === tab) {
+            this.lastApprovalSig = undefined;
             this.renderApprovalCards(tab);
           }
         }
@@ -4981,7 +5043,8 @@ export default class ObsidianT3CodeView extends ItemView {
   private refreshControls(): void {
     if (!this.visible) return;
     const tab = this.activeTab;
-    if (!tab.threadId) {
+    if (!tab.threadId || !this.storeState.activeThreadDetails.get(tab.threadId)?.synchronized) {
+      this.lastApprovalSig = undefined;
       this.approvalAreaEl.empty();
       this.approvalAreaEl.hidden = true;
     }

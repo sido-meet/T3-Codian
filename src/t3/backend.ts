@@ -206,9 +206,13 @@ export interface ContextUsageSnapshot {
 
 export interface TurnItemSummary {
   id: string;
+  updatedAt?: string;
   runId?: string;
   nodeId?: string;
+  providerThreadId?: string;
   providerTurnId?: string;
+  /** Strong provider item identity shared by a tool and its approval node. */
+  nativeItemRef?: { driver: string; nativeId: string };
   ordinal?: number;
   type: string;
   title?: string;
@@ -241,6 +245,7 @@ export interface OlderSettledPage {
 export interface RuntimeRequestItem {
   id: string;
   threadId: string;
+  runId?: string;
   nodeId?: string;
   providerTurnId?: string;
   kind: string;
@@ -253,6 +258,8 @@ export interface RuntimeRequestItem {
   operation?: 'read' | 'write' | 'network' | 'execute' | 'other';
   risk?: 'low' | 'medium' | 'high';
   turnItemId?: string;
+  /** The matched file revision when the wire projection omitted its diff. */
+  filePreview?: TurnItemSummary;
   supportsFeedback: boolean;
   decision?: string;
   createdAt?: string;

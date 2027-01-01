@@ -26,6 +26,7 @@ vi.mock('../src/ui/confirm-modal', () => ({
 
 import type { BackendCapabilities, BackendEvent, ProviderDescriptor, ThreadDetail } from '../src/t3/backend';
 import { T3BackendManager } from '../src/t3/backend-manager';
+import { parseThreadSnapshot } from '../src/t3/protocol-v2';
 import type { T3AuthManager } from '../src/t3/auth';
 import { UncertainWriteError, type RpcBackend } from '../src/t3/rpc-backend';
 import { T3Store } from '../src/t3/store';
@@ -1025,6 +1026,78 @@ describe('ObsidianT3CodeView V2 UI', () => {
     doc.dispatchEvent(new FakeEvent('pointerdown', { target: doc.body }));
     expect(history.hidden).toBe(true);
     await view.onClose();
+  });
+
+  it.each(['row', 'portal', 'prevented portal'])('returns to the history row when Obsidian hides its menu before Escape reaches the sidebar (%s)', async source => {
+    rpcMocks.listThreads.mockResolvedValue([makeThread()]);
+    const { view, root, doc } = setupView();
+    await view.onOpen();
+    try {
+      await waitReady(view);
+      const history = root.querySelector('.t3c-history-popover')!;
+      const trigger = root.querySelector('[aria-label="会话历史"]')!;
+      trigger.click();
+      await flush();
+      const row = history.querySelector('.t3c-session-row')!;
+      row.focus();
+      row.dispatchEvent(new FakeEvent('keydown', { key: 'F10', shiftKey: true }));
+      const menuItem = doc.body.createDiv({ cls: 'menu-item' });
+      if (source !== 'row') menuItem.focus();
+      const escape = new FakeEvent('keydown', { key: 'Escape', target: doc.activeElement });
+      if (source === 'prevented portal') escape.preventDefault();
+      testMenus()[0].hide();
+      menuItem.remove();
+      row.focus();
+      await Promise.resolve();
+      doc.dispatchEvent(escape);
+      // Obsidian otherwise handles Escape again at window and focuses the editor.
+      if (!escape.propagationStopped) doc.body.focus();
+      expect(history.hidden).toBe(false);
+      expect(escape.defaultPrevented).toBe(true);
+      expect(doc.activeElement === row).toBe(true);
+      await flush();
+      doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+      expect(history.hidden).toBe(true);
+      expect(doc.activeElement).toBe(trigger);
+    } finally {
+      await view.onClose();
+    }
+  });
+
+  it.each(['row', 'more'])('keeps the history %s focused while another thread changes under the open menu', async source => {
+    const thread = makeThread();
+    const other = makeThread({ threadId: 'other', title: '周会记录' });
+    const h = createRpcHarness({ threads: [thread, other], capabilities: { threadPinning: true } });
+    await h.view.onOpen();
+    try {
+      await waitReady(h.view);
+      const history = h.root.querySelector('.t3c-history-popover')!;
+      const trigger = h.root.querySelector('[aria-label="会话历史"]')!;
+      trigger.click();
+      await flush();
+      const target = () => source === 'row'
+        ? history.querySelectorAll('.t3c-session-row').find(el => el.textContent.includes(thread.title))!
+        : history.querySelector(`[aria-label="管理会话：${thread.title}"]`)!;
+      const first = target();
+      first.focus();
+      if (source === 'row') first.dispatchEvent(new FakeEvent('keydown', { key: 'F10', shiftKey: true }));
+      else first.click();
+      expect(testMenus()).toHaveLength(1);
+      h.store.setThreads([{ ...other, title: '已更新的周会记录' }, thread]);
+      expect(history.textContent).toContain('已更新的周会记录');
+      expect(h.doc.activeElement === target()).toBe(true);
+      testMenus()[0].hide();
+      const escape = new FakeEvent('keydown', { key: 'Escape', target: h.doc.activeElement });
+      h.doc.dispatchEvent(escape);
+      expect(escape.propagationStopped).toBe(true);
+      expect(history.hidden).toBe(false);
+      await flush();
+      h.doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', target: h.doc.activeElement }));
+      expect(history.hidden).toBe(true);
+      expect(h.doc.activeElement === trigger).toBe(true);
+    } finally {
+      await h.view.onClose();
+    }
   });
 
   it('marks a visible reply read once on open and on new completion, respecting a manual rewind and hidden panes', async () => {
@@ -4487,6 +4560,7 @@ describe('ObsidianT3CodeView V2 UI', () => {
       setRuntimeMode: vi.fn(async () => undefined),
       setInteractionMode: vi.fn(async () => undefined),
       respondRuntimeRequest: vi.fn(async () => undefined),
+      loadApprovalDiff: vi.fn(async () => undefined),
       ...(loadOlder ? { loadOlderThreads: loadOlder } : {}),
     } as unknown as RpcBackend;
     let seq = 0;
@@ -6804,6 +6878,304 @@ describe('ObsidianT3CodeView V2 UI', () => {
       vi.useRealTimers();
       await h.view.onClose();
     }
+  });
+
+  describe('R2 approval cards across file changes and tabs', () => {
+    const thread = makeThread({ status: 'waiting', pendingRequestCount: 1 });
+    const request = {
+      id: 'file-approval', threadId: thread.threadId, kind: 'file-change', status: 'pending',
+      title: '修改周会纪要', detail: '本周计划.md +旧日期', supportsFeedback: true,
+    };
+    const detail: ThreadDetail = {
+      thread, messages: [], turnItems: [], runIds: [], lastSequence: 1, synchronized: true,
+      contextUsage: { status: 'unknown' }, runtimeRequests: [request],
+    };
+
+    async function openApproval() {
+      const h = createRpcHarness({ threads: [thread], detail });
+      await h.view.onOpen();
+      await waitReady(h.view);
+      await (h.view as unknown as { switchThread(thread: CliThread): Promise<void> }).switchThread(thread);
+      const approve = h.root.querySelector('.t3c-approval-actions')!.querySelector('button')!;
+      return { ...h, approve };
+    }
+
+    const projected = {
+      ...request, command: '周会.md · +1 · -1', detail: '修改日期？', turnItemId: 'step',
+      filePreview: { id: 'step', type: 'file_change', title: '周会.md', updatedAt: '2027-01-01T00:00:00.000Z' },
+    };
+    async function openPreview() {
+      const h = await openApproval();
+      expect(h.root.querySelector('.t3c-approval-diff-toggle')).toBeNull();
+      h.store.setThreadDetail(thread.threadId, { ...detail, lastSequence: 2, runtimeRequests: [projected] });
+      const toggle = h.root.querySelector('.t3c-approval-diff-toggle')!;
+      return { ...h, toggle, load: vi.mocked(h.rpc.loadApprovalDiff) };
+    }
+
+    it.each([
+      ['add', '新增', { additions: 1, deletions: 0 }, ' · +1 · -0'],
+      ['delete', '删除', { deletions: 3 }, ' · -3'],
+      ['update', '修改', { additions: 2 }, ' · +2'],
+    ] as const)(
+      'shows the absolute path once for a native %s approval but preserves a separate grant root', async (operation, label, stats, suffix) => {
+        const h = await openApproval();
+        try {
+          const path = 'E:/test-vault/工作安排/周五会议纪要.md';
+          const nativeItemRef = { driver: 'codex', strength: 'strong', nativeId: 'patch' };
+          const show = (prompt: string, counts?: { additions?: number; deletions?: number }) => {
+            const { detail } = parseThreadSnapshot({
+              thread: { id: thread.threadId, projectId: thread.projectId },
+              turnItems: [
+                { ...projected.filePreview, fileName: path, nativeItemRef, changes: [{ operation, path }], ...counts },
+                { id: 'confirm', type: 'approval_request', requestId: request.id, nativeItemRef, prompt },
+              ],
+              runtimeRequests: [{ id: request.id, kind: 'file-change', status: 'pending' }],
+            });
+            h.store.setThreadDetail(thread.threadId, { ...detail, synchronized: true });
+            return h.root.querySelector('.t3c-approval-card')!;
+          };
+          const short = show(`${operation} ${path}`);
+          expect.soft(short.textContent.split(path)).toHaveLength(2);
+          expect.soft(short.getAttribute('aria-label')).toContain(`${label} ${path}`);
+          expect(short.querySelector('.t3c-approval-diff-toggle')).not.toBeNull();
+          const counted = show(`${operation} ${path}`, stats);
+          expect.soft(counted.textContent.split(path)).toHaveLength(2);
+          expect.soft(counted.querySelector('.t3c-approval-title')?.textContent).toBe(`${label} ${path}${suffix}`);
+          expect(counted.querySelector('.t3c-approval-risk-label')?.textContent).toBe('高风险');
+          const scoped = show(`${operation} ${path}\nwrite E:/other-root`, stats);
+          expect(scoped.textContent).toContain('write E:/other-root');
+          expect(scoped.textContent).toContain(`${label} ${path}${suffix}`);
+        } finally {
+          await h.view.onClose();
+        }
+      },
+    );
+
+    it('reads a projected file only once on explicit inspection and lets the user collapse it', async () => {
+      const h = await openPreview();
+      try {
+        const card = h.root.querySelector('.t3c-approval-card')!;
+        expect(card.textContent).toContain('周会.md');
+        expect(card.textContent).toContain('修改日期？');
+        expect(h.load).not.toHaveBeenCalled();
+        expect(h.toggle?.textContent).toBe('查看文件差异');
+        h.load.mockResolvedValue('-周四\n+周五 <b>正文</b>');
+        h.toggle.click();
+        h.toggle.click();
+        await flush();
+        const preview = card.querySelector('.t3c-approval-diff')!;
+        expect(preview.textContent).toBe('-周四\n+周五 <b>正文</b>');
+        expect(preview.children).toHaveLength(0);
+        expect(preview.hidden).toBe(false);
+        expect(preview.lastScrollOptions).toEqual({ block: 'nearest' });
+        expect(h.toggle.getAttribute('aria-expanded')).toBe('true');
+        h.toggle.click();
+        expect(preview.hidden).toBe(true);
+        h.toggle.click();
+        expect(preview.hidden).toBe(false);
+        expect(h.load).toHaveBeenCalledExactlyOnceWith(projected);
+        expect(h.rpc.respondRuntimeRequest).not.toHaveBeenCalled();
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it.each(['empty', 'error'])('offers a safe retry on %s without losing the reason for declining', async failure => {
+      const h = await openPreview();
+      try {
+        if (failure === 'empty') h.load.mockResolvedValueOnce(undefined);
+        else h.load.mockRejectedValueOnce(new Error('unexpected ?ticket=fixture-value'));
+        h.load.mockResolvedValueOnce('+周一');
+        const feedback = h.root.querySelector('.t3c-approval-feedback')!;
+        feedback.value = '日期有误';
+        feedback.dispatchEvent(new FakeEvent('input'));
+        h.toggle.click();
+        await flush();
+        expect(h.toggle.textContent).toContain('重试');
+        expect(h.root.querySelector('.t3c-approval-card')!.textContent).toContain('T3 Code');
+        expect(h.root.textContent).not.toContain('fixture-value');
+        h.toggle.click();
+        await flush();
+        expect(h.root.querySelector('.t3c-approval-diff')!.textContent).toBe('+周一');
+        expect(h.root.querySelector('.t3c-approval-feedback')!.value).toBe('日期有误');
+        expect(h.load).toHaveBeenCalledTimes(2);
+        expect(h.rpc.respondRuntimeRequest).not.toHaveBeenCalled();
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it.each(['tab', 'revision', 'withdrawn'])('discards delayed approval text after a change of %s', async change => {
+      const h = await openPreview();
+      try {
+        let resolve!: (value: string) => void;
+        h.load.mockReturnValueOnce(new Promise<string>(done => { resolve = done; }));
+        const previous = h.root.querySelector('.t3c-approval-card')!;
+        h.toggle.click();
+        if (change === 'tab') h.root.querySelector('[aria-label="新开标签页"]')!.click();
+        else h.store.setThreadDetail(thread.threadId, {
+          ...detail, lastSequence: 3,
+          runtimeRequests: change === 'withdrawn' ? [] : [
+            { ...projected, filePreview: { ...projected.filePreview, updatedAt: '2027-01-01T00:00:05.000Z' } },
+          ],
+        });
+        resolve('+旧周五');
+        await flush();
+        expect(h.root.textContent).not.toContain('旧周五');
+        expect(previous.textContent).not.toContain('旧周五');
+        h.toggle.click();
+        expect(h.load).toHaveBeenCalledTimes(1);
+        if (change === 'revision') {
+          h.load.mockResolvedValueOnce('+下周一');
+          h.root.querySelector('.t3c-approval-diff-toggle')!.click();
+          await flush();
+          expect(h.root.querySelector('.t3c-approval-diff')!.textContent).toBe('+下周一');
+        }
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('redacts the approval step label, tooltip and expanded tool output as well as the card', async () => {
+      const h = await openApproval();
+      try {
+        const step = {
+          id: 'prompt', type: 'approval_request', title: '修改日期 ?ticket=example-label',
+          detail: '查看 ?token=example-detail', body: 'Bearer example-output',
+        };
+        h.store.setThreadDetail(thread.threadId, { ...detail, turnItems: [step], lastSequence: 2 });
+        const pill = h.root.querySelector('.t3c-turn-pill')!;
+        expect.soft(pill.textContent).toContain('修改日期 ?ticket=[REDACTED]');
+        expect.soft(pill.getAttribute('aria-label')).not.toContain('example-label');
+        expect.soft(pill.getAttribute('title')).toBe('查看 ?token=[REDACTED]');
+        pill.click();
+        const expanded = h.root.querySelector('.t3c-turn-detail')!;
+        expect.soft(expanded.textContent).not.toContain('example-');
+        expect.soft(expanded.textContent).toContain('Bearer [REDACTED]');
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('preserves selected tool output and its scroll position while the reply streams', async () => {
+      const h = await openApproval();
+      try {
+        const step = { id: 'command', type: 'command_execution', body: '普通步骤\n'.repeat(120) };
+        h.store.setThreadDetail(thread.threadId, { ...detail, turnItems: [step], lastSequence: 2 });
+        h.root.querySelector('.t3c-turn-pill')!.click();
+        const output = h.root.querySelector('.t3c-turn-detail-body')!;
+        output.scrollTop = 80;
+        h.store.setThreadDetail(thread.threadId, {
+          ...detail, lastSequence: 3, turnItems: [step, { id: 'reply', type: 'assistant_message', body: '继续' }],
+        });
+        expect(h.root.contains(output)).toBe(true);
+        expect(h.root.querySelector('.t3c-turn-detail-body')!.scrollTop).toBe(80);
+        h.store.setThreadDetail(thread.threadId, {
+          ...detail, lastSequence: 4, turnItems: [{ ...step, body: '完成' }],
+        });
+        expect(h.root.querySelector('.t3c-turn-detail-body')!.textContent).toBe('完成');
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('explains how to verify a file when only the approval prompt has arrived', async () => {
+      const h = await openApproval();
+      try {
+        const prompt = '允许删除旧纪要？';
+        h.store.setThreadDetail(thread.threadId, {
+          ...detail, lastSequence: 2, runtimeRequests: [{ ...request, title: prompt, detail: prompt, turnItemId: 'prompt' }],
+        });
+        const card = h.root.querySelector('.t3c-approval-card')!;
+        expect.soft(card.textContent.split(prompt)).toHaveLength(2);
+        expect.soft(card.textContent).toContain('在 T3 Code 核对');
+        expect(card.querySelector('.t3c-approval-diff-toggle')).toBeNull();
+        expect(h.rpc.loadApprovalDiff).not.toHaveBeenCalled();
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('redacts sensitive approval titles in the visible card and accessible name', async () => {
+      const h = await openApproval();
+      try {
+        const changed = { ...request, title: '确认访问 ?ticket=example-fixture' };
+        h.store.setThreadDetail(thread.threadId, { ...detail, lastSequence: 2, runtimeRequests: [changed] });
+        const card = h.root.querySelector('.t3c-approval-card')!;
+        expect(card.querySelector('.t3c-approval-title')?.textContent).toBe('确认访问 ?ticket=[REDACTED]');
+        expect(card.getAttribute('aria-label')).toContain('确认访问 ?ticket=[REDACTED]');
+        expect(card.textContent).not.toContain('example-fixture');
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('shows a replacement diff once and rejects the button for the previous contents', async () => {
+      const h = await openApproval();
+      try {
+        const feedback = h.root.querySelector('.t3c-approval-feedback')!;
+        feedback.value = '日期不对';
+        feedback.dispatchEvent(new FakeEvent('input'));
+        const changed = { ...request, detail: '本周计划.md +新日期' };
+        h.store.setThreadDetail(thread.threadId, { ...detail, lastSequence: 2, runtimeRequests: [changed] });
+        const card = h.root.querySelector('.t3c-approval-card')!;
+        expect.soft(card.textContent).not.toContain('旧日期');
+        expect.soft(card.textContent.split(changed.detail)).toHaveLength(2);
+        expect.soft(card.querySelector('.t3c-approval-feedback')?.value).toBe('日期不对');
+        h.approve.click();
+        await flush();
+        expect.soft(h.rpc.respondRuntimeRequest).not.toHaveBeenCalled();
+        expect(h.root.contains(card)).toBe(true);
+        card.querySelector('.t3c-approval-actions')!.querySelector('button')!.click();
+        await flush();
+        expect(h.rpc.respondRuntimeRequest).toHaveBeenCalledTimes(1);
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('rejects an approval control left behind when the user switches to a new tab', async () => {
+      const h = await openApproval();
+      try {
+        h.root.querySelector('[aria-label="新开标签页"]')!.click();
+        h.approve.click();
+        await flush();
+        expect(h.rpc.respondRuntimeRequest).not.toHaveBeenCalled();
+        expect(h.root.querySelectorAll('.t3c-approval-card').length).toBe(0);
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('hides a cached approval as soon as the final thread subscription is released', async () => {
+      const h = await openApproval();
+      try {
+        h.store.removeThreadDetail(thread.threadId);
+        expect(h.root.querySelectorAll('.t3c-approval-card').length).toBe(0);
+        h.approve.click();
+        await flush();
+        expect(h.rpc.respondRuntimeRequest).not.toHaveBeenCalled();
+      } finally {
+        await h.view.onClose();
+      }
+    });
+
+    it('keeps a late response from restoring the old card in a new tab', async () => {
+      const h = await openApproval();
+      let finish!: () => void;
+      vi.mocked(h.rpc.respondRuntimeRequest).mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
+      try {
+        h.approve.click();
+        expect(h.rpc.respondRuntimeRequest).toHaveBeenCalledTimes(1);
+        h.root.querySelector('[aria-label="新开标签页"]')!.click();
+        expect(h.root.querySelectorAll('.t3c-approval-card').length).toBe(0);
+        finish();
+        await flush();
+        expect(h.root.querySelectorAll('.t3c-approval-card').length).toBe(0);
+      } finally {
+        await h.view.onClose();
+      }
+    });
   });
 
   it('makes approval responses idempotent while a decision is in flight (#103)', async () => {

@@ -4,8 +4,8 @@ import type { BackendEvent, OlderSettledInfo, OlderSettledPage, ProviderDescript
 import type { CliThread } from './cli';
 import { LifecycleSupersededError } from './lifecycle';
 import {
-  parseServerProviders, parseShellSnapshot, parseThreadSnapshot, parseV2Thread, reduceThreadStreamItem,
-  type ThreadStreamAccumulator,
+  parseServerProviders, parseShellSnapshot, parseThreadSnapshot, parseV2Thread, reconcilePendingRequests, reduceThreadStreamItem,
+  type ApprovalClearance, type ThreadStreamAccumulator,
 } from './protocol-v2';
 import { record, redactSensitiveText } from './rpc';
 import type { RpcStreams, RpcTransport } from './rpc-transport';
@@ -39,6 +39,19 @@ function canonicalPath(p: string): string {
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
 
+function mergeThreadMetadata(row: CliThread, next: CliThread, previous?: CliThread): CliThread {
+  // Only snapshots and thread metadata updates carry the full row. Other
+  // events can update run progress but still have an older title or pin.
+  if (!previous) {
+    const { pendingRequestCount, pendingRequestId } = row;
+    return { ...row, ...next, pendingRequestCount, pendingRequestId };
+  }
+  const { status, latestRunId, latestRunCompletedAt, unread } = next;
+  if (previous.status === status && previous.latestRunId === latestRunId
+    && previous.latestRunCompletedAt === latestRunCompletedAt && previous.unread === unread) return row;
+  return { ...row, status, latestRunId, latestRunCompletedAt, unread };
+}
+
 /** Shell, provider and thread projections survive physical reconnects within one session. */
 export class RpcSubscriptions implements RpcStreams {
   private providerRevision = 0;
@@ -58,6 +71,7 @@ export class RpcSubscriptions implements RpcStreams {
   private displayedThreads: CliThread[] = [];
   // An ID with a revision but no thread is a deletion tombstone.
   private readonly shellThreadRevisions = new Map<string, ShellRevision>();
+  private readonly approvalClears = new Map<string, ApprovalClearance>();
   olderSettledInfo?: OlderSettledInfo & { firstPageSequence?: number };
   private publishedCursor?: { info: OlderSettledInfo; projectId: string };
   private providers: ProviderDescriptor[] = [];
@@ -181,8 +195,75 @@ export class RpcSubscriptions implements RpcStreams {
 
   private syncThreadsToStore(): void {
     if (this.resolvedProjectId === undefined) return;
-    this.displayedThreads = this.filteredThreads();
+    const rows = this.filteredThreads();
+    // The sidebar keeps its menu handlers when the rendered data is identical.
+    // Keep the exact same target for the write guard on these unchanged rows.
+    for (const [index, row] of rows.entries()) {
+      const previous = this.displayedThreads[index];
+      if (previous === row || previous?.threadId !== row.threadId) continue;
+      if (JSON.stringify(previous) !== JSON.stringify(row)) continue;
+      rows[index] = previous;
+      this.shellThreads.set(row.threadId, previous);
+    }
+    this.displayedThreads = rows;
     this.#transport.options.store?.setThreads(this.displayedThreads);
+  }
+
+  private applyShellThread(thread: CliThread, revision: ShellRevision): void {
+    const id = thread.threadId;
+    const prior = this.shellThreadRevisions.get(id)?.sequence ?? -1;
+    const newerRow = revision.sequence > prior || (revision.sequence === prior
+      && revision.source === 'live' && this.shellThreads.has(id));
+    if (!newerRow && !this.shellThreads.has(id)) return;
+    const sub = this.threadSubs.get(id);
+    const previous = sub?.acc.detail;
+    // A newer detail may already have renamed this row. Its title revision
+    // cannot tell us when the individual approvals were issued.
+    const priorClear = this.approvalClears.get(id);
+    if (thread.closedRequestId || (thread.pendingRequestId === null && revision.sequence > (priorClear?.through ?? -1))) {
+      const clear = priorClear ?? { through: -1 };
+      if (thread.closedRequestId) (clear.closed ??= new Set()).add(thread.closedRequestId);
+      else clear.through = revision.sequence;
+      this.approvalClears.set(id, clear);
+      if (sub && previous && (!previous.thread.projectId || previous.thread.projectId === thread.projectId)) {
+        reconcilePendingRequests(sub.acc, clear, thread);
+      }
+    }
+    if (newerRow) {
+      this.shellThreadRevisions.set(id, revision);
+      this.shellThreads.set(id, this.withCurrentApprovals(thread, revision.sequence));
+    }
+    if (sub && sub.acc.detail !== previous) this.emitThreadDetail(sub, previous);
+  }
+
+  private withCurrentApprovals(thread: CliThread, sequence: number): CliThread {
+    const acc = this.threadSubs.get(thread.threadId)?.acc;
+    if (thread.pendingRequestId && this.approvalClears.get(thread.threadId)?.closed?.has(thread.pendingRequestId)) {
+      thread = {
+        ...thread, pendingRequestId: undefined, pendingRequestCount: undefined,
+        status: thread.status === 'waiting' ? acc?.detail?.thread.status ?? 'idle' : thread.status,
+      };
+    }
+    if (!acc?.detail?.synchronized) return thread;
+    const detail = acc.detail;
+    if (detail.thread.threadId !== thread.threadId) return thread;
+    if (detail.thread.projectId && detail.thread.projectId !== thread.projectId) return thread;
+
+    // Shell and detail arrive independently. A known request can already be
+    // withdrawn, but an unseen request on the same run may be the next prompt.
+    if (sequence > detail.lastSequence) {
+      if (thread.latestRunId && thread.latestRunId !== detail.latestRunId) return thread;
+      const requests = acc.rawProjection.runtimeRequests;
+      if (thread.pendingRequestId && Array.isArray(requests)
+        && !requests.some(item => record(item).id === thread.pendingRequestId)) return thread;
+    }
+    const { pendingRequestCount, pendingRequestId } = detail.thread;
+    // The inbox also uses waiting alone to flag a thread as actionable.
+    const status = thread.status === 'waiting' && detail.thread.status === 'rolled_back' && !pendingRequestCount
+      ? 'rolled_back' : thread.status;
+    if (thread.status === status && thread.pendingRequestCount === pendingRequestCount
+      && thread.pendingRequestId === pendingRequestId) return thread;
+    return { ...thread, status, pendingRequestCount, pendingRequestId };
   }
 
   private syncOlderSettledToStore(): void {
@@ -215,6 +296,7 @@ export class RpcSubscriptions implements RpcStreams {
     this.shellProjects.clear();
     this.shellThreads.clear();
     this.shellThreadRevisions.clear();
+    this.approvalClears.clear();
     this.olderSettledInfo = undefined;
   }
 
@@ -246,12 +328,7 @@ export class RpcSubscriptions implements RpcStreams {
     source: 'snapshot' | 'page',
   ): void {
     const revision = { sequence: snapshotSequence, source };
-    for (const thread of threads) {
-      const id = thread.threadId;
-      if (snapshotSequence <= (this.shellThreadRevisions.get(id)?.sequence ?? -1)) continue;
-      this.shellThreads.set(id, thread);
-      this.shellThreadRevisions.set(id, revision);
-    }
+    for (const thread of threads) this.applyShellThread(thread, revision);
   }
 
   private applyShellSnapshot(parsed: ReturnType<typeof parseShellSnapshot>, merge: boolean): boolean {
@@ -280,6 +357,11 @@ export class RpcSubscriptions implements RpcStreams {
     }
     for (const p of parsed.projects) this.updateProject(p.id, p.workspaceRoot, snapshotSequence, 'snapshot', p.title);
     this.mergeThreads(parsed, 'snapshot');
+    if (!merge) {
+      for (const id of this.approvalClears.keys()) {
+        if (!this.shellThreads.has(id) && !this.threadSubs.has(id)) this.approvalClears.delete(id);
+      }
+    }
     this.shellSequence = Math.max(this.shellSequence, snapshotSequence);
     if (olderSettled && olderSettled.asOfSequence > (this.olderSettledInfo?.asOfSequence ?? -1)) {
       this.olderSettledInfo = olderSettled;
@@ -365,15 +447,15 @@ export class RpcSubscriptions implements RpcStreams {
       const thread = kind === 'thread.updated' ? parseV2Thread(item.thread) : undefined;
       const id = kind === 'thread.removed' ? item.threadId : thread?.threadId;
       if (typeof id !== 'string') return;
-      const previous = this.shellThreadRevisions.get(id)?.sequence;
-      if (previous !== undefined && (sequence < previous || (sequence === previous && !this.shellThreads.has(id)))) return;
       if (thread) {
         if (item.location === 'archive') thread.archived = true;
-        this.shellThreads.set(id, thread);
+        this.applyShellThread(thread, { sequence, source: 'live' });
       } else {
+        if (sequence < (this.shellThreadRevisions.get(id)?.sequence ?? -1)) return;
         this.shellThreads.delete(id);
+        this.approvalClears.delete(id);
+        this.shellThreadRevisions.set(id, { sequence, source: 'live' });
       }
-      this.shellThreadRevisions.set(id, { sequence, source: 'live' });
       this.syncThreadsToStore();
     } else if (kind === 'project.updated') {
       const p = record(item.project);
@@ -452,8 +534,10 @@ export class RpcSubscriptions implements RpcStreams {
       requestCompletionMarker: true,
       ...(afterSeq !== undefined && afterSeq > 0 ? { afterSequence: afterSeq } : {}),
     };
+    const isCurrent = () => !unsubscribed && this.threadSubs.get(sub.threadId) === sub
+      && this.#transport.isCurrent(epoch, attempt) && this.#transport.rpc === currentRpc && !currentRpc.isClosed;
     const handle = currentRpc.subscribe('orchestration.subscribeThread', payload, chunk => {
-      if (!this.#transport.isCurrent(epoch, attempt) || this.#transport.rpc !== currentRpc) return;
+      if (!isCurrent()) return;
       this.handleThreadChunk(sub, chunk);
     });
     const wrappedUnsub = () => {
@@ -461,37 +545,67 @@ export class RpcSubscriptions implements RpcStreams {
       handle.unsubscribe();
     };
     sub.streamHandle = { unsubscribe: wrappedUnsub };
-    void handle.result.catch(error => {
-      if (
-        unsubscribed
-        || this.#transport.intentionalClose
-        || !this.#transport.isCurrent(epoch, attempt)
-        || this.#transport.rpc !== currentRpc
-        || currentRpc.isClosed
-        || this.threadSubs.get(sub.threadId) !== sub
-        || sub.streamHandle?.unsubscribe !== wrappedUnsub
-      ) {
-        return;
-      }
-      sub.streamHandle = undefined;
-      const message = redactSensitiveText(error instanceof Error ? error.message : '会话订阅被服务端拒绝。');
-      for (const listener of [...sub.listeners]) {
-        listener({ type: 'error', message });
-      }
-    });
+    const ended = (message: string) => {
+      if (!isCurrent() || this.#transport.intentionalClose || sub.streamHandle?.unsubscribe !== wrappedUnsub) return;
+      this.endThreadStream(sub, message);
+    };
+    void handle.result.then(
+      () => ended('会话订阅已结束，请重试同步。'),
+      error => ended(redactSensitiveText(error instanceof Error ? error.message : '会话订阅被服务端拒绝。')),
+    );
   }
 
-  private emitThreadDetail(sub: ThreadSubscriptionState, detail: ThreadDetail): void {
-    this.#transport.options.store?.setThreadDetail(sub.threadId, detail);
-    const existing = this.shellThreads.get(detail.thread.threadId);
-    if (existing && detail.lastSequence >= (this.shellThreadRevisions.get(existing.threadId)?.sequence ?? -1)) {
-      this.shellThreads.set(existing.threadId, { ...existing, ...detail.thread });
-      this.shellThreadRevisions.set(existing.threadId, { sequence: detail.lastSequence, source: 'live' });
-      this.syncThreadsToStore();
+  private endThreadStream(sub: ThreadSubscriptionState, message: string): void {
+    sub.streamHandle?.unsubscribe();
+    sub.streamHandle = undefined;
+    sub.resyncGen++;
+    sub.resyncing = false;
+    sub.bufferedDuringResync = [];
+    this.markThreadUnsynchronized(sub);
+    for (const listener of [...sub.listeners]) listener({ type: 'error', message });
+  }
+
+  private updateShellFromDetail(detail: ThreadDetail, previous?: ThreadDetail): void {
+    if (previous?.thread === detail.thread && previous.synchronized === detail.synchronized) return;
+    const { threadId, projectId } = detail.thread;
+    const existing = this.shellThreads.get(threadId);
+    if (!existing || (projectId && existing.projectId !== projectId)) return;
+    const sequence = this.shellThreadRevisions.get(threadId)?.sequence ?? -1;
+    const row = detail.lastSequence >= sequence
+      ? mergeThreadMetadata(existing, detail.thread, previous?.thread)
+      : existing;
+    if (row !== existing) {
+      this.shellThreadRevisions.set(threadId, { sequence: detail.lastSequence, source: 'live' });
     }
+    const updated = this.withCurrentApprovals(row, sequence);
+    if (updated === existing) return;
+    this.shellThreads.set(threadId, updated);
+    this.syncThreadsToStore();
+  }
+
+  private emitThreadDetail(sub: ThreadSubscriptionState, previous?: ThreadDetail): void {
+    const { acc } = sub;
+    if (!acc.detail) return;
+    if (acc.detail.thread.threadId !== sub.threadId) {
+      sub.acc = { rawProjection: {}, seenEventIds: new Set() };
+      this.endThreadStream(sub, '会话标识已变化，请重试同步。');
+      return;
+    }
+    if (previous?.thread !== acc.detail.thread || previous.runtimeRequests !== acc.detail.runtimeRequests) {
+      this.reconcileApprovals(sub.threadId, acc);
+    }
+    const detail = acc.detail;
+    this.#transport.options.store?.setThreadDetail(sub.threadId, detail);
+    this.updateShellFromDetail(detail, previous);
     for (const listener of [...sub.listeners]) {
       listener({ type: 'thread.detail', detail });
     }
+  }
+
+  private reconcileApprovals(id: string, acc: ThreadStreamAccumulator): void {
+    const shell = this.shellThreads.get(id);
+    if (shell && acc.detail?.thread.projectId && acc.detail.thread.projectId !== shell.projectId) return;
+    reconcilePendingRequests(acc, this.approvalClears.get(id), shell);
   }
 
   private async resyncThreadOverHttp(sub: ThreadSubscriptionState): Promise<void> {
@@ -525,22 +639,17 @@ export class RpcSubscriptions implements RpcStreams {
       };
       const buffered = sub.bufferedDuringResync;
       sub.bufferedDuringResync = [];
+      this.reconcileApprovals(sub.threadId, mergedAcc);
       for (const chunk of buffered) {
-        const nextRes = reduceThreadStreamItem(mergedAcc, chunk, sub.threadId);
-        if (nextRes.detail && !nextRes.detail.synchronized) {
-          mergedAcc.detail = { ...nextRes.detail, synchronized: true };
-        }
+        reduceThreadStreamItem(mergedAcc, chunk, sub.threadId);
+        this.reconcileApprovals(sub.threadId, mergedAcc);
       }
       const prevDetail = sub.acc.detail;
       if (prevDetail && mergedAcc.detail && mergedAcc.detail.lastSequence < prevDetail.lastSequence) {
         return;
       }
-      sub.acc.rawProjection = mergedAcc.rawProjection;
-      sub.acc.seenEventIds = mergedAcc.seenEventIds;
-      sub.acc.detail = mergedAcc.detail;
-      if (sub.acc.detail) {
-        this.emitThreadDetail(sub, sub.acc.detail);
-      }
+      sub.acc = mergedAcc;
+      this.emitThreadDetail(sub);
     } catch (error) {
       if (error instanceof LifecycleSupersededError || epoch !== this.#transport.epoch
         || this.threadSubs.get(sub.threadId) !== sub || resyncGen !== sub.resyncGen) return;
@@ -569,33 +678,27 @@ export class RpcSubscriptions implements RpcStreams {
           sub.resyncGen++;
           sub.resyncing = false;
           sub.bufferedDuringResync = [];
-          sub.acc.rawProjection = incoming.rawProjection;
-          sub.acc.detail = { ...incoming.detail, synchronized: false };
-          sub.acc.seenEventIds.clear();
-          this.emitThreadDetail(sub, sub.acc.detail);
+          sub.acc = { ...incoming, seenEventIds: new Set() };
+          this.emitThreadDetail(sub);
         }
         return;
       }
       if (chunkKind === 'event' || chunkKind === 'unknown-event') {
         sub.bufferedDuringResync.push(rawChunk);
       }
-      if (chunkKind === 'synchronized') return;
-      if (sub.acc.detail) {
-        const res = reduceThreadStreamItem(sub.acc, rawChunk, sub.threadId);
-        if (res.detail) {
-          this.emitThreadDetail(sub, res.detail);
-        }
-      }
-      return;
+      if (chunkKind === 'synchronized' || !sub.acc.detail) return;
     }
 
+    const previous = sub.acc.detail;
     const res = reduceThreadStreamItem(sub.acc, rawChunk, sub.threadId);
     if (res.resyncRequired) {
       void this.resyncThreadOverHttp(sub);
       return;
     }
     if (res.detail) {
-      this.emitThreadDetail(sub, res.detail);
+      const type = record(item.event).type;
+      const full = chunkKind === 'snapshot' || (typeof type === 'string' && type.startsWith('thread.'));
+      this.emitThreadDetail(sub, full ? undefined : previous);
     }
   }
 
@@ -677,6 +780,7 @@ export class RpcSubscriptions implements RpcStreams {
         if (entry.listeners.size === 0) {
           entry.streamHandle?.unsubscribe();
           this.threadSubs.delete(threadId);
+          this.#transport.options.store?.removeThreadDetail(threadId);
         }
       },
     };

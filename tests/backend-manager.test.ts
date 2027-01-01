@@ -102,6 +102,23 @@ describe('T3BackendManager', () => {
     expect(store.getSnapshot().connectionPhase).toBe('disconnected');
   });
 
+  it('R2 retains a live approval received while startup is waiting for provider configuration', async () => {
+    const { manager, rpc, store } = createRaceHarness();
+    let finish!: () => void;
+    rpc.getProviders.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+    const connecting = manager.connect('/repo');
+    await vi.waitFor(() => expect(rpc.listThreads).toHaveBeenCalledOnce());
+    const incoming = { threadId: 'current', title: '周会', status: 'waiting', pendingRequestCount: 1 };
+    store.setThreads([incoming]);
+    finish();
+    await connecting;
+    try {
+      expect(store.getSnapshot().threads[0]).toBe(incoming);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('does not issue a thread refresh before the RPC connection is ready', async () => {
     const { manager, rpc, store } = createRaceHarness();
     let finishConnect!: () => void;

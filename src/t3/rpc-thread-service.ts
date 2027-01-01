@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
   supportsThreadAction, threadActionConfirmed,
-  type ApprovalResponseInput, type BackendModelSelection, type OlderSettledPage, type SendMessageInput, type ThreadAction,
+  type ApprovalResponseInput, type BackendModelSelection, type OlderSettledPage, type RuntimeRequestItem,
+  type SendMessageInput, type ThreadAction,
 } from './backend';
 import type { CliThread } from './cli';
 import { LifecycleSupersededError } from './lifecycle';
-import { parseOlderSettledPage, parseThreadSnapshot } from './protocol-v2';
+import { parseApprovalDiff, parseOlderSettledPage, parseThreadSnapshot } from './protocol-v2';
 import { record, redactSensitiveText } from './rpc';
 import type { RpcSubscriptions } from './rpc-subscriptions';
 import type { RpcTransport } from './rpc-transport';
@@ -455,21 +456,35 @@ export class RpcThreadService {
     }, false, { epoch, attempt });
   }
 
+  private pendingApproval(threadId: string, requestId: string): RuntimeRequestItem | undefined {
+    const detail = this.#transport.options.store?.getSnapshot().activeThreadDetails.get(threadId);
+    if (!detail?.synchronized || detail.thread.threadId !== threadId || !this.#streams.resolvedProjectId
+      || detail.thread.projectId !== this.#streams.resolvedProjectId) return;
+    return detail.runtimeRequests.find(r => r.threadId === threadId && r.id === requestId && r.status === 'pending');
+  }
+
+  async loadApprovalDiff(request: RuntimeRequestItem): Promise<string | undefined> {
+    const { rpc, epoch, attempt } = this.#transport;
+    const { threadId, id, filePreview } = request;
+    const project = this.#streams.resolvedProjectId;
+    if (!rpc || !filePreview) return;
+    const expected = JSON.stringify(request);
+    const isCurrent = () => this.#streams.resolvedProjectId === project && this.#transport.isCurrent(epoch, attempt)
+      && this.#transport.rpc === rpc && !rpc.isClosed && JSON.stringify(this.pendingApproval(threadId, id)) === expected;
+    if (!isCurrent()) return;
+    const result = await rpc.request('orchestration.getTurnItem', { threadId, itemId: filePreview.id }).result;
+    if (isCurrent()) return parseApprovalDiff(result, threadId, filePreview);
+  }
+
   async respondRuntimeRequest(input: ApprovalResponseInput): Promise<void> {
     const epoch = this.#transport.epoch;
     const attempt = this.#transport.attempt;
-    const detail = this.#transport.options.store?.getSnapshot().activeThreadDetails.get(input.threadId);
-    const cachedReq = detail?.runtimeRequests.find(r => r.id === input.requestId);
-    if (
-      !detail?.synchronized
-      || !cachedReq
-      || cachedReq.status !== 'pending'
-      || detail.thread.projectId !== this.#streams.resolvedProjectId
-    ) {
+    const cachedReq = this.pendingApproval(input.threadId, input.requestId);
+    if (!cachedReq) {
       throw new Error('审批请求已过期或尚未完成同步，请等待会话恢复后重试。');
     }
     const trimmedFeedback = input.feedback?.trim();
-    const allowFeedback = Boolean(trimmedFeedback && cachedReq?.supportsFeedback === true && input.decision === 'decline');
+    const allowFeedback = Boolean(trimmedFeedback && cachedReq.supportsFeedback && input.decision === 'decline');
     this.#transport.assertCurrent(epoch, attempt);
     await this.dispatchCommand({
       type: 'runtime-request.respond',

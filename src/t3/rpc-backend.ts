@@ -1,5 +1,5 @@
 import type {
-  ApprovalResponseInput, BackendEvent, BackendModelSelection, SendMessageInput, T3Backend, ThreadAction,
+  ApprovalResponseInput, BackendEvent, BackendModelSelection, RuntimeRequestItem, SendMessageInput, T3Backend, ThreadAction,
 } from './backend';
 import type { CliThread } from './cli';
 import { RpcTransport, type RpcBackendOptions } from './rpc-transport';
@@ -105,6 +105,10 @@ export class RpcBackend implements T3Backend {
 
   setThreadTag(threadId: string, commandId: string, tag: string, tagged: boolean) {
     return this.threads.setThreadTag(threadId, commandId, tag, tagged);
+  }
+
+  loadApprovalDiff(request: RuntimeRequestItem) {
+    return this.threads.loadApprovalDiff(request);
   }
 
   respondRuntimeRequest(input: ApprovalResponseInput) {

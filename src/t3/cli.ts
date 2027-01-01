@@ -47,6 +47,10 @@ export interface CliThread {
   parentThreadId?: string;
   relationshipToParent?: string;
   pendingRequestCount?: number;
+  /** A null shell summary explicitly clears requests. Older servers omit it. */
+  pendingRequestId?: string | null;
+  /** A legacy terminal summary closes only this request. */
+  closedRequestId?: string;
   createdAt?: string;
   updatedAt?: string;
 }

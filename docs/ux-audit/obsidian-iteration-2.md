@@ -150,7 +150,7 @@ DeepSeek 负责的设置与首次连接回归先失败 11 项，修复后 settin
 
 | ID | 用户在做什么 | 原有阻碍 → 修复结果 | 证据 |
 | --- | --- | --- | --- |
-| R2-083 | 远程配对失败后点击保存 | 表单回写旧的空地址，刚采用的服务器被清掉 → 失败后保留采用的 origin | keeps the adopted remote origin after failed pairing |
+| R2-083 | 远程配对失败后点击保存 | 表单回写旧的空地址，刚采用的服务器被清掉 → 失败后保留采用的 origin | keeps the adopted remote origin in the form after a failed pairing |
 | R2-084 | 配对前先改默认模型 | 成功配对重建表单，未保存模型修改消失 → 只同步服务地址字段 | keeps unrelated unsaved settings edits |
 | R2-085 | 表单里输入新服务地址再粘贴一次性码 | 配对仍使用旧设置地址 → 纯配对码先采用当前表单地址 | pairs a one-time code against the server address entered |
 | R2-086 | 清空默认 Provider 或模型后保存 | 页面提示成功，实际回退或保存非法值 → 保存前明确校验并阻止写入 | rejects an empty or malformed default provider and model |
@@ -172,8 +172,8 @@ DeepSeek 负责的运行投影回归先失败 10 项，修复后 protocol、stor
 | R2-095 | 运行中再排队一条消息 | 排队任务抢占当前运行，旧运行完成又清掉最新状态 → active 和 latest 分开归约 | keeps the running run active while a queued run is created |
 | R2-096 | 运行期间改线程标题 | thread 元数据事件把运行态重置为空闲 → 合并元数据后重推导运行字段 | keeps derived running status and latest run |
 | R2-097 | 回滚一次运行后查看消息和用量 | 撤销的消息、步骤和压缩用量仍显示 → 过滤 rolled_back 投影并重算用量 | hides undone messages and uses the previous compaction |
-| R2-098 | 审批文件变更 | file-change 既不是高危写操作，又没有文件名和 Diff 关联 → 归一为 write/high 并展示文件摘要、Diff 和关联步骤 | projects the changed file and diff into a high-risk approval |
-| R2-099 | 等待用户输入或不可恢复请求 | 所有 pending request 都被渲染成可操作审批 → 只展示可恢复项，仍准确统计用户输入等待 | does not expose non-resumable requests as actionable approvals |
+| R2-098 | 审批文件变更 | 文件变更缺少写入风险、文件名和 Diff 关联 → 归一为 write/high 并展示文件摘要、Diff 和关联步骤 | projects the changed file and diff into a file-change step and pending approval |
+| R2-099 | 等待用户输入或不可恢复请求 | 所有 pending request 都被渲染成可操作审批 → 只展示可恢复项，仍准确统计用户输入等待 | does not expose pending user-input or non-resumable requests as actionable approvals |
 | R2-100 | 查看 Provider 失败或系统提示的展开详情 | 详情为空，用户只能看到无意义的步骤标题 → 投影 failure.message 和 system notice message | projects provider failure and system notice text |
 
 ### 100 项闭环后的顺序审批硬化
@@ -191,3 +191,41 @@ DeepSeek 负责的运行投影回归先失败 10 项，修复后 protocol、stor
 | ID | 用户在做什么 | 原有阻碍 → 修复结果 | 证据 |
 | --- | --- | --- | --- |
 | R2-hardening-02 | 审阅多项编辑时标签或会话失效 | 只有当前卡片被禁用，其他卡片仍显示接受、拒绝或刷新 → 整个审阅弹窗统一显示失效原因并禁用所有 proposal controls | `tests/edit-review-modal.test.ts` 两卡片 stale 回归；Obsidian 1.16.2 隔离测试库加载 `main.js` 285,469 B，SHA-256 `7742C2DD353206BB1EB068242B63A316C322C1A790D385E672AF58ACF4114BA4` |
+
+### 2027-01-01　从历史回复回到当前审批
+
+R2-hardening-03 补验 R2-092、R2-097 至 R2-100。用 Vitest 的 JSON 报告核对 R2-001 至 R2-100 的证据列，100 个编号分别命中 100 个不同的通过用例。以下操作归入这批场景。
+
+| 用户操作 | 验收结果 | 复核入口 |
+| --- | --- | --- |
+| 看完历史回复，按 Esc 回到笔记 | 临时读取完成即释放详情。最后一个监听者离开、服务端结束订阅或重连尚未同步时，旧审批无法提交 | `tests/rpc-backend.test.ts` 中的 `R2 approval badges in thread history` 和 `delayed HTTP snapshot after` |
+| 回滚后重命名会话，再从右键菜单置顶 | 两种事件顺序都清除撤回的待处理标记，保留新标题。另一会话更新时，当前菜单继续生效 | `keeps the newer title`、`removes a withdrawn waiting row`、`does not invalidate an open pin menu` |
+| 在启动和刷新过程中处理新审批，再用右键菜单置顶 | 迟到的查询不能覆盖新徽标。同样内容再次推送时，已打开的菜单可用。目标变化后旧操作被拒绝 | `R2 retains a live approval`、`returns the live history`、`keeps a pin action usable` |
+| 同一会话发起下一项审批 | 区分同一运行的新请求、被回滚的排队任务和仍在等待的请求。旧协议在后续改名时也不会恢复已撤销的摘要 | `tests/protocol-v2.test.ts` 中的 `legacy approval`、`withdrawn legacy summary` |
+| 核对文件修改，再切到另一标签 | 从当前请求和关联步骤重建差异，保留已输入的反馈。旧控件失效，迟到回执不会把原卡片带到新标签 | `R2 updates the diff`、`R2 keeps a file approval`、`tests/sidebar-view.test.ts` 中的 `R2 approval cards across file changes and tabs` |
+| 周会、月会两篇笔记同时有修改 | 按 T3 CodexAdapter 提供的强原生标识匹配不同节点上的工具与审批。指定步骤尚未收到时，不借用其他笔记，文件读取和权限请求也不会显示上一条命令 | `pairs separate Codex tool`、`waits for the named change`、`ignores a conflicting tool`、`separate from earlier commands` |
+| 在另一处处理其中一项审批后回到 Obsidian | 空摘要按序号撤销，旧版已处理或已取消摘要按请求 ID 撤销。迟到的 HTTP 或 WebSocket 快照无法重新启用旧操作，同轮其他请求仍可提交 | `only withdraws requests older`、`legacy summary across a delayed snapshot`、`approval out of a delayed HTTP resync` |
+| 历史菜单打开时另一条会话更新 | 保留原行或管理按钮的焦点，第一次 Esc 只关闭菜单，第二次回到历史入口 | `returns to the history row`、`while another thread changes under the open menu` |
+| 在窄栏查看一项新增、删除或修改 | 操作和路径完全相同时合并中英文摘要，保留行数和额外授权范围。点击才读取文件差异，过期结果丢弃，失败可重试 | `shows the absolute path once`、`reads a projected file only once`、`discards delayed approval text` |
+| 展开多条工具输出，边看回复边复制 | 步骤和审批区分别滚动，回复更新时保留工具正文的选区与滚动位置。步骤标题、提示及正文都脱敏 | `keeps four expanded tools`、`preserves selected tool output`、`redacts the approval step label` |
+
+在 Obsidian 1.16.2 专用库中用 agent-browser 执行「插入历史回复」。最初有 6 个会话，5 个标签中 4 个绑定会话。修复前后均显示 15 条候选，按 Esc 后额外保留的已同步详情从 2 份降到 0 份。完成两次审批后关闭测试标签，此时共 7 个会话、17 条候选，打开和退出选择器时都只保留原先的 4 份详情。
+
+通过右键和 Shift+F10 打开 Obsidian 原生菜单，均可使用置顶、稍后处理、标记完成和切换已读状态。键盘打开菜单后按方向键，用本地 Store 临时更新另一行来触发列表重绘。修复前焦点落在页面主体，按 Esc 会跳到编辑器。修复后重建行仍持有焦点，第一次 Esc 留在当前行，第二次返回历史入口。测试结束后还原列表。
+
+#### DeepSeek 实际审批
+
+在本机 T3 Code 的同一条 `commandcode/deepseek/deepseek-v4.1-flash` 会话中，显式上下文模式只发送当轮合成指令，附加来源为 0，权限为需要审批。两次均要求通过一次 `apply_patch` 新增测试笔记，然后在侧栏查看差异并拒绝。两次请求 ID 不同，回执均为 `resolved/decline`，文件步骤及审批步骤均为 `cancelled`，两份文件均未创建。
+
+| 实测构建 SHA-256 前缀 | 300 像素侧栏中的观察 |
+| --- | --- |
+| `66AC8F41` | 工具和审批的节点 ID 不同，强原生标识相同。收到的摘要省略正文，点击后读取到 7 行、412 字符的差异。重放该摘要时路径显示了两次，卡片内容高达 299 像素，预览按钮和拒绝按钮都在首屏之外。 |
+| `4A5DE9F3` | 重放第一份摘要时，折叠区内容高度为 198 像素。第二次真实请求只出现一次新路径，高风险提示、预览和拒绝按钮均可见。差异共 7 行、403 字符，展开自动滚入视野，鼠标拖选正文 6 字成功。折叠并拒绝后，徽标从 1 回到 0。 |
+
+#### 受控事件回归
+
+在同一插件实例中用受控 RPC 事件重放有界快照和单条差异更新。按本机 T3 Code 的 CodexAdapter 构造工具与审批的节点 ID 不同、强 `nativeItemRef` 相同的事件。修复前文件名和差异都缺失，原按钮仍触发 1 次模拟提交。修复后显示「周会.md」和「周五」，更新后仅显示「下周一」，旧按钮触发 0 次模拟提交。回滚后卡片消失。省略原生标识的兼容场景也通过。
+
+在最终构建重放带增删行数的摘要，标题显示「修改 周会.md · +1 · -1」，路径仅出现一次。差异预读 0 次，连续两次点击只触发 1 次读取。旧版本响应被丢弃，读取失败后可重试，长差异以纯文本显示并脱敏、截断，折叠后重新展开复用已有内容。展开 4 条工具输出后仍可滚到审批按钮。选中步骤正文后追加回复，选区仍在，滚动位置保持 80 像素。
+
+另用侧栏夹具验证拒绝理由保留、标题和无障碍名称脱敏、当前按钮单击触发 1 次模拟提交。受控事件使用本地计数器接收审批，结束后恢复原会话数据。
